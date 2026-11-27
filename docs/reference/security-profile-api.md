@@ -12,7 +12,7 @@ Resource types in `agents.kruise.io/v1alpha1`:
 
 ## GlobalSecurityProfile
 
-GlobalSecurityProfile defines cluster-scoped TLS and HTTP security policy for
+GlobalSecurityProfile defines cluster-scoped TLS, HTTP, and TCP destination policy for
 selected Pods in all namespaces. Global and namespaced profiles share the
 same priority ordering.
 
@@ -49,7 +49,7 @@ same priority ordering.
 <td>object</td>
 <td>
 
-SecurityProfileSpec defines gateway egress security policy for selected Pods.
+SecurityProfileSpec defines gateway TLS, HTTP, and TCP destination policy for selected Pods.
 
 </td>
 <td>false</td>
@@ -69,7 +69,7 @@ SecurityProfileStatus captures the observed state of a SecurityProfile.
 
 ### GlobalSecurityProfile.spec
 
-SecurityProfileSpec defines gateway egress security policy for selected Pods.
+SecurityProfileSpec defines gateway TLS, HTTP, and TCP destination policy for selected Pods.
 
 <table>
 <thead>
@@ -137,7 +137,7 @@ namespace. Defaults to DefaultSecurityProfilePriority.
 Rules is the ordered rule chain. TLS selection uses the first matching
 rule; HTTP processing accumulates matching HTTP rules until a terminal
 action. Rules from matching profiles are combined in profile evaluation
-order. An empty list preserves the existing default traffic behavior.
+order. Requests without a terminal decision continue to TCPRules.
 
 </td>
 <td>false</td>
@@ -650,6 +650,12 @@ matching.
 
 Actions configures the actions executed when this rule matches.
 
+<i>Validations</i>:
+<ul>
+<li>!has(self.proxy) || !has(self.tls): proxy cannot be combined with tls</li>
+<li>!has(self.proxy) || !has(self.block): proxy cannot be combined with block</li>
+<li>!has(self.proxy) || !has(self.bypass) || !self.bypass: proxy cannot be combined with enabled bypass</li>
+</ul>
 </td>
 <td>true</td>
 </tr>
@@ -771,6 +777,21 @@ immediate response or a fail-closed error occurs. For example:
 MCPToolPolicy defines inline MCP tool access control rules.
 Non-terminal when the policy allows; terminal (like Block) when
 denied.
+
+</td>
+<td>false</td>
+</tr>
+<tr>
+<td><b><a href="#globalsecurityprofilespecrulesactionsproxy">proxy</a></b></td>
+<td>object</td>
+<td>
+
+Proxy selects an unauthenticated upstream proxy for normal HTTP/HTTPS
+requests. The first executed Proxy wins without terminating evaluation;
+later denials still prevent forwarding. If none executes, existing
+forwarding and security semantics apply. Agentio supports this action
+in Sandbox inline SecurityProfiles. Explicit client proxy requests and
+client CONNECT tunnels are not supported.
 
 </td>
 <td>false</td>
@@ -1793,6 +1814,44 @@ StatusCode is the HTTP status returned to the client. Defaults to 403.
 </tbody>
 </table>
 
+### GlobalSecurityProfile.spec.rules[].actions.proxy
+
+Proxy selects an unauthenticated upstream proxy for normal HTTP/HTTPS
+requests. The first executed Proxy wins without terminating evaluation;
+later denials still prevent forwarding. If none executes, existing
+forwarding and security semantics apply. Agentio supports this action
+in Sandbox inline SecurityProfiles. Explicit client proxy requests and
+client CONNECT tunnels are not supported.
+
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Type</th>
+<th>Description</th>
+<th>Required</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><b>url</b></td>
+<td>string</td>
+<td>
+
+URL is an absolute http, https, or socks5 proxy URL with an explicit
+port (1-65535). Hosts may be DNS names, IPv4, or bracketed IPv6.
+Userinfo, business paths, queries, and fragments are forbidden; a root
+slash is accepted. HTTPS proxies require certificate verification.
+The IPv6 alternatives cover eight groups, compressed groups, and an
+IPv4 tail (two groups). A pattern avoids per-rule CEL URL parsing costs
+in profiles whose existing rule list is unbounded.
+
+</td>
+<td>true</td>
+</tr>
+</tbody>
+</table>
+
 ### GlobalSecurityProfile.spec.rules[].actions.tls
 
 TLS selects a connection action using visible SNI and the original
@@ -1816,8 +1875,7 @@ destination port. This rule does not participate in HTTP processing.
 Action is required and has no default. Deny rejects the connection;
 it does not promise an HTTP response or a specific TLS alert.
 Passthrough forwards without decryption or HTTP rule processing.
-The native egress gateway resolves SNI for forwarding and skips TCPRules.
-Both actions stop further TLS rule selection.
+Both actions stop further TLS rule selection and skip TCPRules.
 
 <i>Enum</i>: Deny, Passthrough<br/>
 </td>
@@ -2654,9 +2712,9 @@ Domains is required. All other fields further restrict the match.
 <td>[]string</td>
 <td>
 
-Domains lists target host names. Supports "*" (any domain, including missing SNI for TLS) and
+Domains lists target host names. Supports "*" (any non-empty domain) and
 "*.example.com" wildcard prefixes. TLS connections match visible SNI;
-HTTP requests match Host / authority. Missing SNI matches only "*".
+HTTP requests match Host / authority. Missing SNI never matches.
 
 CAUTION: wildcard and specific domains can both match the same request
 under Default Continue semantics, so rule ordering matters.
@@ -3103,7 +3161,7 @@ with respect to the current state of the instance.
 
 ## SecurityProfile
 
-SecurityProfile defines namespaced TLS and HTTP security policy for selected Pods.
+SecurityProfile defines namespaced TLS, HTTP, and TCP destination policy for selected Pods.
 
 <table>
 <thead>
@@ -3138,7 +3196,7 @@ SecurityProfile defines namespaced TLS and HTTP security policy for selected Pod
 <td>object</td>
 <td>
 
-SecurityProfileSpec defines gateway egress security policy for selected Pods.
+SecurityProfileSpec defines gateway TLS, HTTP, and TCP destination policy for selected Pods.
 
 </td>
 <td>false</td>
@@ -3158,7 +3216,7 @@ SecurityProfileStatus captures the observed state of a SecurityProfile.
 
 ### SecurityProfile.spec
 
-SecurityProfileSpec defines gateway egress security policy for selected Pods.
+SecurityProfileSpec defines gateway TLS, HTTP, and TCP destination policy for selected Pods.
 
 <table>
 <thead>
@@ -3226,7 +3284,7 @@ namespace. Defaults to DefaultSecurityProfilePriority.
 Rules is the ordered rule chain. TLS selection uses the first matching
 rule; HTTP processing accumulates matching HTTP rules until a terminal
 action. Rules from matching profiles are combined in profile evaluation
-order. An empty list preserves the existing default traffic behavior.
+order. Requests without a terminal decision continue to TCPRules.
 
 </td>
 <td>false</td>
@@ -3739,6 +3797,12 @@ matching.
 
 Actions configures the actions executed when this rule matches.
 
+<i>Validations</i>:
+<ul>
+<li>!has(self.proxy) || !has(self.tls): proxy cannot be combined with tls</li>
+<li>!has(self.proxy) || !has(self.block): proxy cannot be combined with block</li>
+<li>!has(self.proxy) || !has(self.bypass) || !self.bypass: proxy cannot be combined with enabled bypass</li>
+</ul>
 </td>
 <td>true</td>
 </tr>
@@ -3860,6 +3924,21 @@ immediate response or a fail-closed error occurs. For example:
 MCPToolPolicy defines inline MCP tool access control rules.
 Non-terminal when the policy allows; terminal (like Block) when
 denied.
+
+</td>
+<td>false</td>
+</tr>
+<tr>
+<td><b><a href="#securityprofilespecrulesactionsproxy">proxy</a></b></td>
+<td>object</td>
+<td>
+
+Proxy selects an unauthenticated upstream proxy for normal HTTP/HTTPS
+requests. The first executed Proxy wins without terminating evaluation;
+later denials still prevent forwarding. If none executes, existing
+forwarding and security semantics apply. Agentio supports this action
+in Sandbox inline SecurityProfiles. Explicit client proxy requests and
+client CONNECT tunnels are not supported.
 
 </td>
 <td>false</td>
@@ -4882,6 +4961,44 @@ StatusCode is the HTTP status returned to the client. Defaults to 403.
 </tbody>
 </table>
 
+### SecurityProfile.spec.rules[].actions.proxy
+
+Proxy selects an unauthenticated upstream proxy for normal HTTP/HTTPS
+requests. The first executed Proxy wins without terminating evaluation;
+later denials still prevent forwarding. If none executes, existing
+forwarding and security semantics apply. Agentio supports this action
+in Sandbox inline SecurityProfiles. Explicit client proxy requests and
+client CONNECT tunnels are not supported.
+
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Type</th>
+<th>Description</th>
+<th>Required</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><b>url</b></td>
+<td>string</td>
+<td>
+
+URL is an absolute http, https, or socks5 proxy URL with an explicit
+port (1-65535). Hosts may be DNS names, IPv4, or bracketed IPv6.
+Userinfo, business paths, queries, and fragments are forbidden; a root
+slash is accepted. HTTPS proxies require certificate verification.
+The IPv6 alternatives cover eight groups, compressed groups, and an
+IPv4 tail (two groups). A pattern avoids per-rule CEL URL parsing costs
+in profiles whose existing rule list is unbounded.
+
+</td>
+<td>true</td>
+</tr>
+</tbody>
+</table>
+
 ### SecurityProfile.spec.rules[].actions.tls
 
 TLS selects a connection action using visible SNI and the original
@@ -4905,8 +5022,7 @@ destination port. This rule does not participate in HTTP processing.
 Action is required and has no default. Deny rejects the connection;
 it does not promise an HTTP response or a specific TLS alert.
 Passthrough forwards without decryption or HTTP rule processing.
-The native egress gateway resolves SNI for forwarding and skips TCPRules.
-Both actions stop further TLS rule selection.
+Both actions stop further TLS rule selection and skip TCPRules.
 
 <i>Enum</i>: Deny, Passthrough<br/>
 </td>
@@ -5743,9 +5859,9 @@ Domains is required. All other fields further restrict the match.
 <td>[]string</td>
 <td>
 
-Domains lists target host names. Supports "*" (any domain, including missing SNI for TLS) and
+Domains lists target host names. Supports "*" (any non-empty domain) and
 "*.example.com" wildcard prefixes. TLS connections match visible SNI;
-HTTP requests match Host / authority. Missing SNI matches only "*".
+HTTP requests match Host / authority. Missing SNI never matches.
 
 CAUTION: wildcard and specific domains can both match the same request
 under Default Continue semantics, so rule ordering matters.

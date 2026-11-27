@@ -37,6 +37,17 @@ func TestSecurityProfileCRDsPreserveTCPRules(t *testing.T) {
 					t.Fatal(err)
 				}
 				for _, version := range crd.Spec.Versions {
+					// Unknown CRD fields are pruned by Kubernetes. Both install paths
+					// must preserve the upstream action, including its required URL.
+					httpRule := version.Schema.OpenAPIV3Schema.Properties["spec"].Properties["rules"].Items.Schema
+					proxy := httpRule.Properties["actions"].Properties["proxy"]
+					if proxy.Type != "object" || len(proxy.Properties) != 1 ||
+						proxy.Properties["url"].Type != "string" ||
+						len(proxy.Required) != 1 ||
+						proxy.Required[0] != "url" ||
+						proxy.Properties["url"].Pattern == "" {
+						t.Fatalf("%s schema must preserve and validate actions.proxy.url", version.Name)
+					}
 					tcp := version.Schema.OpenAPIV3Schema.Properties["spec"].Properties["tcpRules"]
 					if tcp.Type != "array" {
 						t.Fatalf("%s schema does not preserve tcpRules", version.Name)
