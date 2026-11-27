@@ -36,6 +36,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/httpcallout"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/mcpacl"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/oauth2"
+	"github.com/openkruise/agentio/extensions/epe/pkg/filters/proxy"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform"
 	"github.com/openkruise/agentio/pkg/policy"
 )
@@ -90,6 +91,15 @@ func (sp *Profile) Project(regs []filter.Registration) error {
 			continue
 		}
 		cfgs, errs := filter.Project(regs, payloads)
+		for j, reg := range regs {
+			if reg.Name == proxy.FilterName && cfgs[j] != nil && errs[j] == nil {
+				cfg := cfgs[j].(proxy.Config)
+				cfg.ProfileUID = sp.Meta.SourceIdentity.UID
+				cfg.PolicyVersion = sp.ProxyVersion
+				cfg.RuleIndex = i
+				cfgs[j] = cfg
+			}
+		}
 		sp.Projections[i] = RuleProjection{Cfgs: cfgs, Errs: errs}
 		for j, err := range errs {
 			if err != nil && firstErr == nil {
@@ -146,6 +156,16 @@ func (sp *Profile) projection(i int, chain string) (RuleProjection, error) {
 // is a rule we cannot enforce, and the binder fails such a rule closed.
 func payloadsFor(rule *Rule) (map[string]json.RawMessage, error) {
 	m := map[string]json.RawMessage{}
+	if a := rule.Actions.Proxy; a != nil {
+		if rule.Actions.Bypass || rule.Actions.Block != nil || rule.Actions.TLS != nil {
+			return nil, fmt.Errorf("proxy cannot be combined with block, bypass or TLS")
+		}
+		raw, err := json.Marshal(a)
+		if err != nil {
+			return nil, fmt.Errorf("marshal proxy action: %w", err)
+		}
+		m[proxy.FilterName] = raw
+	}
 	if a := rule.Actions.Block; a != nil {
 		raw, err := json.Marshal(a)
 		if err != nil {

@@ -28,6 +28,51 @@ import (
 
 type authorizerFunc func(context.Context, *filter.Stream, []netip.AddrPort) ([]netip.AddrPort, error)
 
+func TestProxyAuthorizationResolvesAndChecksOnlyTheProxy(t *testing.T) {
+	address := netip.MustParseAddrPort("192.0.2.20:8080")
+	client := dns.NewClient(
+		dns.LookupFunc(func(_ context.Context, host string, _ dns.Family) (dns.LookupResult, error) {
+			if host != "proxy.example" {
+				t.Fatalf("resolved %q instead of the proxy", host)
+			}
+			return dns.LookupResult{Addresses: []netip.Addr{address.Addr()}}, nil
+		}),
+		0,
+	)
+	a := NewAggregate(client)
+	override := netip.MustParseAddrPort("10.0.0.1:8443")
+	stream := &filter.Stream{
+		RequestContext: filter.RequestContext{
+			Request: httpreq.HTTPRequest{Scheme: "https", Host: "target.invalid", Port: 443, Method: "GET"},
+		},
+		StreamRuntime: filter.StreamRuntime{
+			Proxy:    &filter.ProxySelection{URL: "http://proxy.example:8080"},
+			Upstream: &filter.UpstreamTarget{Address: &override},
+		},
+	}
+	stream.Policies.DestinationAuthorizer = authorizerFunc(
+		func(_ context.Context, _ *filter.Stream, candidates []netip.AddrPort) ([]netip.AddrPort, error) {
+			if !slices.Equal(candidates, []netip.AddrPort{address}) {
+				t.Fatalf("authorized %v instead of %v", candidates, address)
+			}
+			return candidates, nil
+		},
+	)
+	target, reply, err := a.Authorize(t.Context(), stream)
+	if err != nil || reply != nil || target == nil || *target.Address != address {
+		t.Fatalf("proxy not pinned: %v %v %v", target, reply, err)
+	}
+	stream.Policies.DestinationAuthorizer = authorizerFunc(
+		func(context.Context, *filter.Stream, []netip.AddrPort) ([]netip.AddrPort, error) {
+			return nil, nil
+		},
+	)
+	target, reply, err = a.Authorize(t.Context(), stream)
+	if err != nil || reply == nil || reply.Status != 403 || target != nil {
+		t.Fatalf("denied proxy accepted: %v %v %v", target, reply, err)
+	}
+}
+
 func TestCandidatesSkipRequestPolicyAndFinalAuthorizationInvokesItOnce(t *testing.T) {
 	private := netip.MustParseAddrPort("10.1.2.3:443")
 	public := netip.MustParseAddrPort("203.0.113.8:443")

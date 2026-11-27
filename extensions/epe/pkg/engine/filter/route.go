@@ -22,11 +22,24 @@ import (
 // RouteMutation describes request routing changes. It and all nested values
 // must remain immutable after the filter returns them.
 type RouteMutation struct {
+	// Proxy is a pending policy decision, never a client supplied header.
+	// The first executed selection wins; it does not terminate evaluation.
+	Proxy *ProxySelection
 	// Upstream is nil when the upstream target is unchanged.
 	Upstream *UpstreamTarget
 	// ClearCache invalidates Envoy's route cache without replacing Upstream. Requests from multiple mutations
 	// are combined with OR. Setting Upstream does not imply ClearCache.
 	ClearCache bool
+}
+
+// ProxySelection records the selected endpoint and the rule that selected it.
+type ProxySelection struct {
+	URL           string
+	ProfileUID    string
+	PolicyVersion string
+	RuleIndex     int
+	// Address is filled by final request authorization.
+	Address netip.AddrPort
 }
 
 // UpstreamTarget identifies the actual connection destination without rewriting
@@ -39,6 +52,9 @@ type UpstreamTarget struct {
 // Validate checks the routing data contract. A nil or empty RouteMutation is a
 // no-op; a non-nil Upstream must contain a valid destination.
 func (r *RouteMutation) Validate() error {
+	if r != nil && r.Proxy != nil && r.Proxy.URL == "" {
+		return fmt.Errorf("proxy URL is required")
+	}
 	if r == nil || r.Upstream == nil {
 		return nil
 	}
@@ -57,6 +73,9 @@ func (r *RouteMutation) equal(other *RouteMutation) bool {
 		return r == other
 	}
 	if r.ClearCache != other.ClearCache {
+		return false
+	}
+	if (r.Proxy == nil) != (other.Proxy == nil) || (r.Proxy != nil && *r.Proxy != *other.Proxy) {
 		return false
 	}
 	if r.Upstream == nil || other.Upstream == nil {

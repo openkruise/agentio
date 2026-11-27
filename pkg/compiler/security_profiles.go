@@ -23,23 +23,47 @@ import (
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/policy"
+	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
 func securityProfilePayload(
 	payload *securityv1.SecurityProfile,
 	spec *agentsv1alpha1.SecurityProfileSpec,
 ) (*securityv1.SecurityProfile, error) {
-	config := model.HTTPPolicy{Inputs: spec.Inputs, Audit: spec.Audit}
-	for _, rule := range spec.Rules {
-		if rule.Actions.TLS == nil {
-			config.Rules = append(config.Rules, rule)
-		}
-	}
+	config := model.HTTPPolicyFor(spec)
 	data, err := json.Marshal(config)
 	if err != nil {
 		return nil, err
 	}
+	var proxyPolicy *securityv1.ProxyPolicy
+	for i, rule := range config.Rules {
+		if rule.Actions.Proxy == nil {
+			continue
+		}
+		endpoint, err := upstreamproxy.Parse(rule.Actions.Proxy.URL)
+		if err != nil {
+			return nil, err
+		}
+		if proxyPolicy == nil {
+			proxyPolicy = &securityv1.ProxyPolicy{}
+		}
+		proxyPolicy.Outlets = append(proxyPolicy.Outlets, &securityv1.ProxyOutlet{
+			Rule: uint32(i),
+			Url:  endpoint.String(),
+		})
+		for _, match := range rule.Match {
+			if !policy.MayMatchHTTPS(match.Schemes) {
+				continue
+			}
+			sniMatch := &securityv1.SniMatch{Sni: match.Domains}
+			for _, port := range match.Ports {
+				sniMatch.Ports = append(sniMatch.Ports, uint32(port))
+			}
+			proxyPolicy.HttpsMatches = append(proxyPolicy.HttpsMatches, sniMatch)
+		}
+	}
 	payload.PolicyJson = data
+	payload.ProxyPolicy = proxyPolicy
 	return payload, nil
 }
 

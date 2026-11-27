@@ -45,6 +45,10 @@ func foldRouteFrom(prior *filter.RouteMutation, muts []filter.Mutation) (*filter
 			}
 		}
 		result.ClearCache = result.ClearCache || m.Route.ClearCache
+		if result.Proxy == nil && m.Route.Proxy != nil {
+			selection := *m.Route.Proxy
+			result.Proxy = &selection
+		}
 		if m.Route.Upstream == nil {
 			continue
 		}

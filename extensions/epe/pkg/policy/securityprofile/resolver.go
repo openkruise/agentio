@@ -77,6 +77,7 @@ func NewResolver(
 		}
 
 		return engine.Resolution{
+			ProxyManaged:          profilesUseProxy(profiles),
 			Units:                 bound.units,
 			DestinationAuthorizer: bound.authorizer,
 			// The logger keeps the full units — profile, rule and the match
@@ -85,6 +86,15 @@ func NewResolver(
 			StreamLogger: streamLoggerFor(sink, bound.rules),
 		}, nil
 	}
+}
+
+func profilesUseProxy(profiles []*Profile) bool {
+	for _, profile := range profiles {
+		if profile.ProxyVersion != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // streamLoggerFor returns nil rather than a logger over zero units: a nil
