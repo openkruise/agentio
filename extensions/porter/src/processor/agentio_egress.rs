@@ -54,10 +54,12 @@ pub(super) fn encode(
         );
     }
     let mut profiles = Vec::new();
+    let mut proxy_managed = false;
     for resource in &resolved.profiles {
         let View::SecurityProfile(profile) = resource.as_ref() else {
             unreachable!("typed SecurityProfile watch")
         };
+        proxy_managed |= profile.proxy_managed();
         profiles.push(profile.project_connection(enable_sni_traffic_policy));
     }
     if let Some(sandbox) = &resolved.sandbox {
@@ -65,16 +67,18 @@ pub(super) fn encode(
             unreachable!("typed Sandbox watch")
         };
         if let Some(profile) = &sandbox.profile {
+            proxy_managed |= profile.proxy_managed();
             profiles.push(profile.project_connection(enable_sni_traffic_policy));
         }
     }
-    metadata.insert(
-        "connection".into(),
-        view::object([(
-            "policy".into(),
-            view::object([("profiles".into(), view::list(profiles))]),
-        )]),
-    );
+    let mut connection = vec![(
+        "policy".into(),
+        view::object([("profiles".into(), view::list(profiles))]),
+    )];
+    if proxy_managed {
+        connection.push(("proxy_managed".into(), view::string("true")));
+    }
+    metadata.insert("connection".into(), view::object(connection));
     allowed(metadata)
 }
 

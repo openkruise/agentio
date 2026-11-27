@@ -20,6 +20,7 @@ dependencies = [
  "prost-types",
  "rand",
  "rcgen",
+ "ring",
  "serde",
  "serde_json",
  "tempfile",
