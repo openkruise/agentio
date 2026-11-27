@@ -39,6 +39,8 @@ import (
 // adapted from release-0.1 pilot-agent; process execution and drain are maintained
 // locally in internal/envoy. Shared utilities and API types use existing dependencies.
 func Run(ctx context.Context, c Config) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if err := c.validate(); err != nil {
 		return err
 	}
@@ -73,7 +75,22 @@ func Run(ctx context.Context, c Config) error {
 		return err
 	}
 	defer stopXDS()
-	return runEnvoy(ctx, c, bootstrapPath, xdsDone, identity)
+	stopProxy, proxyDone, err := startProxyForwarding(c)
+	if err != nil {
+		return err
+	}
+	defer stopProxy()
+	localDone := make(chan error, 1)
+	go func() {
+		select {
+		case err := <-xdsDone:
+			localDone <- err
+		case err := <-proxyDone:
+			localDone <- fmt.Errorf("private proxy service stopped: %w", err)
+		case <-ctx.Done():
+		}
+	}()
+	return runEnvoy(ctx, c, bootstrapPath, localDone, identity)
 }
 
 func runEnvoy(

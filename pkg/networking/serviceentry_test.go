@@ -189,11 +189,11 @@ func TestServiceEntryEndpointBindings(t *testing.T) {
 		}
 		if !legacy {
 			for _, name := range []string{MainInternal, MainForward} {
-				baseChains := 5
+				baseChains := 6
 				if name == MainForward {
-					baseChains = 3
+					baseChains = 4
 				}
-				if got, want := len(listeners[name].FilterChains), baseChains+len(endpoints)+1; got != want {
+				if got, want := len(listeners[name].FilterChains), baseChains+2*len(endpoints)+1; got != want {
 					t.Fatalf("%s has %d chains, want %d without per-endpoint TCP/TLS copies", name, got, want)
 				}
 			}

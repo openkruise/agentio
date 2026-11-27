@@ -435,16 +435,7 @@ func upstreamTLSParameters(settings *configv1.UpstreamTlsSettings) *tlsv3.TlsPar
 	params := &tlsv3.TlsParameters{
 		TlsMinimumProtocolVersion: tlsv3.TlsParameters_TLSv1_2,
 		TlsMaximumProtocolVersion: tlsv3.TlsParameters_TLSv1_3,
-		CipherSuites: []string{
-			"ECDHE-ECDSA-AES128-GCM-SHA256",
-			"ECDHE-RSA-AES128-GCM-SHA256",
-			"ECDHE-ECDSA-AES256-GCM-SHA384",
-			"ECDHE-RSA-AES256-GCM-SHA384",
-			"ECDHE-ECDSA-CHACHA20-POLY1305",
-			"ECDHE-RSA-CHACHA20-POLY1305",
-			"AES128-GCM-SHA256",
-			"AES256-GCM-SHA384",
-		},
+		CipherSuites:              slices.Clone(model.UpstreamTLSCipherSuites(settings)),
 	}
 	switch settings.GetMinProtocolVersion() {
 	case configv1.UpstreamTlsSettings_TLSV1_2:
@@ -457,9 +448,6 @@ func upstreamTLSParameters(settings *configv1.UpstreamTlsSettings) *tlsv3.TlsPar
 		params.TlsMaximumProtocolVersion = tlsv3.TlsParameters_TLSv1_2
 	case configv1.UpstreamTlsSettings_TLSV1_3:
 		params.TlsMaximumProtocolVersion = tlsv3.TlsParameters_TLSv1_3
-	}
-	if len(settings.GetCipherSuites()) > 0 {
-		params.CipherSuites = slices.Clone(settings.GetCipherSuites())
 	}
 	return params
 }

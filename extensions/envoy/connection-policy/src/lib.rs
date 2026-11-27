@@ -66,6 +66,18 @@ fn decide(
         return Err("sni_invalid");
     }
     if !policy_enabled {
+        if let Some(hash) = envoy.get_filter_state_bytes(store::HASH_KEY) {
+            let shared = store::SharedPolicy::lookup(hash.as_slice())
+                .ok_or("connection_policy_unavailable")?;
+            let policy = shared.policy().map_err(|_| "connection_policy_invalid")?;
+            let port = envoy
+                .get_local_address()
+                .and_then(|(_, port)| u16::try_from(port).ok())
+                .filter(|port| *port > 0);
+            if policy.proxy_may_match_sni(name, port) {
+                return Err("proxy_requires_tls_termination");
+            }
+        }
         return Ok(Action::Fallthrough);
     }
     let Some(bytes) = envoy.get_filter_state_bytes(store::HASH_KEY) else {
@@ -337,6 +349,53 @@ mod tests {
                 Status::Continue
             );
         }
+    }
+
+    #[test]
+    fn proxy_managed_tls_cannot_disable_termination_with_the_sni_switch() {
+        let mut envoy = tls_filter(
+            Some(br#"{"profiles":[{"uid":"proxy","proxyManaged":true}]}"#),
+            Some(b"api.test"),
+        );
+        envoy
+            .expect_set_filter_state_bytes()
+            .withf(|key, value| {
+                key == DENIAL_REASON_KEY && value == b"proxy_requires_tls_termination"
+            })
+            .times(1)
+            .return_const(true);
+        envoy
+            .expect_set_filter_state_bytes()
+            .withf(|key, value| key == ACTION_KEY && value == b"deny")
+            .times(1)
+            .return_const(true);
+        assert_eq!(
+            Filter {
+                policy_enabled: false
+            }
+            .on_accept(&mut envoy),
+            Status::Continue
+        );
+    }
+
+    #[test]
+    fn non_matching_proxy_rule_preserves_static_sni_routing() {
+        let mut envoy = tls_filter(
+            Some(br#"{"profiles":[{"uid":"proxy","proxyManaged":true,"proxySniMatches":[{"sni":["api.test"]}]}]}"#),
+            Some(b"ordinary.test"),
+        );
+        envoy
+            .expect_set_filter_state_bytes()
+            .withf(|key, value| key == ACTION_KEY && value == b"fallthrough")
+            .times(1)
+            .return_const(true);
+        assert_eq!(
+            Filter {
+                policy_enabled: false
+            }
+            .on_accept(&mut envoy),
+            Status::Continue
+        );
     }
 
     #[test]

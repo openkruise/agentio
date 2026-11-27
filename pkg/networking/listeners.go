@@ -68,6 +68,7 @@ import (
 
 const (
 	forwardHTTPChain              = "forward-http"
+	proxyManagedHTTPChain         = "proxy-managed-http"
 	forwardTCPChain               = "forward-tcp"
 	forwardTLSChain               = "forward-tls"
 	tlsTerminateChain             = "tls-terminate"
@@ -280,6 +281,7 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 	passthrough := forwardTCPChain
 	if !b.legacyGateway {
 		passthrough = forwardTLSChain
+		internalChains = append(internalChains, managedHTTPChain(proxyManagedHTTPChain, httpInternal))
 		internalChains = append(internalChains, &listenerv3.FilterChain{
 			Name:    forwardTLSChain,
 			Filters: b.sniForwardFilters(config, nil),
@@ -346,6 +348,10 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 		ContinueOnListenerFiltersTimeout: false,
 	}
 	if !b.legacyGateway {
+		mainForward.FilterChains = append(
+			mainForward.FilterChains,
+			managedHTTPChain(proxyManagedHTTPChain, httpForward),
+		)
 		for _, listener := range []*listenerv3.Listener{mainInternal, mainForward} {
 			// The guard keeps the 1s inspection deadline but excludes CONNECT pacing waits.
 			listener.ListenerFiltersTimeout = durationpb.New(0)
@@ -482,6 +488,19 @@ func (b *resourceBuilder) buildForwardHCM(
 		filters = append(filters, guard)
 	}
 	if config.extProc != nil {
+		if !b.legacyGateway {
+			filters = append(filters, httpFilter("agentio.proxy.protocol", b.pack(&setstatehttpv3.Config{
+				OnRequestHeaders: []*setstatecommonv3.FilterStateValue{
+					{
+						Key:        &setstatecommonv3.FilterStateValue_ObjectKey{ObjectKey: "agentio.proxy.protocol"},
+						FactoryKey: "envoy.string",
+						Value: &setstatecommonv3.FilterStateValue_FormatString{
+							FormatString: formatString("agentio.proxy.v1"),
+						},
+					},
+				},
+			})))
+		}
 		filter, err := b.extProcFilter(config, config.extProc, "envoy.filters.http.ext_proc", ExtProcCluster)
 		if err != nil {
 			return nil, err
@@ -544,9 +563,12 @@ func (b *resourceBuilder) buildForwardHCM(
 		PathWithEscapedSlashesAction: hcmv3.HttpConnectionManager_KEEP_UNCHANGED,
 		UseRemoteAddress:             wrapperspb.Bool(false),
 		StreamIdleTimeout:            streamIdle,
-		HttpProtocolOptions:          &corev3.Http1ProtocolOptions{AcceptHttp_10: acceptHTTP10},
-		HttpFilters:                  filters,
-		UpgradeConfigs:               []*hcmv3.HttpConnectionManager_UpgradeConfig{{UpgradeType: "websocket"}},
+		HttpProtocolOptions: &corev3.Http1ProtocolOptions{
+			AcceptHttp_10:  acceptHTTP10,
+			EnableTrailers: !b.legacyGateway && config.extProc != nil,
+		},
+		HttpFilters:    filters,
+		UpgradeConfigs: []*hcmv3.HttpConnectionManager_UpgradeConfig{{UpgradeType: "websocket"}},
 		Http2ProtocolOptions: &corev3.Http2ProtocolOptions{
 			AllowConnect: true,
 		},
@@ -716,10 +738,19 @@ func (b *resourceBuilder) extProcFilter(
 		metadataOptions = &extprocv3.MetadataOptions{
 			ReceivingNamespaces: &extprocv3.MetadataOptions_MetadataNamespaces{Untyped: []string{"agentio.route"}},
 		}
+		if !b.legacyGateway {
+			metadataOptions.ReceivingNamespaces.Untyped = append(
+				metadataOptions.ReceivingNamespaces.Untyped,
+				"agentio.proxy",
+			)
+		}
 	} else {
 		statPrefix = name
 	}
 	attributes := append([]string(nil), provider.GetRequest().GetAttributes()...)
+	if !b.legacyGateway && name == "envoy.filters.http.ext_proc" {
+		attributes = append(attributes, "filter_state['agentio.proxy.protocol']")
+	}
 	for _, attribute := range []string{model.AttributeWorkloadName, model.AttributeWorkloadNamespace, model.AttributeWorkloadUID, "filter_state['sandbox.labels']", "source.address", "destination.address", "destination.port"} {
 		if b.legacyGateway &&
 			(attribute == model.AttributeWorkloadUID || attribute == "filter_state['sandbox.labels']") {
@@ -822,6 +853,7 @@ func connectWorkloadFilter() *hcmv3.HttpFilter {
 		factory  string
 	}{
 		{"agentio.workload.instance", "workload:uid", "envoy.hashable_string"},
+		{"agentio.proxy.managed", "connection:proxy_managed", "envoy.hashable_string"},
 		{model.FilterStateSandboxID, "sandbox:id", "envoy.hashable_string"},
 	} {
 		config.OnRequestHeaders = append(config.OnRequestHeaders, &setstatecommonv3.FilterStateValue{
@@ -1357,12 +1389,43 @@ func (b *resourceBuilder) protocolMatcher(tls *xdsmatcherv3.Matcher_OnMatch) *xd
 }
 
 func (b *resourceBuilder) applicationMatcher() *xdsmatcherv3.Matcher {
+	http := b.managedHTTPMatch(forwardHTTPChain, proxyManagedHTTPChain)
 	return exactMatcher(applicationProtocolInput, map[string]*xdsmatcherv3.Matcher_OnMatch{
-		"'h2c'": b.toChain(forwardHTTPChain),
+		"'h2c'": http,
 		// Disabled HTTP/1.0 must be rejected by the HCM, not bypass it as TCP.
-		"'http/1.0'": b.toChain(forwardHTTPChain),
-		"'http/1.1'": b.toChain(forwardHTTPChain),
+		"'http/1.0'": http,
+		"'http/1.1'": http,
 	}, b.toChain(forwardTCPChain))
+}
+
+func (b *resourceBuilder) managedHTTPMatch(ordinary, managed string) *xdsmatcherv3.Matcher_OnMatch {
+	if b.legacyGateway {
+		return b.toChain(ordinary)
+	}
+	return toMatcher(
+		exactMatcher(
+			typedExtension("proxy-managed", b.pack(&matchinginputv3.FilterStateInput{Key: "agentio.proxy.managed"})),
+			map[string]*xdsmatcherv3.Matcher_OnMatch{"true": b.toChain(managed)},
+			b.toChain(ordinary),
+		),
+	)
+}
+
+// The codec must reject absolute-form before normalization hides it from EPE.
+// Only proxy-managed connections use this HCM; ordinary forwarding keeps its
+// existing explicit-proxy behavior.
+func managedHTTPChain(name string, original *hcmv3.HttpConnectionManager) *listenerv3.FilterChain {
+	manager := proto.Clone(original).(*hcmv3.HttpConnectionManager)
+	if manager.HttpProtocolOptions == nil {
+		manager.HttpProtocolOptions = &corev3.Http1ProtocolOptions{}
+	}
+	manager.HttpProtocolOptions.AllowAbsoluteUrl = wrapperspb.Bool(false)
+	return &listenerv3.FilterChain{
+		Name: name,
+		Filters: []*listenerv3.Filter{
+			networkFilter("envoy.filters.network.http_connection_manager", mustPack(manager)),
+		},
+	}
 }
 
 func (b *resourceBuilder) tlsActionMatcher(
