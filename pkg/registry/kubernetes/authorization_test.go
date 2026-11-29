@@ -376,14 +376,16 @@ func TestCertificateRolesUseRegistryMembership(t *testing.T) {
 
 func TestKruiseAttesterRoleWithoutSandboxBinding(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		enabled bool
-		podIP   string
-		want    string
+		name             string
+		enabled          bool
+		informerDisabled bool
+		podIP            string
+		want             string
 	}{
-		{"host without Sandbox", true, "10.0.0.1", attestation.RoleSandboxAttester},
-		{"host before network discovery", true, "", attestation.RoleSandboxAttester},
-		{"runtime disabled", false, "10.0.0.1", ""},
+		{"host without Sandbox", true, false, "10.0.0.1", attestation.RoleSandboxAttester},
+		{"host before network discovery", true, false, "", attestation.RoleSandboxAttester},
+		{"runtime disabled", false, false, "10.0.0.1", ""},
+		{"informer disabled keeps identity", true, true, "10.0.0.1", attestation.RoleSandboxAttester},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pod := delegationPod("demo", "host", "shared", "node-a")
@@ -402,7 +404,7 @@ func TestKruiseAttesterRoleWithoutSandboxBinding(t *testing.T) {
 				t.Context(),
 				[]runtime.Object{pod},
 				nil,
-				Options{EnableKruise: tc.enabled},
+				Options{EnableKruise: tc.enabled, SandboxInformerDisabled: tc.informerDisabled},
 			)
 			identity, err := r.DelegatedIdentityAuthorizer().
 				Authorize(t.Context(), gatewayTestPeer(pod), attestation.CertificateTarget{

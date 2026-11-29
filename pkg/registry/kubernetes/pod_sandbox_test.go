@@ -136,6 +136,47 @@ func TestRegistryPodSandboxesAndRuntimeOwnership(t *testing.T) {
 	}
 }
 
+func TestRegistrySandboxInformerDisabled(t *testing.T) {
+	ctx := t.Context()
+	warm := managedSandboxPod("warm", true)
+	warm.Status.PodIP = "10.0.0.4"
+	controller := true
+	warm.OwnerReferences = []metav1.OwnerReference{{
+		APIVersion: agentsv1alpha1.GroupVersion.String(),
+		Kind:       "Sandbox",
+		Name:       "pool",
+		UID:        "pool-uid",
+		Controller: &controller,
+	}}
+	client := &fakeKubeClient{Client: kube.NewFakeClient(warm),
+		watcher: newFakeGatewayCRDWatcher(agentsv1alpha1.GroupVersion.WithResource("sandboxes"))}
+	r, err := New(client, Options{
+		ClusterID: "test", TrustDomain: "cluster.local",
+		EnableKruise: true, SandboxInformerDisabled: true,
+	}, ctx.Done())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Run(ctx.Done())
+	testutil.Eventually(t, r.HasSynced, "registry synchronized")
+	// These labels would materialize a Sandbox were the informer enabled.
+	runtime := &agentsv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "pool",
+		Namespace: "demo", UID: "pool-uid",
+		Labels: map[string]string{
+			agentsv1alpha1.LabelSandboxPool:      "pool",
+			agentsv1alpha1.LabelSandboxID:        "assigned-sandbox",
+			agentsv1alpha1.LabelSandboxIsClaimed: agentsv1alpha1.True,
+		}},
+		Status: agentsv1alpha1.SandboxStatus{PodInfo: agentsv1alpha1.PodInfo{PodUID: warm.UID}}}
+	if _, err = client.AgentsAPI().AgentsV1alpha1().Sandboxes("demo").
+		Create(ctx, runtime, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Sandboxes.List(); len(got) != 0 {
+		t.Fatalf("Sandbox informer disabled but resources appeared: %+v", got)
+	}
+}
+
 func TestPodPoliciesReachWorkloadsWithoutSandboxes(t *testing.T) {
 	for _, sandboxMode := range []bool{false, true} {
 		t.Run(fmt.Sprintf("sandboxMode=%t", sandboxMode), func(t *testing.T) {

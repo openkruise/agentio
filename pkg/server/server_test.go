@@ -153,6 +153,17 @@ func TestRunRejectsInvalidOptions(t *testing.T) {
 	}
 }
 
+func TestRunQueryOnlyRequiresSandboxMode(t *testing.T) {
+	test.SetForTest(t, &features.SandboxMode, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := Run(ctx, DefaultOptions(), WithQueryOnlySandboxSource(nil, time.Minute))
+	if err == nil || !strings.Contains(err.Error(), "requires SandboxMode") {
+		t.Fatalf("Run() = %v, want SandboxMode requirement error", err)
+	}
+}
+
 func TestRunStopsWhenContextIsCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

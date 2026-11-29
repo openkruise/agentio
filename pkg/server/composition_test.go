@@ -101,6 +101,42 @@ func TestWithSandboxLookupCompilesCurrentRow(t *testing.T) {
 	}
 }
 
+func TestWithQueryOnlySandboxSource(t *testing.T) {
+	row := &model.Sandbox{
+		UID:            "vm:one",
+		Name:           "tenant-rule",
+		SourceIdentity: model.SourceIdentity{UID: "vm:one"},
+		Attester:       &model.Attester{WorkloadUID: "vm-host"},
+		Policies:       &model.SandboxPolicies{SecurityProfile: &agentsv1alpha1.SecurityProfileSpec{}},
+	}
+	calls := 0
+	read := sandboxSourceFunc(func(_ context.Context, _ model.ClientScope, key string) (*model.Sandbox, error) {
+		calls++
+		if key != "vm:one" {
+			t.Fatal(key)
+		}
+		return row, nil
+	})
+	cmp := applyOptions([]Option{WithQueryOnlySandboxSource(read, time.Minute)})
+	if !cmp.sandboxQueryOnly {
+		t.Fatal("query-only mode not set")
+	}
+	if cmp.sandboxLookup == nil {
+		t.Fatal("query-only mode installed no lookup")
+	}
+	scope := model.ClientScope{Class: model.ClientEPE}
+	got, version, err := cmp.sandboxLookup.LookupSandbox(t.Context(), scope, "vm:one")
+	if err != nil || version != "vm:one" || got.GetAttester().GetWorkloadUid() != "vm-host" {
+		t.Fatal(got, version, err)
+	}
+	if _, _, err := cmp.sandboxLookup.LookupSandbox(t.Context(), scope, "vm:one"); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("source calls = %d, want 1 (cached within TTL)", calls)
+	}
+}
+
 func TestWithTrafficPolicySourceReplacesCollection(t *testing.T) {
 	stop := make(chan struct{})
 	t.Cleanup(func() { close(stop) })

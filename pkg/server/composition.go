@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -38,6 +39,7 @@ type Option func(*composition)
 
 type composition struct {
 	sandboxLookup                xds.SandboxLookup
+	sandboxQueryOnly             bool
 	sourceCollectionTransforms   []SourceCollectionsTransform
 	authenticators               []attestation.Authenticator
 	scopeFuncs                   xds.ScopeFuncs
@@ -112,6 +114,19 @@ func (l compiledSandboxLookup) LookupSandbox(
 		return nil, "", status.Errorf(codes.FailedPrecondition, "compile Sandbox %q: %v", name, err)
 	}
 	return payload, sandbox.SourceIdentity.UID, nil
+}
+
+// WithQueryOnlySandboxSource serves Sandboxes exclusively from an external
+// source through GetSandbox, without the Kruise Sandbox informer or the
+// compiled Sandbox snapshot. It hides the consequences of that mode: the
+// caching lookup is installed, the Sandbox informer is suppressed (identity
+// semantics stay on), the compiler's Sandbox graph is disabled, and Sandbox
+// ADS subscriptions remain valid but empty. Requires features.SandboxMode.
+func WithQueryOnlySandboxSource(source SandboxSource, ttl time.Duration) Option {
+	return func(cmp *composition) {
+		WithCachingSandboxLookup(source, ttl)(cmp)
+		cmp.sandboxQueryOnly = true
+	}
 }
 
 func WithAuthenticator(a attestation.Authenticator) Option {

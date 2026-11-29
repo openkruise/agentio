@@ -64,6 +64,9 @@ func Run(shutdownCtx context.Context, options Options, opts ...Option) error {
 	if err := features.Validate(); err != nil {
 		return err
 	}
+	if composition.sandboxQueryOnly && !features.SandboxMode {
+		return errors.New("WithQueryOnlySandboxSource requires SandboxMode to be enabled")
+	}
 	ztunnelAccount, err := trustedNodeServiceAccount(options.RootNamespace, features.ZTunnelAccount)
 	if err != nil {
 		return err
@@ -188,7 +191,7 @@ func newControlPlane(
 	ztunnelAccount string,
 	started time.Time,
 ) (*controlPlane, error) {
-	kubeClient, registry, err := newKubernetesRegistry(ctx, options, ztunnelAccount)
+	kubeClient, registry, err := newKubernetesRegistry(ctx, options, ztunnelAccount, composition.sandboxQueryOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -262,6 +265,7 @@ func newKubernetesRegistry(
 	ctx context.Context,
 	options Options,
 	ztunnelAccount string,
+	sandboxQueryOnly bool,
 ) (kube.Client, *kubernetesregistry.Registry, error) {
 	config, err := kube.LoadConfig(options.Kubeconfig)
 	if err != nil {
@@ -276,12 +280,13 @@ func newKubernetesRegistry(
 		IncludeResources: features.IncludeResources,
 	})
 	registry, err := kubernetesregistry.New(kubeClient, kubernetesregistry.Options{
-		EnableKruise:          features.SandboxMode,
-		ClusterID:             options.ClusterID,
-		TrustDomain:           options.TrustDomain,
-		RootNamespace:         options.RootNamespace,
-		ZTunnelServiceAccount: ztunnelAccount,
-		ScopedSecrets:         features.ScopedSecrets,
+		EnableKruise:            features.SandboxMode,
+		SandboxInformerDisabled: sandboxQueryOnly,
+		ClusterID:               options.ClusterID,
+		TrustDomain:             options.TrustDomain,
+		RootNamespace:           options.RootNamespace,
+		ZTunnelServiceAccount:   ztunnelAccount,
+		ScopedSecrets:           features.ScopedSecrets,
 		AgentioConfigMaps: &kubernetesregistry.AgentioConfigMapOptions{
 			BaseName:    features.AgentioConfigMapName,
 			PrimaryName: features.PrimaryAgentioConfigMapName,
@@ -371,7 +376,7 @@ func (p *controlPlane) newResourceCompiler(
 ) (*compiler.Compiler, error) {
 	options, registry, sources := p.options, p.registry, p.sources
 	return compiler.New(compiler.Inputs{
-		SandboxMode:                features.SandboxMode,
+		SandboxMode:                features.SandboxMode && !p.composition.sandboxQueryOnly,
 		ClusterID:                  options.ClusterID,
 		RootNamespace:              options.RootNamespace,
 		Sandboxes:                  sources.Sandboxes.Collection,
