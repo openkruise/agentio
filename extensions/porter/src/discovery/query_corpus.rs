@@ -4,8 +4,8 @@
 //! Cross-language wire corpus: responses marshaled by the real Go compiler
 //! (tests/query_fixtures.go) must decode and resolve identically here.
 
-use super::*;
 use super::query_tests::QueryFixture;
+use super::*;
 use crate::wire::agentio::sandbox::GetSandboxResponse;
 use base64::Engine as _;
 use prost::Message;
@@ -44,7 +44,11 @@ async fn wire_corpus_matches_go_compiler_outcomes() {
             .decode(&case.response)
             .unwrap();
         let response = GetSandboxResponse::decode(bytes.as_slice()).unwrap();
-        assert_eq!(response.version, case.expect.version, "{}: version", case.name);
+        assert_eq!(
+            response.version, case.expect.version,
+            "{}: version",
+            case.name
+        );
         f.put_raw(&case.name, response);
         let result = c.demand(ResourceKind::Sandbox, &case.name, None).await;
         match case.expect.outcome.as_str() {
@@ -54,7 +58,12 @@ async fn wire_corpus_matches_go_compiler_outcomes() {
                     panic!("{}: expected Sandbox view", case.name);
                 };
                 assert_eq!(s.uid, case.expect.uid, "{}: uid", case.name);
-                assert_eq!(s.profile.is_some(), case.expect.profile, "{}: profile", case.name);
+                assert_eq!(
+                    s.profile.is_some(),
+                    case.expect.profile,
+                    "{}: profile",
+                    case.name
+                );
             }
             "not_found" => assert!(
                 matches!(result.unwrap_err(), DemandError::NotFound),

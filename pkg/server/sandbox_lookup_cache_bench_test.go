@@ -35,14 +35,16 @@ func benchSandboxRow() *model.Sandbox {
 		Attester:       &model.Attester{WorkloadUID: "host"},
 		Policies: &model.SandboxPolicies{SecurityProfile: &agents.SecurityProfileSpec{
 			Rules: []agents.SecurityRule{{
-				Name:  "http-0",
-				Match: []agents.RuleMatch{{Domains: []string{"api.example.com"}, Ports: []int32{443}, Schemes: []string{"https"}}},
+				Name: "http-0",
+				Match: []agents.RuleMatch{
+					{Domains: []string{"api.example.com"}, Ports: []int32{443}, Schemes: []string{"https"}},
+				},
 			}},
 		}},
 	}
 }
 
-// Hit path only: mutex, map probe, expiry check. The source is read once.
+// Hit path only: an LRU lookup and a TTL check.
 func BenchmarkCachingSandboxLookupHit(b *testing.B) {
 	for _, keys := range []int{1, 1000} {
 		b.Run(fmt.Sprintf("Keys%d", keys), func(b *testing.B) {
@@ -61,6 +63,7 @@ func BenchmarkCachingSandboxLookupHit(b *testing.B) {
 				}
 			}
 			b.ReportAllocs()
+			b.ResetTimer()
 			b.RunParallel(func(pb *testing.PB) {
 				i := 0
 				for pb.Next() {
@@ -96,24 +99,20 @@ func BenchmarkSandboxLookupCompile(b *testing.B) {
 
 // Refresh path: expired entry, source read, compile, and cache insert.
 func BenchmarkCachingSandboxLookupRefresh(b *testing.B) {
+	var calls int
 	source := sandboxSourceFunc(func(context.Context, model.ClientScope, string) (*model.Sandbox, error) {
+		calls++
 		return benchSandboxRow(), nil
 	})
-	l := applyOptions([]Option{WithCachingSandboxLookup(source, time.Minute)}).sandboxLookup.(*cachingSandboxLookup)
+	l := applyOptions([]Option{WithCachingSandboxLookup(source, time.Nanosecond)}).sandboxLookup
 	scope := model.ClientScope{Class: model.ClientEPE}
-	key := sandboxCacheKey{class: scope.Class, name: "vm:one"}
-	if _, _, err := l.LookupSandbox(b.Context(), scope, key.name); err != nil {
-		b.Fatal(err)
-	}
 	b.ReportAllocs()
 	for b.Loop() {
-		l.mu.Lock()
-		entry := l.entries[key]
-		entry.expires = time.Now().Add(-time.Second)
-		l.entries[key] = entry
-		l.mu.Unlock()
-		if _, _, err := l.LookupSandbox(b.Context(), scope, key.name); err != nil {
+		if _, _, err := l.LookupSandbox(b.Context(), scope, "vm:one"); err != nil {
 			b.Fatal(err)
 		}
+	}
+	if calls != b.N {
+		b.Fatalf("source reads = %d, want %d", calls, b.N)
 	}
 }

@@ -20,9 +20,7 @@ use crate::{
     },
 };
 
-// Bounded stale-on-error window. Serving the last good view keeps the data plane
-// usable through a control-plane outage; the revocation risk is the same one the
-// fail-closed ADS path already accepts while disconnected.
+// Retain the last confirmed binding during temporary control-plane outages.
 const STALE_WINDOW: Duration = Duration::from_secs(300);
 const BACKOFF_BASE: Duration = Duration::from_millis(100);
 const BACKOFF_MAX: Duration = Duration::from_secs(5);
@@ -40,22 +38,21 @@ impl Expiry<String, Cached> for PolicyExpiry {
     }
 }
 
-struct BackoffExpiry;
-impl Expiry<String, u32> for BackoffExpiry {
-    fn expire_after_create(&self, _: &String, failures: &u32, _: Instant) -> Option<Duration> {
-        Some(
-            BACKOFF_BASE
-                .saturating_mul(1u32 << (*failures).min(31))
-                .min(BACKOFF_MAX),
-        )
-    }
+#[derive(Clone, Copy)]
+struct Backoff {
+    retry_at: Instant,
+    delay: Duration,
+    error: DemandError,
 }
 
-struct StaleExpiry;
-impl Expiry<String, Arc<View>> for StaleExpiry {
-    fn expire_after_create(&self, _: &String, _: &Arc<View>, _: Instant) -> Option<Duration> {
-        Some(STALE_WINDOW)
-    }
+fn transient(error: DemandError) -> bool {
+    // Tonic reports an expired local gRPC timeout as Cancelled.
+    matches!(
+        error,
+        DemandError::Query(
+            Code::Unavailable | Code::Cancelled | Code::DeadlineExceeded | Code::ResourceExhausted
+        )
+    )
 }
 
 struct Flight {
@@ -68,7 +65,7 @@ pub(super) struct SandboxQuery {
     channel: Mutex<Option<Channel>>,
     cache: Cache<String, Cached>,
     flights: Mutex<HashMap<String, Arc<Flight>>>,
-    backoff: Cache<String, u32>,
+    backoff: Cache<String, Backoff>,
     stale: Cache<String, Arc<View>>,
     metrics: Arc<Metrics>,
 }
@@ -80,17 +77,20 @@ impl SandboxQuery {
         metrics: Arc<Metrics>,
     ) -> Self {
         let mut builder = Cache::builder().expire_after(PolicyExpiry);
-        let mut stale_builder = Cache::builder().expire_after(StaleExpiry);
+        let mut stale_builder = Cache::builder().time_to_live(STALE_WINDOW);
+        // Keep the previous delay across a retry and forget inactive failure streaks.
+        let mut backoff_builder = Cache::builder().time_to_live(BACKOFF_MAX * 2);
         if max_entries != 0 {
             builder = builder.max_capacity(max_entries as u64);
             stale_builder = stale_builder.max_capacity(max_entries as u64);
+            backoff_builder = backoff_builder.max_capacity(max_entries as u64);
         }
         Self {
             transport,
             channel: Mutex::new(None),
             cache: builder.build(),
             flights: Mutex::new(HashMap::new()),
-            backoff: Cache::builder().expire_after(BackoffExpiry).build(),
+            backoff: backoff_builder.build(),
             stale: stale_builder.build(),
             metrics,
         }
@@ -113,13 +113,10 @@ impl SandboxQuery {
         }
         // The backend recently failed; do not hammer it. A retained last good view
         // keeps callers serving while the backoff window runs.
-        if self.backoff.get(name).await.is_some() {
-            if let Some(value) = self.stale.get(name).await {
-                self.record("stale");
-                return Ok(value);
-            }
-            self.record("backoff");
-            return Err(DemandError::Query(Code::Unavailable));
+        if let Some(backoff) = self.backoff.get(name).await
+            && Instant::now() < backoff.retry_at
+        {
+            return self.serve_failure(name, backoff.error, "backoff").await;
         }
         let flight = {
             let mut flights = self.flights.lock().unwrap();
@@ -159,15 +156,24 @@ impl SandboxQuery {
             .expect("flight result is published before notify")
         {
             Ok(entry) => self.serve(entry.clone(), true),
-            Err(err) => {
-                if let Some(value) = self.stale.get(name).await {
-                    self.record("stale");
-                    return Ok(value);
-                }
-                self.record("error");
-                Err(*err)
-            }
+            Err(err) => self.serve_failure(name, *err, "error").await,
         }
+    }
+
+    async fn serve_failure(
+        &self,
+        name: &str,
+        error: DemandError,
+        result: &'static str,
+    ) -> Result<Arc<View>, DemandError> {
+        if transient(error)
+            && let Some(value) = self.stale.get(name).await
+        {
+            self.record("stale");
+            return Ok(value);
+        }
+        self.record(result);
+        Err(error)
     }
 
     // One counter per call: a value reached through a flight is a miss even when
@@ -205,8 +211,12 @@ impl SandboxQuery {
         match &result {
             Ok(entry) => {
                 self.cache.insert(name.to_owned(), entry.clone()).await;
-                if let Some(value) = &entry.value {
+                if let Some(value) = &entry.value
+                    && !entry.ttl.is_zero()
+                {
                     self.stale.insert(name.to_owned(), value.clone()).await;
+                } else {
+                    self.stale.invalidate(name).await;
                 }
                 self.backoff.invalidate(name).await;
             }
@@ -214,8 +224,29 @@ impl SandboxQuery {
             // backing off would delay the first query after connected().
             Err(DemandError::Closed) => {}
             Err(err) => {
-                let failures = self.backoff.get(name).await.unwrap_or(0) + 1;
-                self.backoff.insert(name.to_owned(), failures).await;
+                if transient(*err) {
+                    let delay = self
+                        .backoff
+                        .get(name)
+                        .await
+                        .map_or(BACKOFF_BASE, |previous| {
+                            (previous.delay * 2).min(BACKOFF_MAX)
+                        });
+                    self.backoff
+                        .insert(
+                            name.to_owned(),
+                            Backoff {
+                                retry_at: Instant::now() + delay,
+                                delay,
+                                error: *err,
+                            },
+                        )
+                        .await;
+                } else {
+                    // A rejected identity, policy or response cannot authorize a later stale read.
+                    self.stale.invalidate(name).await;
+                    self.backoff.invalidate(name).await;
+                }
                 tracing::warn!(error=%err, sandbox=%name, "Sandbox query failed");
             }
         }
@@ -256,9 +287,8 @@ impl SandboxQuery {
             .ok_or(DemandError::Query(Code::DataLoss))?
             .try_into()
             .map_err(|_| DemandError::Query(Code::DataLoss))?;
-        // Jitter desynchronizes expiries across instances so refresh load does not
-        // align on the server's TTL boundary.
-        let ttl = Duration::from_secs_f64(ttl.as_secs_f64() * rand::random_range(0.9..1.1));
+        // Refresh slightly early to spread load while respecting the server's maximum TTL.
+        let ttl = ttl - ttl.mul_f64(rand::random_range(0.0..0.1));
         let value = reply
             .sandbox
             .map(|s| {

@@ -193,8 +193,6 @@ async fn sandbox_query_uses_server_ttl_coalesces_and_retries_errors() {
         DemandError::Query(Code::Unauthenticated)
     );
     std::fs::write(&f.transport.token_path, "token").unwrap();
-    // Outlast the failure backoff before probing the restored credential.
-    tokio::time::sleep(Duration::from_millis(400)).await;
     f.set_ttl(Duration::from_millis(100));
     for _ in 0..2 {
         assert_eq!(
@@ -308,7 +306,7 @@ async fn stale_served_after_failure_and_ttl_expiry() {
     assert_eq!(f.calls(), 1);
     // Outlast the jittered TTL so the next call must refresh from the backend.
     tokio::time::sleep(Duration::from_millis(150)).await;
-    f.set_error(Some(Code::Unavailable));
+    f.set_error(Some(Code::Cancelled));
     let value = c.demand(kind, name, None).await.unwrap();
     assert!(matches!(value.as_ref(), View::Sandbox(s) if s.uid == "uid"));
     assert_eq!(f.calls(), 2);
@@ -316,6 +314,70 @@ async fn stale_served_after_failure_and_ttl_expiry() {
     let value = c.demand(kind, name, None).await.unwrap();
     assert!(matches!(value.as_ref(), View::Sandbox(s) if s.uid == "uid"));
     assert_eq!(f.calls(), 2);
+}
+
+#[tokio::test]
+async fn authoritative_absence_and_zero_ttl_remove_the_stale_binding() {
+    let f = QueryFixture::new().await;
+    let c = f.client();
+    let kind = ResourceKind::Sandbox;
+    f.set_ttl(Duration::from_millis(30));
+    for name in ["deleted", "uncached"] {
+        f.put(name, sandbox("uid"));
+        c.demand(kind, name, None).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    f.set_ttl(Duration::ZERO);
+    f.clear();
+    assert_eq!(
+        c.demand(kind, "deleted", None).await.unwrap_err(),
+        DemandError::NotFound
+    );
+    f.put("uncached", sandbox("uid"));
+    c.demand(kind, "uncached", None).await.unwrap();
+    f.set_error(Some(Code::Unavailable));
+    for name in ["deleted", "uncached"] {
+        for _ in 0..2 {
+            assert_eq!(
+                c.demand(kind, name, None).await.unwrap_err(),
+                DemandError::Query(Code::Unavailable)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn terminal_errors_discard_stale_policy_and_transient_backoff_keeps_status() {
+    let f = QueryFixture::new().await;
+    let c = f.client();
+    let kind = ResourceKind::Sandbox;
+    let failures = [
+        ("credential", Code::Unauthenticated),
+        ("permission", Code::PermissionDenied),
+        ("policy", Code::FailedPrecondition),
+        ("response", Code::DataLoss),
+    ];
+    f.set_ttl(Duration::from_millis(30));
+    for (name, _) in failures {
+        f.put(name, sandbox("uid"));
+        c.demand(kind, name, None).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    for (name, code) in failures {
+        f.set_error(Some(code));
+        assert_eq!(
+            c.demand(kind, name, None).await.unwrap_err(),
+            DemandError::Query(code)
+        );
+        f.set_error(Some(Code::ResourceExhausted));
+        for _ in 0..2 {
+            assert_eq!(
+                c.demand(kind, name, None).await.unwrap_err(),
+                DemandError::Query(Code::ResourceExhausted)
+            );
+        }
+    }
+    assert_eq!(f.calls(), failures.len() * 3);
 }
 
 #[tokio::test]

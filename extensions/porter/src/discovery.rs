@@ -36,11 +36,11 @@ mod transport;
 pub use transport::TransportConfig;
 
 #[cfg(test)]
-mod query_tests;
+mod query_bench;
 #[cfg(test)]
 mod query_corpus;
 #[cfg(test)]
-mod query_bench;
+mod query_tests;
 #[cfg(test)]
 mod tcp_tests;
 #[cfg(test)]

@@ -44,17 +44,30 @@ async fn query_hot_hit() {
     let c = f.client();
     let names: Vec<String> = (0..KEYS).map(|i| format!("vm:{i:06}")).collect();
     for name in &names {
-        f.put(name, Sandbox { uid: name.clone(), ..Default::default() });
+        f.put(
+            name,
+            Sandbox {
+                uid: name.clone(),
+                ..Default::default()
+            },
+        );
         c.demand(ResourceKind::Sandbox, name, None).await.unwrap();
     }
     let mut samples = Vec::with_capacity(REQUESTS);
     let start = Instant::now();
     for i in 0..REQUESTS {
         let begin = Instant::now();
-        c.demand(ResourceKind::Sandbox, &names[i % KEYS], None).await.unwrap();
+        c.demand(ResourceKind::Sandbox, &names[i % KEYS], None)
+            .await
+            .unwrap();
         samples.push(begin.elapsed().as_nanos() as u64);
     }
-    sample("hot-hit-sequential", 1, &mut samples, start.elapsed().as_secs_f64());
+    sample(
+        "hot-hit-sequential",
+        1,
+        &mut samples,
+        start.elapsed().as_secs_f64(),
+    );
 
     for workers in [8, 64] {
         let mut set = JoinSet::new();
@@ -99,7 +112,13 @@ async fn query_coalesced_wave() {
     // coalescing is reported as lookups/wave rather than asserted exactly.
     f.set_ttl(Duration::ZERO);
     f.set_delay(Duration::from_millis(1));
-    f.put("vm:one", Sandbox { uid: "vm:one".into(), ..Default::default() });
+    f.put(
+        "vm:one",
+        Sandbox {
+            uid: "vm:one".into(),
+            ..Default::default()
+        },
+    );
     let c = f.client();
     let mut samples = Vec::with_capacity(WAVES);
     let start = Instant::now();
@@ -108,15 +127,30 @@ async fn query_coalesced_wave() {
         let mut set = JoinSet::new();
         for _ in 0..WORKERS {
             let c = c.clone();
-            set.spawn(async move { c.demand(ResourceKind::Sandbox, "vm:one", None).await.unwrap() });
+            set.spawn(async move {
+                c.demand(ResourceKind::Sandbox, "vm:one", None)
+                    .await
+                    .unwrap()
+            });
         }
         while let Some(result) = set.join_next().await {
             result.unwrap();
         }
         samples.push(begin.elapsed().as_nanos() as u64);
     }
-    sample("coalesced-wave", WORKERS, &mut samples, start.elapsed().as_secs_f64());
+    sample(
+        "coalesced-wave",
+        WORKERS,
+        &mut samples,
+        start.elapsed().as_secs_f64(),
+    );
     let calls = f.calls();
-    println!("coalesced-wave lookups/wave: {:.2}", calls as f64 / WAVES as f64);
-    assert!(calls >= WAVES && calls <= WAVES * WORKERS, "calls = {calls}");
+    println!(
+        "coalesced-wave lookups/wave: {:.2}",
+        calls as f64 / WAVES as f64
+    );
+    assert!(
+        (WAVES..=WAVES * WORKERS).contains(&calls),
+        "calls = {calls}"
+    );
 }

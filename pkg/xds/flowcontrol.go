@@ -30,6 +30,9 @@ import (
 
 var errRequestRateLimited = errors.New("request rate limit exceeded")
 
+// SandboxQueryConcurrency bounds admitted RPCs and source reads that outlive an RPC.
+const SandboxQueryConcurrency = 256
+
 type flowControlConfig struct {
 	concurrency      int
 	unaryConcurrency int
@@ -46,7 +49,7 @@ func defaultFlowControlConfig(concurrency int, requestRateLimit float64) flowCon
 		concurrency: concurrency,
 		// Unary queries never borrow stream capacity: deployments may run a tiny
 		// pushConcurrency while still serving a large bounded query fan-in.
-		unaryConcurrency: 256,
+		unaryConcurrency: SandboxQueryConcurrency,
 		requestRateLimit: requestRateLimit,
 		admissionWait:    10 * time.Second,
 		rateLimitWait:    3 * time.Second,
