@@ -186,41 +186,16 @@ impl Resolver<'_> {
             } else {
                 let names: Vec<_> = references.iter().map(|r| r.name.clone()).collect();
                 let profiles = dependencies.resolve(&names).await;
-                let mut keys = vec![(ResourceKind::Workload, lookup)];
-                let watch_sandbox =
-                    !sandbox_lookup.is_empty() && self.client.uses_ads(ResourceKind::Sandbox);
-                if watch_sandbox {
-                    keys.push((ResourceKind::Sandbox, sandbox_lookup.as_ref()));
-                }
-                let profile_offset = keys.len();
-                keys.extend(
-                    names
-                        .iter()
-                        .map(|name| (ResourceKind::SecurityProfile, name.as_str())),
-                );
-                let captured = self.client.capture(&keys)?;
-                if !captured[0]
-                    .as_ref()
-                    .is_some_and(|after| Arc::ptr_eq(&workload.value, after))
-                {
+                // A replacement Workload may have withdrawn a reference that just failed.
+                if !self.client.request_is_current(
+                    (lookup, &workload),
+                    (&sandbox_lookup, sandbox.as_ref()),
+                    &names,
+                    profiles.as_deref().ok(),
+                )? {
                     continue;
                 }
-                if watch_sandbox {
-                    match (&sandbox, &captured[1]) {
-                        (Some(before), Some(after)) if Arc::ptr_eq(&before.value, after) => {}
-                        (None, None) => {}
-                        _ => continue,
-                    }
-                }
-                let profiles = profiles?;
-                if profiles.iter().enumerate().any(|(i, before)| {
-                    !captured[profile_offset + i]
-                        .as_ref()
-                        .is_some_and(|after| Arc::ptr_eq(before, after))
-                }) {
-                    continue;
-                }
-                profiles
+                profiles?
             };
             for (reference, profile) in references.iter().zip(&profiles) {
                 let View::SecurityProfile(profile) = profile.as_ref() else {

@@ -225,7 +225,7 @@ impl Client {
         })
     }
 
-    pub(crate) fn uses_ads(&self, kind: ResourceKind) -> bool {
+    fn uses_ads(&self, kind: ResourceKind) -> bool {
         kind != ResourceKind::Sandbox || (self.sandbox_mode && self.query.is_none())
     }
 
@@ -499,21 +499,40 @@ impl Client {
             .await
     }
 
-    // One cache publication supplies every object retained by a request snapshot.
-    pub(crate) fn capture(
+    /// Recheck the request's ADS resources together after waiting for its dependencies.
+    /// A Sandbox read by RPC keeps the value returned by that lookup.
+    pub(crate) fn request_is_current(
         &self,
-        keys: &[(ResourceKind, &str)],
-    ) -> Result<Vec<Option<Arc<View>>>, DemandError> {
+        workload: (&str, &PinnedView),
+        sandbox: (&str, Option<&PinnedView>),
+        profile_names: &[String],
+        profiles: Option<&[Arc<View>]>,
+    ) -> Result<bool, DemandError> {
         let state = self.state.lock().unwrap();
-        keys.iter()
-            .map(
-                |(kind, name)| match state.types[kind.index()].resolve(name) {
-                    Outcome::Ready(value) => Ok(Some(value)),
-                    Outcome::Ambiguous => Err(DemandError::Ambiguous),
-                    Outcome::Missing | Outcome::Pending => Ok(None),
-                },
-            )
-            .collect()
+        let lookup = |kind: ResourceKind, name: &str| match state.types[kind.index()].resolve(name)
+        {
+            Outcome::Ready(value) => Ok(Some(value)),
+            Outcome::Ambiguous => Err(DemandError::Ambiguous),
+            Outcome::Missing | Outcome::Pending => Ok(None),
+        };
+        let (name, workload) = workload;
+        let mut current = lookup(ResourceKind::Workload, name)?
+            .is_some_and(|value| Arc::ptr_eq(&workload.value, &value));
+        let (name, sandbox) = sandbox;
+        if !name.is_empty() && self.uses_ads(ResourceKind::Sandbox) {
+            current &= match (sandbox, lookup(ResourceKind::Sandbox, name)?) {
+                (Some(before), Some(after)) => Arc::ptr_eq(&before.value, &after),
+                (None, None) => true,
+                _ => false,
+            };
+        }
+        for (i, name) in profile_names.iter().enumerate() {
+            let value = lookup(ResourceKind::SecurityProfile, name)?;
+            if let Some(profiles) = profiles {
+                current &= value.is_some_and(|after| Arc::ptr_eq(&profiles[i], &after));
+            }
+        }
+        Ok(current)
     }
 
     fn ready_value(&self, state: &State, kind: ResourceKind, name: &str) -> Option<Arc<View>> {

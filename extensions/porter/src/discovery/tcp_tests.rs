@@ -340,6 +340,31 @@ async fn workload_update_while_waiting_for_sandbox_rebuilds_snapshot() {
 }
 
 #[tokio::test]
+async fn workload_reference_withdrawn_during_sandbox_rpc() {
+    let query = super::query_tests::QueryFixture::new().await;
+    let p = Processor {
+        client: query.client(),
+        timeout: Duration::from_secs(4),
+        ..processor()
+    };
+    query.put(SANDBOX, inline_sandbox(UID));
+    seed_workload(&p.client, Some(policy(Some(TcpAction::Allow))));
+
+    let mut pending = Box::pin(p.handle(request(SANDBOX)));
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    seed(
+        &p.client,
+        ResourceKind::Workload,
+        UID,
+        &["/192.0.2.10"],
+        referenced_workload(&[]),
+    );
+
+    assert_policies(pending.await.unwrap(), &[Some(TcpAction::Deny)]);
+    assert_eq!(query.calls(), 1);
+}
+
+#[tokio::test]
 async fn agentgateway_keeps_identity_only_contract() {
     let mut p = processor();
     p.gateway = Gateway::Agentgateway;
