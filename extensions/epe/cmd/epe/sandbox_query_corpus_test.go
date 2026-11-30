@@ -19,17 +19,23 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"os"
+	"slices"
 	"testing"
 
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
+	"istio.io/istio/pkg/test"
+	corev1 "k8s.io/api/core/v1"
 
 	sandboxv1 "github.com/openkruise/agentio/api/sandbox/v1"
-	securityv1 "github.com/openkruise/agentio/api/security/v1"
+	xdsstore "github.com/openkruise/agentio/extensions/epe/pkg/store/xds"
+	"github.com/openkruise/agentio/extensions/epe/pkg/wiring"
+	"github.com/openkruise/agentio/pkg/features"
+	"github.com/openkruise/agentio/pkg/krt"
+	"github.com/openkruise/agentio/pkg/model"
+	"github.com/openkruise/agentio/pkg/xdsclient"
 )
-
-const corpusProfileType = "type.googleapis.com/agentio.security.SecurityProfile"
 
 type corpusClient struct{ response *sandboxv1.GetSandboxResponse }
 
@@ -55,10 +61,13 @@ type corpusCase struct {
 	Expect   corpusExpect `json:"expect"`
 }
 
-// The same corpus Rust consumes in src/discovery/query_corpus.rs. The adapter
-// validates transport semantics; profile decode failures surface downstream,
-// so deferred cases assert the body is delivered and the profile wire fails.
+// Porter consumes the same responses in discovery/query_corpus.rs.
 func TestSandboxQueryWireCorpus(t *testing.T) {
+	test.SetForTest(t, &features.SandboxMode, true)
+	regs, err := wiring.BuildValidationFilters()
+	if err != nil {
+		t.Fatal(err)
+	}
 	raw, err := os.ReadFile("../../../../extensions/porter/tests/query_fixtures.json")
 	if err != nil {
 		t.Fatal(err)
@@ -87,33 +96,14 @@ func TestSandboxQueryWireCorpus(t *testing.T) {
 			uid, payload, _, err := query(t.Context(), "ignored")
 			switch c.Expect.Outcome {
 			case "value":
-				if err != nil || payload == nil {
-					t.Fatalf("value case: %v %v", payload, err)
-				}
-				sandbox := &sandboxv1.Sandbox{}
-				if err := payload.UnmarshalTo(sandbox); err != nil {
-					t.Fatal(err)
-				}
-				if sandbox.Uid != c.Expect.UID || uid != c.Expect.UID {
-					t.Fatalf("uid = %q/%q, want %q", sandbox.Uid, uid, c.Expect.UID)
-				}
-				profiles := 0
-				for _, extension := range sandbox.Extensions {
-					if extension.TypeUrl != corpusProfileType {
-						continue
-					}
-					profiles++
-					if err := proto.Unmarshal(extension.Value, &securityv1.SecurityProfile{}); err != nil {
-						t.Fatalf("profile decode: %v", err)
-					}
-				}
-				if (profiles > 0) != c.Expect.Profile {
-					t.Fatalf("profile presence = %v, want %v", profiles > 0, c.Expect.Profile)
+				if uid != c.Expect.UID {
+					t.Fatalf("uid = %q, want %q", uid, c.Expect.UID)
 				}
 			case "not_found":
 				if err != nil || payload != nil {
 					t.Fatalf("absent case: %v %v", payload, err)
 				}
+				return
 			case "error":
 				if !c.Expect.Deferred {
 					if err == nil {
@@ -121,24 +111,44 @@ func TestSandboxQueryWireCorpus(t *testing.T) {
 					}
 					return
 				}
-				if err != nil || payload == nil {
-					t.Fatalf("deferred case must deliver body: %v", err)
-				}
-				sandbox := &sandboxv1.Sandbox{}
-				if err := payload.UnmarshalTo(sandbox); err != nil {
-					t.Fatal(err)
-				}
-				for _, extension := range sandbox.Extensions {
-					if extension.TypeUrl == corpusProfileType {
-						if err := proto.Unmarshal(extension.Value, &securityv1.SecurityProfile{}); err == nil {
-							t.Fatal("corrupt profile decoded successfully")
-						}
-						return
-					}
-				}
-				t.Fatal("corrupt case missing profile extension")
 			default:
 				t.Fatalf("unknown outcome %q", c.Expect.Outcome)
+			}
+			if err != nil || payload == nil {
+				t.Fatalf("expected Sandbox payload, got %v, %v", payload, err)
+			}
+
+			stop := t.Context().Done()
+			source := xdsstore.NewProfileSource(nil, stop)
+			watches := source.Watches(regs)
+			index := slices.IndexFunc(watches, func(w xdsclient.Watch) bool { return w.TypeURL == model.SandboxType })
+			if index < 0 {
+				t.Fatal("missing Sandbox watch")
+			}
+			watch := watches[index]
+			value, err := watch.Transform(payload)
+			if c.Expect.Deferred {
+				if err == nil {
+					t.Fatal("Sandbox watch accepted a corrupt profile")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			watch.OnChange(uid, &xdsclient.Resource{Value: value}, nil)
+			opts := krt.WithStop(stop)
+			profiles := source.Collection(krt.NewStaticCollection[*corev1.ConfigMap](nil, nil, opts), opts)
+			if !profiles.WaitUntilSynced(stop) {
+				t.Fatal("profile collection did not sync")
+			}
+			admitted := profiles.List()
+			if c.Expect.Profile {
+				if len(admitted) != 1 || admitted[0].Meta.SandboxUID != uid || admitted[0].CompileError != "" {
+					t.Fatalf("expected an admitted profile for %q, got %v", uid, admitted)
+				}
+			} else if len(admitted) != 0 {
+				t.Fatalf("expected no inline profile, got %v", admitted)
 			}
 		})
 	}

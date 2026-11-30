@@ -28,6 +28,7 @@ import (
 
 	agents "github.com/openkruise/agents-api/agents/v1alpha1"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	sandboxv1 "github.com/openkruise/agentio/api/sandbox/v1"
@@ -97,6 +98,11 @@ func main() {
 		Attester: &sandboxv1.Sandbox_Attester{WorkloadUid: "host-uid"},
 	}
 	withProfile := compiled("kruise:bench-2")
+	withUnknown := compiled("kruise:bench-4")
+	withUnknown.Extensions = append([]*anypb.Any{{
+		TypeUrl: "type.googleapis.com/example.FuturePolicy",
+		Value:   []byte{0x08, 0x01},
+	}}, withUnknown.Extensions...)
 	corrupt := compiled("kruise:bench-3")
 	for _, extension := range corrupt.Extensions {
 		if extension.TypeUrl == "type.googleapis.com/agentio.security.SecurityProfile" {
@@ -111,6 +117,10 @@ func main() {
 		{"present-with-profile", mustMarshal(&sandboxv1.GetSandboxResponse{
 			Sandbox: withProfile, CacheTtl: durationpb.New(10 * time.Second), Version: "src-kruise:bench-2",
 		}), expect{Outcome: "value", UID: "kruise:bench-2", Version: "src-kruise:bench-2", Profile: true}},
+		{"unknown-extension-with-profile", mustMarshal(&sandboxv1.GetSandboxResponse{
+			Sandbox:  withUnknown,
+			CacheTtl: durationpb.New(10 * time.Second),
+		}), expect{Outcome: "value", UID: withUnknown.Uid, Profile: true}},
 		{"absent", mustMarshal(&sandboxv1.GetSandboxResponse{
 			CacheTtl: durationpb.New(5 * time.Second),
 		}), expect{Outcome: "not_found"}},

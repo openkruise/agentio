@@ -52,8 +52,8 @@ type Sandbox struct {
 	// Extension policy bodies and bindings, replaced atomically with this Sandbox.
 	// Entries of the same type retain their evaluation order. Different types
 	// define their own execution stages; list order does not order those stages.
-	// Consumers must reject this Sandbox update if any extension is unsupported
-	// or cannot be decoded.
+	// Consumers skip extension types they do not consume. If decoding or
+	// validating a consumed extension fails, they reject the whole Sandbox update.
 	Extensions    []*any1.Any `protobuf:"bytes,3,rep,name=extensions,proto3" json:"extensions,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
