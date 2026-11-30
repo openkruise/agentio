@@ -87,9 +87,7 @@ func (l publishedSandboxLookup) LookupSandbox(
 			return nil, "", status.Error(codes.Internal, err.Error())
 		}
 		if l.source != nil {
-			if identity, live := l.source.Lookup(resource.Key); live {
-				version = identity.UID
-			}
+			version = resource.Facts.SourceIdentity.UID
 		}
 	}
 	if found == nil && l.source != nil {

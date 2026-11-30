@@ -153,17 +153,25 @@ func TestSandboxQueryPublishedSourceVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := newTestServer(t, gatewayScope(), []model.Resource{resource}, nil)
+	// The source is recreated immediately after the published object is matched.
+	live := facts.SourceIdentity
 	source := sourceReaderFunc(func(key model.ResourceKey) (model.SourceIdentity, bool) {
-		return model.SourceIdentity{UID: "source-uid"}, key == resource.Key
+		current := live
+		live.UID = "replacement-uid"
+		return current, key == resource.Key
 	})
 	q := server.server.SandboxQuery(nil, source, 0)
-	r, err := q.GetSandbox(t.Context(), &sandboxv1.GetSandboxRequest{Name: "uid"})
+	req := &sandboxv1.GetSandboxRequest{Name: "uid"}
+	r, err := q.GetSandbox(t.Context(), req)
 	if err != nil || r.GetSandbox().GetUid() != "uid" || r.GetVersion() != "source-uid" {
 		t.Fatal(r, err)
 	}
+	if _, err := q.GetSandbox(t.Context(), req); status.Code(err) != codes.Unavailable {
+		t.Fatalf("replacement awaiting publication: %v", err)
+	}
 	// Without a source reader the published payload carries no known version.
 	q = server.server.SandboxQuery(nil, nil, 0)
-	r, err = q.GetSandbox(t.Context(), &sandboxv1.GetSandboxRequest{Name: "uid"})
+	r, err = q.GetSandbox(t.Context(), req)
 	if err != nil || r.GetSandbox().GetUid() != "uid" || r.GetVersion() != "" {
 		t.Fatal(r, err)
 	}
