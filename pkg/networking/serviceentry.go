@@ -123,19 +123,24 @@ func (b *resourceBuilder) bindServiceEntryEndpoints(
 		hosts := hostsByIP[ip]
 		slices.Sort(hosts)
 		name := "service-entry|" + ip
+		httpManager := b.serviceEntryHCM(manager, hosts, terminated)
 		l.FilterChains = append(l.FilterChains, &listener.FilterChain{
 			Name: name + "|http",
 			Filters: []*listener.Filter{
 				networkFilter(
 					"envoy.filters.network.http_connection_manager",
-					b.pack(b.serviceEntryHCM(manager, hosts, terminated)),
+					b.pack(httpManager),
 				),
 			},
 		})
+		if !b.legacyGateway {
+			l.FilterChains = append(l.FilterChains, managedHTTPChain(name+"|managed-http", httpManager))
+		}
+		httpMatch := b.managedHTTPMatch(name+"|http", name+"|managed-http")
 		http := exactMatcher(applicationProtocolInput, map[string]*xdsmatcher.Matcher_OnMatch{
-			"'h2c'":      b.toChain(name + "|http"),
-			"'http/1.0'": b.toChain(name + "|http"),
-			"'http/1.1'": b.toChain(name + "|http"),
+			"'h2c'":      httpMatch,
+			"'http/1.0'": httpMatch,
+			"'http/1.1'": httpMatch,
 		}, b.toChain(serviceEntryDenyChain))
 		if terminated {
 			// Non-HTTP bytes keep the TLS identity and original destination chosen upstream.

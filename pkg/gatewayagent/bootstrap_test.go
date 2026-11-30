@@ -66,7 +66,7 @@ func TestCommunityBootstrap(t *testing.T) {
 			t.Fatal("missing bound Pod UID")
 		}
 		for _, cluster := range b.StaticResources.Clusters {
-			if cluster.Name != "xds-grpc" && cluster.Name != "sds-grpc" {
+			if cluster.Name != "xds-grpc" && cluster.Name != "sds-grpc" && cluster.Name != "agentio.proxy.forward" {
 				continue
 			}
 			if cluster.Http2ProtocolOptions != nil {
@@ -78,7 +78,11 @@ func TestCommunityBootstrap(t *testing.T) {
 			); err != nil {
 				t.Fatal(err)
 			}
-			if options.GetExplicitHttpConfig().GetHttp2ProtocolOptions() == nil {
+			if cluster.Name == "agentio.proxy.forward" {
+				if !options.GetExplicitHttpConfig().GetHttpProtocolOptions().GetEnableTrailers() {
+					t.Fatal("private proxy forward cluster must preserve HTTP/1 trailers")
+				}
+			} else if options.GetExplicitHttpConfig().GetHttp2ProtocolOptions() == nil {
 				t.Fatalf("%s must use HTTP/2 for gRPC", cluster.Name)
 			}
 		}

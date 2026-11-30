@@ -50,6 +50,7 @@ type RuntimeOptions struct {
 	EnvoyComponentLogLevel      string         `json:"envoyComponentLogLevel,omitempty"`
 	LogAsJSON                   bool           `json:"logAsJSON"`
 	Metadata                    map[string]any `json:"metadata,omitempty"`
+	ProxySnapshotCacheCapacity  *int           `json:"proxySnapshotCacheCapacity,omitempty"`
 }
 
 const gatewayConfigAnnotation = "gateway.agentio.kruise.io/agent-config"
@@ -111,6 +112,9 @@ func (c *Config) loadRuntimeOptions(annotationFile string) (RuntimeOptions, erro
 		return options, err
 	}
 	c.AdvancedOptions = options.AdvancedOptions
+	if options.ProxySnapshotCacheCapacity != nil {
+		c.ProxySnapshotCacheCapacity = *options.ProxySnapshotCacheCapacity
+	}
 	for _, setting := range []struct {
 		name   string
 		value  string
@@ -288,6 +292,9 @@ func (c *Config) applyFlags(args []string, output io.Writer, concurrency *int) e
 }
 
 func (c Config) validateRuntime() error {
+	if c.ProxySnapshotCacheCapacity < 0 {
+		return fmt.Errorf("proxySnapshotCacheCapacity must be non-negative")
+	}
 	if c.SecretTTL < time.Second || c.StatsFlushInterval <= 0 || c.Proxy.TerminationDrainDuration < 0 ||
 		c.Proxy.DrainDuration < 0 ||
 		c.MinimumDrainDuration < 0 ||

@@ -213,8 +213,8 @@ func TestSupportedGatewayRuntimeInvariants(t *testing.T) {
 		}
 	}
 	for listenerName, want := range map[string][]string{
-		MainInternal: {"envoy.filters.http.ext_proc", "agentio.egress_target", "agentio.egress_authorization", "envoy.filters.http.router"},
-		MainForward:  {"envoy.filters.http.rbac", "envoy.filters.http.ext_proc", "agentio.fqdn_upstream", "agentio.egress_target", connectProxyTLSIdentityFilter, "agentio.egress_authorization", "envoy.filters.http.router"},
+		MainInternal: {"agentio.proxy.protocol", "envoy.filters.http.ext_proc", "agentio.egress_target", "agentio.egress_authorization", "envoy.filters.http.router"},
+		MainForward:  {"envoy.filters.http.rbac", "agentio.proxy.protocol", "envoy.filters.http.ext_proc", "agentio.fqdn_upstream", "agentio.egress_target", connectProxyTLSIdentityFilter, "agentio.egress_authorization", "envoy.filters.http.router"},
 	} {
 		if got := httpFilterNames(findHCM(t, listeners[listenerName])); !equalStrings(got, want) {
 			t.Errorf("listener %s HTTP filter order = %v, want %v", listenerName, got, want)
@@ -294,12 +294,12 @@ func TestSupportedGatewayRuntimeInvariants(t *testing.T) {
 	}{
 		{
 			"MainForward HTTP/1.1",
-			forwardApp.GetMatcherTree().GetExactMatchMap().GetMap()["'http/1.1'"].GetAction().GetName(),
+			ordinaryHTTPAction(forwardApp.GetMatcherTree().GetExactMatchMap().GetMap()["'http/1.1'"]),
 			forwardHTTPChain,
 		},
 		{
 			"MainForward h2c",
-			forwardApp.GetMatcherTree().GetExactMatchMap().GetMap()["'h2c'"].GetAction().GetName(),
+			ordinaryHTTPAction(forwardApp.GetMatcherTree().GetExactMatchMap().GetMap()["'h2c'"]),
 			forwardHTTPChain,
 		},
 		{"MainForward TCP fallback", forwardApp.GetOnNoMatch().GetAction().GetName(), forwardTCPChain},
@@ -348,7 +348,7 @@ func TestSupportedGatewayRuntimeInvariants(t *testing.T) {
 			want string
 		}{
 			"MainInternal HTTP/1.1",
-			internalApp.GetMatcherTree().GetExactMatchMap().GetMap()["'http/1.1'"].GetAction().GetName(),
+			ordinaryHTTPAction(internalApp.GetMatcherTree().GetExactMatchMap().GetMap()["'http/1.1'"]),
 			forwardHTTPChain,
 		},
 		struct {
@@ -357,7 +357,7 @@ func TestSupportedGatewayRuntimeInvariants(t *testing.T) {
 			want string
 		}{
 			"MainInternal h2c",
-			internalApp.GetMatcherTree().GetExactMatchMap().GetMap()["'h2c'"].GetAction().GetName(),
+			ordinaryHTTPAction(internalApp.GetMatcherTree().GetExactMatchMap().GetMap()["'h2c'"]),
 			forwardHTTPChain,
 		},
 		struct {

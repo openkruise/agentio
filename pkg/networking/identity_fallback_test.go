@@ -122,7 +122,7 @@ func TestConnectIdentityFallbackTransfer(t *testing.T) {
 				if err := hcm.HttpFilters[index].GetTypedConfig().UnmarshalTo(restored); err != nil {
 					t.Fatal(err)
 				}
-				if len(restored.OnRequestHeaders) != 6 {
+				if len(restored.OnRequestHeaders) != 7 {
 					t.Fatalf("identity state=%v", restored)
 				}
 				for i, field := range []struct {
@@ -146,7 +146,7 @@ func TestConnectIdentityFallbackTransfer(t *testing.T) {
 						t.Fatalf("identity must survive internal hops and isolate connection pools: %v", state)
 					}
 				}
-				sandbox := restored.OnRequestHeaders[4]
+				sandbox := restored.OnRequestHeaders[5]
 				if sandbox.GetObjectKey() != model.FilterStateSandboxID ||
 					sandbox.GetFormatString().
 						GetTextFormatSource().

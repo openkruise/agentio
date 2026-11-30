@@ -54,7 +54,13 @@ func translateRequestHeadersResult(
 	if reqHeadersRes.NeedsBody() {
 		// Keep rule mutations pending until body checks pass. Only the authorized
 		// target is published now; Envoy continues to buffer the request.
-		return []*extProcPb.ProcessingResponse{applyRouteMutation(defaultPassThrough[0], reqHeadersRes.Route)}
+		route := reqHeadersRes.Route
+		if route != nil && route.Proxy != nil {
+			pending := *route
+			pending.Proxy = nil
+			route = &pending
+		}
+		return []*extProcPb.ProcessingResponse{applyRouteMutation(defaultPassThrough[0], route)}
 	}
 	clearCache := reqHeadersRes.Route != nil && reqHeadersRes.Route.ClearCache
 	if len(reqHeadersRes.HeaderOps) == 0 && reqHeadersRes.Body == nil && !clearCache {

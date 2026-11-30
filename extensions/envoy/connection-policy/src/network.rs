@@ -128,7 +128,30 @@ impl<N: EnvoyNetworkFilter> NetworkFilter<N> for Filter {
         let Some(shared) = store::SharedPolicy::lookup(bytes.as_slice()) else {
             return deny(envoy, "agentio_tcp_policy_unavailable");
         };
+        let policy = match shared.policy() {
+            Ok(policy) => policy,
+            Err(_) => return deny(envoy, "agentio_tcp_policy_invalid"),
+        };
         let end_before = envoy.get_filter_state_bytes(connection::TCP_END_BEFORE_KEY);
+        // The listener sets this range only after an explicit SNI Passthrough
+        // wins. A static TLS exclusion can also send inspected TLS to TCP.
+        // Use live inspector SNI here. Forwarded outer SNI also exists on
+        // decrypted non-HTTP streams, which follow ordinary TCP policy.
+        if end_before.is_none() && policy.proxy_managed() {
+            if let Some(name) = envoy
+                .get_requested_server_name()
+                .filter(|name| !name.as_slice().is_empty())
+            {
+                let Ok(name) = std::str::from_utf8(name.as_slice()) else {
+                    return deny(envoy, "agentio_tcp_sni_invalid");
+                };
+                let (_, port) = envoy.get_local_address();
+                let port = u16::try_from(port).ok().filter(|port| *port > 0);
+                if policy.proxy_may_match_sni(name, port) {
+                    return deny(envoy, "agentio_proxy_requires_http");
+                }
+            }
+        }
         self.policy = match shared.tcp_view(end_before.as_ref().map(|b| b.as_slice())) {
             Ok(policy) => Some(policy),
             Err(error) => {
@@ -232,6 +255,50 @@ mod tests {
             original: None,
             resolution: None,
             permitted: false,
+        }
+    }
+
+    #[test]
+    fn opaque_tls_proxy_candidate_requires_explicit_passthrough() {
+        let owner = store::SharedPolicy::intern(
+            br#"{"profiles":[
+                {"uid":"pass","sniPolicy":{"rules":[{"match":{"sni":["api.test"]},"action":"SNI_ACTION_PASSTHROUGH"}]}},
+                {"uid":"proxy","proxyManaged":true,"proxySniMatches":[{"sni":["api.test"],"ports":[443]}]}
+            ]}"#,
+        ).unwrap();
+        for explicit in [false, true] {
+            let hash = owner.hash().to_string();
+            let mut envoy = MockEnvoyNetworkFilter::new();
+            envoy
+                .expect_get_filter_state_bytes()
+                .returning(move |key| match key {
+                    store::HASH_KEY => Some(EnvoyBuffer::new(hash.as_bytes())),
+                    connection::TCP_END_BEFORE_KEY => explicit.then(|| EnvoyBuffer::new(b"pass")),
+                    UPSTREAM_KEY if explicit => None,
+                    _ => panic!("unexpected filter state key"),
+                });
+            envoy
+                .expect_get_local_address()
+                .return_const(("203.0.113.8".to_owned(), 443));
+            let expected = if explicit {
+                envoy
+                    .expect_set_filter_state_typed()
+                    .withf(|key, value| key == PIN_KEY && value == b"203.0.113.8:443")
+                    .times(1)
+                    .return_const(true);
+                Status::Continue
+            } else {
+                envoy
+                    .expect_get_requested_server_name()
+                    .returning(|| Some(EnvoyBuffer::new(b"API.TEST.")));
+                envoy
+                    .expect_close_with_details()
+                    .withf(|_, reason| reason == "agentio_proxy_requires_http")
+                    .times(1)
+                    .return_const(());
+                Status::StopIteration
+            };
+            assert_eq!(filter().on_new_connection(&mut envoy), expected);
         }
     }
 
@@ -363,7 +430,10 @@ mod tests {
 
     #[test]
     fn raw_tcp_is_authorized_and_pinned_before_proxy_initialization() {
-        const P:&[u8]=br#"{"profiles":[{"uid":"a","tcpPolicy":{"rules":[{"name":"deny-private","match":[{"cidrs":["10.0.0.0/8"]}],"action":"TCP_ACTION_DENY"}]}}]}"#;
+        const P:&[u8]=br#"{"profiles":[
+          {"uid":"proxy","proxyManaged":true,"proxySniMatches":[{"sni":["api.test"]}]},
+          {"uid":"a","tcpPolicy":{"rules":[{"name":"deny-private","match":[{"cidrs":["10.0.0.0/8"]}],"action":"TCP_ACTION_DENY"}]}}
+        ]}"#;
         for (ip, allowed) in [("203.0.113.8", true), ("10.1.2.3", false)] {
             let mut filter = filter();
             let owner = store::SharedPolicy::intern(P).unwrap();
@@ -377,6 +447,7 @@ mod tests {
                 .expect_get_filter_state_bytes()
                 .withf(|k| k == connection::TCP_END_BEFORE_KEY || k == UPSTREAM_KEY)
                 .returning(|_| None);
+            envoy.expect_get_requested_server_name().returning(|| None);
             envoy
                 .expect_get_local_address()
                 .return_const((ip.to_owned(), 443));

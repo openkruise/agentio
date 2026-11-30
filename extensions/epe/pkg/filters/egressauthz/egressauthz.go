@@ -22,9 +22,12 @@ import (
 	"math/rand/v2"
 	"net/netip"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/pkg/dns"
+	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
 // Aggregate resolves targets for ordered SecurityProfile TCP rules and final selection.
@@ -49,6 +52,10 @@ func (a *Aggregate) Authorize(
 	if stream == nil {
 		return nil, nil, fmt.Errorf("request stream is required")
 	}
+	if stream.Proxy != nil && ((stream.Request.Scheme != "http" && stream.Request.Scheme != "https") ||
+		strings.EqualFold(stream.Request.Method, "CONNECT")) {
+		return nil, nil, fmt.Errorf("unsupported proxy request")
+	}
 	candidates, err := a.Candidates(ctx, stream)
 	if err != nil {
 		return nil, nil, err
@@ -68,9 +75,13 @@ func (a *Aggregate) Authorize(
 			return denied()
 		}
 	}
-	selected := selectRandomCandidate(candidates)
+	// Prefer a stable proxy endpoint while DNS and authorization results are unchanged.
+	selected := candidates[0]
+	if stream.Proxy == nil {
+		selected = selectRandomCandidate(candidates)
+	}
 	stream.Info.RecordAuthorizedDestination(selected)
-	if stream.Upstream != nil {
+	if stream.Proxy == nil && stream.Upstream != nil {
 		return stream.Upstream, nil, nil
 	}
 	return &filter.UpstreamTarget{Address: &selected}, nil, nil
@@ -112,6 +123,35 @@ func resolveCandidates(
 	client *dns.Client,
 	stream *filter.Stream,
 ) ([]netip.AddrPort, error) {
+	if stream.Proxy != nil {
+		endpoint, err := upstreamproxy.Parse(stream.Proxy.URL)
+		if err != nil {
+			return nil, err
+		}
+		port, err := strconv.ParseUint(endpoint.Port(), 10, 16)
+		if err != nil {
+			return nil, err
+		}
+		if ip, err := netip.ParseAddr(endpoint.Hostname()); err == nil {
+			return []netip.AddrPort{netip.AddrPortFrom(ip.Unmap(), uint16(port))}, nil
+		}
+		if client == nil {
+			return nil, fmt.Errorf("DNS client is required to resolve the upstream proxy")
+		}
+		result, err := client.Resolve(ctx, endpoint.Hostname(), dns.DualStack)
+		if err != nil {
+			stream.Info.RecordAuthorization(filter.AuthorizationDecision{
+				Action: "error",
+				Reason: filter.AuthorizationReasonResolutionFailed,
+			})
+			return nil, fmt.Errorf("resolve upstream proxy: %w", err)
+		}
+		candidates := make([]netip.AddrPort, 0, len(result.Addresses))
+		for _, ip := range result.Addresses {
+			candidates = append(candidates, netip.AddrPortFrom(ip, uint16(port)))
+		}
+		return candidates, nil
+	}
 	if stream.Upstream != nil {
 		if err := (&filter.RouteMutation{Upstream: stream.Upstream}).Validate(); err != nil {
 			return nil, fmt.Errorf("egressauthz upstream: %w", err)

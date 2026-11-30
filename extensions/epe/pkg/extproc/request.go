@@ -85,6 +85,9 @@ func (s *Server) HandleRequestHeaders(
 	caller, req := attributes.Extract(ctx, headers, attrs)
 	st.Caller = caller
 	st.Request = req
+	if value := attrs[attributes.ExtProcAttrsKey].GetFields()["filter_state['agentio.proxy.protocol']"]; value != nil {
+		st.ProxyProtocol = value.GetStringValue()
+	}
 	target, err := attributes.ExtractUpstream(attrs)
 	if err != nil {
 		return invalidRouteUpstreamDeny, nil
@@ -111,6 +114,7 @@ func (s *Server) HandleRequestHeaders(
 		if err != nil {
 			return policyUnavailableDeny, err
 		}
+		resolved.ProxyProtocol = st.ProxyProtocol
 		st.RequestContext = resolved
 		caller = resolved.Caller
 	}
@@ -130,6 +134,13 @@ func (s *Server) HandleRequestHeaders(
 		// A policy lookup failure must not become an ext_proc transport fail-open.
 		return policyUnavailableDeny, err
 	}
+	if res.ProxyManaged &&
+		(isConnect || strings.HasPrefix(req.Path, "http://") || strings.HasPrefix(req.Path, "https://")) {
+		return []*extProcPb.ProcessingResponse{
+			immediateFromReply(filter.Reply{Status: 403, Details: "agentio_proxy_client_tunnel_unsupported"}),
+		}, nil
+	}
+	st.ProxyManaged = res.ProxyManaged
 
 	// Single DEBUG summary line per request — subject identity, request
 	// identity, and resolved unit count.
@@ -140,7 +151,7 @@ func (s *Server) HandleRequestHeaders(
 			"units", len(res.Units))
 	}
 
-	if len(res.Units) == 0 && s.authorizeRequest == nil {
+	if len(res.Units) == 0 && s.authorizeRequest == nil && !res.ProxyManaged {
 		if loggerD.Enabled() {
 			loggerD.Info("no policy applies to this subject",
 				"workload", caller.Subject.Workload.String(), "sandbox", caller.Subject.Sandbox.String())
@@ -212,7 +223,11 @@ func (s *Server) requestHeadersResponse(
 		reqHeadersRes = bodyResult.HeadersResult()
 	}
 	state.responseScope = reqHeadersRes.ResponseScope
-	responses := translateRequestHeadersResult(reqHeadersRes, loggerD, state.stream.Caller)
+	responses := translateProxyHeaders(state.stream, reqHeadersRes, loggerD)
+	responses = markProxyChecked(responses, state.stream, !reqHeadersRes.NeedsBody())
+	if len(responses) == 1 && responses[0].GetImmediateResponse() != nil {
+		reqHeadersRes.Disposition = engine.DispositionBlocked
+	}
 
 	// ModeOverride must restate both body modes because Envoy copies them
 	// unconditionally. A blocked result must not carry an override.

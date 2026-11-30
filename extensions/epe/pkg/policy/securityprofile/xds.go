@@ -64,6 +64,7 @@ func FromXDS(value *securityv1.SecurityProfile, sandboxUID string, regs []filter
 	profile, err := newProfile(
 		meta,
 		&agentsv1alpha1.SecurityProfileSpec{Rules: config.Rules, Audit: config.Audit, Inputs: config.Inputs},
+		value.PolicyJson,
 	)
 	if err != nil {
 		return nil, err

@@ -53,7 +53,7 @@ func NewSandboxProfile(sandbox metav1.Object) (*Profile, error) {
 	if _, err := policy.CompileSNIRules(spec.Rules); err != nil {
 		return nil, err
 	}
-	profile, err := newProfile(sandboxMeta(sandbox), spec)
+	profile, err := newProfile(sandboxMeta(sandbox), spec, nil)
 	if err != nil {
 		return nil, err
 	}

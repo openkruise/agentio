@@ -73,6 +73,7 @@ func TestRejectInvalidRuntimeConfig(t *testing.T) {
 		`{"keepaliveInterval":"1s"}`, `{"keepaliveInterval":"20s"}`, `{"keepaliveTimeout":"0s"}`, `{"minimumDrainDuration":"-1s"}`,
 		`{"exitOnZeroActiveConnections":true,"minimumDrainDuration":"26s"}`,
 		`{"agentLogLevel":"typo"}`, `{"envoyLogLevel":"typo"}`, `{} {}`,
+		`{"proxySnapshotCacheCapacity":-1}`,
 		`{"metadata":{"POD_UID":"forged"}}`, `{"metadata":{"AGENTIO_VERSION":"forged"}}`,
 	} {
 		t.Run(raw, func(t *testing.T) {
@@ -92,6 +93,25 @@ func TestRejectInvalidRuntimeConfig(t *testing.T) {
 			}
 			if _, err := LoadConfig(nil, io.Discard); err == nil {
 				t.Fatal("accepted invalid environment")
+			}
+		})
+	}
+}
+
+func TestProxySnapshotCacheCapacityConfig(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{
+		{"", 512},
+		{"proxySnapshotCacheCapacity: 32", 32},
+		{`{"proxySnapshotCacheCapacity":0}`, 0},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			t.Setenv("AGENTIO_GATEWAY_CONFIG", tc.raw)
+			c, err := loadConfig(nil, io.Discard, "")
+			if err != nil || c.ProxySnapshotCacheCapacity != tc.want {
+				t.Fatalf("cache capacity = %d, want %d, error: %v", c.ProxySnapshotCacheCapacity, tc.want, err)
 			}
 		})
 	}

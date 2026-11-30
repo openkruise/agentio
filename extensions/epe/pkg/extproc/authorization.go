@@ -49,6 +49,9 @@ func (s *Server) authorize(
 	if route != nil && route.Upstream != nil {
 		effective.Upstream = route.Upstream
 	}
+	if route != nil {
+		effective.Proxy = route.Proxy
+	}
 	target, reply, err := s.authorizeRequest(ctx, &effective)
 	if err == nil {
 		err = ctx.Err()
@@ -68,7 +71,20 @@ func (s *Server) authorize(
 		return nil, reply
 	}
 	if target == nil {
+		if route != nil && route.Proxy != nil {
+			result := *route
+			result.Upstream = nil
+			return &result, nil
+		}
 		return route, nil
+	}
+	if route != nil && route.Proxy != nil {
+		if err := (&filter.RouteMutation{Upstream: target}).Validate(); err != nil {
+			return nil, authorizationFailure(ctx, stream, err)
+		}
+		proxy := *route.Proxy
+		proxy.Address = *target.Address
+		return &filter.RouteMutation{Proxy: &proxy, ClearCache: route.ClearCache}, nil
 	}
 	result := filter.RouteMutation{Upstream: target}
 	if route != nil {

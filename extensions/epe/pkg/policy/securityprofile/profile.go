@@ -23,6 +23,7 @@
 package securityprofile
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -40,6 +41,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/policy"
+	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
 // pathMatcher is a pre-compiled path matcher for a single PathMatch entry.
@@ -325,6 +327,9 @@ func (cr *Rule) MatchingIndex(req *httpreq.HTTPRequest) int {
 func compileRules(rules []v1alpha1.SecurityRule) ([]Rule, error) {
 	compiled := make([]Rule, 0, len(rules))
 	for _, rule := range rules {
+		if err := policy.ValidateProxyRule(rule); err != nil {
+			return nil, fmt.Errorf("rule %q: %w", rule.Name, err)
+		}
 		if err := policy.ValidateTLSRule(rule); err != nil {
 			return nil, fmt.Errorf("rule %q: %w", rule.Name, err)
 		}
@@ -402,11 +407,13 @@ func (m MatchMode) String() string {
 // GlobalSecurityProfile with its label selector, rule regexps, and audit
 // entries compiled once at write time.
 type Profile struct {
-	TCPPolicy *securityv1.TCPPolicy `json:"-"`
-	Meta      Meta
-	Selector  labels.Selector
-	Rules     []Rule         // parallel to the source Spec.Rules
-	Audits    []*audit.Audit // spec-level compiled audit entries
+	// ProxyVersion binds HTTP actions to the exact accepted control-plane bytes.
+	ProxyVersion string                `json:"-"`
+	TCPPolicy    *securityv1.TCPPolicy `json:"-"`
+	Meta         Meta
+	Selector     labels.Selector
+	Rules        []Rule         // parallel to the source Spec.Rules
+	Audits       []*audit.Audit // spec-level compiled audit entries
 	// Spec retains the immutable profile spec for input resolution and inspection.
 	Spec *v1alpha1.SecurityProfileSpec `json:"-"`
 	// Projections holds each rule's per-filter configuration, parallel to
@@ -474,13 +481,14 @@ func NewProfile(obj metav1.Object, spec *v1alpha1.SecurityProfileSpec) (*Profile
 		return nil, err
 	}
 	meta := Meta{
+		SourceIdentity:    model.SourceIdentity{UID: string(obj.GetUID())},
 		Name:              obj.GetName(),
 		Namespace:         obj.GetNamespace(),
 		CreationTimestamp: obj.GetCreationTimestamp(),
 		Priority:          ptr.Deref(spec.Priority, v1alpha1.DefaultSecurityProfilePriority),
 		Version:           obj.GetResourceVersion(),
 	}
-	profile, err := newProfile(meta, spec)
+	profile, err := newProfile(meta, spec, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -488,7 +496,8 @@ func NewProfile(obj metav1.Object, spec *v1alpha1.SecurityProfileSpec) (*Profile
 	return profile, nil
 }
 
-func newProfile(meta Meta, spec *v1alpha1.SecurityProfileSpec) (*Profile, error) {
+// policyJSON carries the original HTTP policy bytes when the source is xDS.
+func newProfile(meta Meta, spec *v1alpha1.SecurityProfileSpec, policyJSON []byte) (*Profile, error) {
 	if err := ValidateInputs(meta.Namespace, spec.Inputs); err != nil {
 		return nil, err
 	}
@@ -505,6 +514,19 @@ func newProfile(meta Meta, spec *v1alpha1.SecurityProfileSpec) (*Profile, error)
 		Meta:      meta,
 		Spec:      spec,
 		Rules:     rules,
+	}
+	for _, rule := range rules {
+		if rule.Actions.Proxy == nil {
+			continue
+		}
+		if policyJSON == nil {
+			policyJSON, err = json.Marshal(model.HTTPPolicyFor(spec))
+			if err != nil {
+				return nil, fmt.Errorf("encode HTTP policy: %w", err)
+			}
+		}
+		sp.ProxyVersion = upstreamproxy.Version(policyJSON)
+		break
 	}
 	if err := sp.compileAudits(spec); err != nil {
 		return nil, err

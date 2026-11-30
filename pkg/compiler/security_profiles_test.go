@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
+	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -88,6 +89,60 @@ func TestSecurityProfileJSONPreservesSpecAndSourceIdentity(t *testing.T) {
 	}, "HTTP rule changes update the body even without SNI changes")
 }
 
+func TestProxySurvivesNewControlPlaneHTTPProjection(t *testing.T) {
+	spec := &agentsv1alpha1.SecurityProfileSpec{Rules: []agentsv1alpha1.SecurityRule{
+		{
+			Name: "proxy",
+			Match: []agentsv1alpha1.RuleMatch{
+				{Domains: []string{"*.inspect.test"}, Ports: []int32{8443}, Schemes: []string{"http", "https"}},
+				{Domains: []string{"other.test"}, Methods: []string{"POST"}},
+				{Domains: []string{"http.test"}, Schemes: []string{"http"}},
+			},
+			Actions: agentsv1alpha1.SecurityRuleActions{
+				Proxy: &agentsv1alpha1.ProxyAction{URL: "https://proxy.example:443"},
+			},
+		},
+	}}
+	wire, err := securityProfilePayload(&securityv1.SecurityProfile{Name: "profile", Namespace: "ns", Uid: "uid"}, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	regs, err := wiring.BuildValidationFilters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiled, err := securityprofile.FromXDS(wire, "", regs)
+	if err != nil || len(compiled.Rules) != 1 || compiled.Rules[0].Actions.Proxy.URL != "https://proxy.example:443" {
+		t.Fatalf("proxy lost in policy JSON: %+v %v", compiled, err)
+	}
+	proxy := wire.GetProxyPolicy()
+	if len(proxy.GetOutlets()) != 1 || proxy.Outlets[0].Url != "https://proxy.example:443" ||
+		proxy.Outlets[0].Rule != 0 {
+		t.Fatalf("trusted outlet does not match the exact HTTP policy: %v", proxy)
+	}
+	matches := proxy.GetHttpsMatches()
+	if len(matches) != 2 ||
+		!proto.Equal(matches[0], &securityv1.SniMatch{Sni: []string{"*.inspect.test"}, Ports: []uint32{8443}}) ||
+		!proto.Equal(matches[1], &securityv1.SniMatch{Sni: []string{"other.test"}}) {
+		t.Fatalf("proxy classification matches = %v", matches)
+	}
+}
+
+func TestHTTPOnlyProxyProjectsAnEmptyTLSCandidateSet(t *testing.T) {
+	spec := &agentsv1alpha1.SecurityProfileSpec{Rules: []agentsv1alpha1.SecurityRule{{
+		Match:   []agentsv1alpha1.RuleMatch{{Domains: []string{"api.example.com"}, Schemes: []string{"http"}}},
+		Actions: agentsv1alpha1.SecurityRuleActions{Proxy: &agentsv1alpha1.ProxyAction{URL: "http://proxy.example:80"}},
+	}}}
+	wire, err := securityProfilePayload(new(securityv1.SecurityProfile), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := wire.GetProxyPolicy()
+	if len(proxy.GetOutlets()) != 1 || len(proxy.GetHttpsMatches()) != 0 {
+		t.Fatalf("HTTP-only proxy projection = %v", wire)
+	}
+}
+
 func TestSecurityProfilePublishesOnlyHTTPView(t *testing.T) {
 	f := newIncrementalFixture(t)
 	source := model.SecurityProfile{UID: "source-uid", Name: "mixed", Namespace: "ns"}
@@ -118,6 +173,9 @@ func TestSecurityProfilePublishesOnlyHTTPView(t *testing.T) {
 		}
 		return true
 	}, "profile carries EPE configuration")
+	if wire.GetProxyPolicy() != nil {
+		t.Fatalf("profile without a proxy rule carries proxy policy: %v", wire.GetProxyPolicy())
+	}
 	regs, err := wiring.BuildValidationFilters()
 	if err != nil {
 		t.Fatal(err)

@@ -44,9 +44,11 @@ type SecurityProfile struct {
 	Namespace string `protobuf:"bytes,3,opt,name=namespace,proto3" json:"namespace,omitempty"`
 	// UTF-8 JSON containing only rules, audit and unchanged input declarations.
 	// EPE validates and compiles this document before accepting the resource.
-	PolicyJson    []byte     `protobuf:"bytes,4,opt,name=policy_json,json=policyJson,proto3" json:"policy_json,omitempty"`
-	SniPolicy     *SNIPolicy `protobuf:"bytes,5,opt,name=sni_policy,json=sniPolicy,proto3" json:"sni_policy,omitempty"`
-	TcpPolicy     *TCPPolicy `protobuf:"bytes,6,opt,name=tcp_policy,json=tcpPolicy,proto3" json:"tcp_policy,omitempty"`
+	PolicyJson []byte     `protobuf:"bytes,4,opt,name=policy_json,json=policyJson,proto3" json:"policy_json,omitempty"`
+	SniPolicy  *SNIPolicy `protobuf:"bytes,5,opt,name=sni_policy,json=sniPolicy,proto3" json:"sni_policy,omitempty"`
+	TcpPolicy  *TCPPolicy `protobuf:"bytes,6,opt,name=tcp_policy,json=tcpPolicy,proto3" json:"tcp_policy,omitempty"`
+	// Presence requires a final EPE verdict for HTTP traffic under this profile.
+	ProxyPolicy   *ProxyPolicy `protobuf:"bytes,7,opt,name=proxy_policy,json=proxyPolicy,proto3" json:"proxy_policy,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -123,11 +125,128 @@ func (x *SecurityProfile) GetTcpPolicy() *TCPPolicy {
 	return nil
 }
 
+func (x *SecurityProfile) GetProxyPolicy() *ProxyPolicy {
+	if x != nil {
+		return x.ProxyPolicy
+	}
+	return nil
+}
+
+// The compiler publishes the complete proxy policy without requiring Porter
+// to interpret policy_json.
+type ProxyPolicy struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// At least one trusted outlet is required.
+	Outlets []*ProxyOutlet `protobuf:"bytes,1,rep,name=outlets,proto3" json:"outlets,omitempty"`
+	// Domain and original destination port constraints for rules that can match
+	// HTTPS requests. An empty list leaves ordinary TLS policy in effect.
+	HttpsMatches  []*SniMatch `protobuf:"bytes,2,rep,name=https_matches,json=httpsMatches,proto3" json:"https_matches,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProxyPolicy) Reset() {
+	*x = ProxyPolicy{}
+	mi := &file_api_security_v1_securityprofile_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProxyPolicy) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProxyPolicy) ProtoMessage() {}
+
+func (x *ProxyPolicy) ProtoReflect() protoreflect.Message {
+	mi := &file_api_security_v1_securityprofile_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProxyPolicy.ProtoReflect.Descriptor instead.
+func (*ProxyPolicy) Descriptor() ([]byte, []int) {
+	return file_api_security_v1_securityprofile_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *ProxyPolicy) GetOutlets() []*ProxyOutlet {
+	if x != nil {
+		return x.Outlets
+	}
+	return nil
+}
+
+func (x *ProxyPolicy) GetHttpsMatches() []*SniMatch {
+	if x != nil {
+		return x.HttpsMatches
+	}
+	return nil
+}
+
+type ProxyOutlet struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Index in the HTTP policy rule list.
+	Rule          uint32 `protobuf:"varint,1,opt,name=rule,proto3" json:"rule,omitempty"`
+	Url           string `protobuf:"bytes,2,opt,name=url,proto3" json:"url,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProxyOutlet) Reset() {
+	*x = ProxyOutlet{}
+	mi := &file_api_security_v1_securityprofile_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProxyOutlet) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProxyOutlet) ProtoMessage() {}
+
+func (x *ProxyOutlet) ProtoReflect() protoreflect.Message {
+	mi := &file_api_security_v1_securityprofile_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProxyOutlet.ProtoReflect.Descriptor instead.
+func (*ProxyOutlet) Descriptor() ([]byte, []int) {
+	return file_api_security_v1_securityprofile_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *ProxyOutlet) GetRule() uint32 {
+	if x != nil {
+		return x.Rule
+	}
+	return 0
+}
+
+func (x *ProxyOutlet) GetUrl() string {
+	if x != nil {
+		return x.Url
+	}
+	return ""
+}
+
 var File_api_security_v1_securityprofile_proto protoreflect.FileDescriptor
 
 const file_api_security_v1_securityprofile_proto_rawDesc = "" +
 	"\n" +
-	"%api/security/v1/securityprofile.proto\x12\x10agentio.security\x1a\x1fapi/security/v1/snipolicy.proto\x1a\x1fapi/security/v1/tcppolicy.proto\"\xee\x01\n" +
+	"%api/security/v1/securityprofile.proto\x12\x10agentio.security\x1a\x1fapi/security/v1/snipolicy.proto\x1a\x1fapi/security/v1/tcppolicy.proto\"\xb0\x02\n" +
 	"\x0fSecurityProfile\x12\x10\n" +
 	"\x03uid\x18\x01 \x01(\tR\x03uid\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1c\n" +
@@ -137,7 +256,14 @@ const file_api_security_v1_securityprofile_proto_rawDesc = "" +
 	"\n" +
 	"sni_policy\x18\x05 \x01(\v2\x1b.agentio.security.SNIPolicyR\tsniPolicy\x12:\n" +
 	"\n" +
-	"tcp_policy\x18\x06 \x01(\v2\x1b.agentio.security.TCPPolicyR\ttcpPolicyB:Z8github.com/openkruise/agentio/api/security/v1;securityv1b\x06proto3"
+	"tcp_policy\x18\x06 \x01(\v2\x1b.agentio.security.TCPPolicyR\ttcpPolicy\x12@\n" +
+	"\fproxy_policy\x18\a \x01(\v2\x1d.agentio.security.ProxyPolicyR\vproxyPolicy\"\x87\x01\n" +
+	"\vProxyPolicy\x127\n" +
+	"\aoutlets\x18\x01 \x03(\v2\x1d.agentio.security.ProxyOutletR\aoutlets\x12?\n" +
+	"\rhttps_matches\x18\x02 \x03(\v2\x1a.agentio.security.SniMatchR\fhttpsMatches\"3\n" +
+	"\vProxyOutlet\x12\x12\n" +
+	"\x04rule\x18\x01 \x01(\rR\x04rule\x12\x10\n" +
+	"\x03url\x18\x02 \x01(\tR\x03urlB:Z8github.com/openkruise/agentio/api/security/v1;securityv1b\x06proto3"
 
 var (
 	file_api_security_v1_securityprofile_proto_rawDescOnce sync.Once
@@ -151,20 +277,26 @@ func file_api_security_v1_securityprofile_proto_rawDescGZIP() []byte {
 	return file_api_security_v1_securityprofile_proto_rawDescData
 }
 
-var file_api_security_v1_securityprofile_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
+var file_api_security_v1_securityprofile_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_api_security_v1_securityprofile_proto_goTypes = []any{
 	(*SecurityProfile)(nil), // 0: agentio.security.SecurityProfile
-	(*SNIPolicy)(nil),       // 1: agentio.security.SNIPolicy
-	(*TCPPolicy)(nil),       // 2: agentio.security.TCPPolicy
+	(*ProxyPolicy)(nil),     // 1: agentio.security.ProxyPolicy
+	(*ProxyOutlet)(nil),     // 2: agentio.security.ProxyOutlet
+	(*SNIPolicy)(nil),       // 3: agentio.security.SNIPolicy
+	(*TCPPolicy)(nil),       // 4: agentio.security.TCPPolicy
+	(*SniMatch)(nil),        // 5: agentio.security.SniMatch
 }
 var file_api_security_v1_securityprofile_proto_depIdxs = []int32{
-	1, // 0: agentio.security.SecurityProfile.sni_policy:type_name -> agentio.security.SNIPolicy
-	2, // 1: agentio.security.SecurityProfile.tcp_policy:type_name -> agentio.security.TCPPolicy
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	3, // 0: agentio.security.SecurityProfile.sni_policy:type_name -> agentio.security.SNIPolicy
+	4, // 1: agentio.security.SecurityProfile.tcp_policy:type_name -> agentio.security.TCPPolicy
+	1, // 2: agentio.security.SecurityProfile.proxy_policy:type_name -> agentio.security.ProxyPolicy
+	2, // 3: agentio.security.ProxyPolicy.outlets:type_name -> agentio.security.ProxyOutlet
+	5, // 4: agentio.security.ProxyPolicy.https_matches:type_name -> agentio.security.SniMatch
+	5, // [5:5] is the sub-list for method output_type
+	5, // [5:5] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_api_security_v1_securityprofile_proto_init() }
@@ -180,7 +312,7 @@ func file_api_security_v1_securityprofile_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_security_v1_securityprofile_proto_rawDesc), len(file_api_security_v1_securityprofile_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   1,
+			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

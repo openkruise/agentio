@@ -75,6 +75,7 @@ type Config struct {
 	MinimumDrainDuration        time.Duration
 	StatsFlushInterval          time.Duration
 	ExitOnZeroActiveConnections bool
+	ProxySnapshotCacheCapacity  int
 }
 
 // FromEnvironment loads operator-supplied identity and paths with runtime defaults.
@@ -114,6 +115,8 @@ func FromEnvironment() Config {
 		SecretTTL:            24 * time.Hour,
 		MinimumDrainDuration: 5 * time.Second,
 		StatsFlushInterval:   5 * time.Second,
+
+		ProxySnapshotCacheCapacity: 512,
 	}
 }
 

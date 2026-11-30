@@ -1,7 +1,7 @@
 // Copyright 2026 The Kruise Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::wire::agentio::security::{SniAction, SniRule};
+use crate::wire::agentio::security::{ProxyPolicy, SniAction, SniMatch, SniRule};
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
@@ -87,11 +87,17 @@ pub struct SecurityProfileView {
     pub uid: String,
     pub tcp_policy: Policy,
     pub rules: Vec<SniRule>,
+    proxy_policy: Option<ProxyPolicy>,
+    policy_version: String,
 }
 
 impl SecurityProfileView {
+    pub fn proxy_managed(&self) -> bool {
+        self.proxy_policy.is_some()
+    }
+
     pub fn project_connection(&self, include_sni: bool) -> Value {
-        object([
+        let mut fields = BTreeMap::from([
             ("uid".into(), string(&self.uid)),
             (
                 "sniPolicy".into(),
@@ -105,10 +111,61 @@ impl SecurityProfileView {
                 )]),
             ),
             ("tcpPolicy".into(), self.tcp_policy.project()),
-        ])
+        ]);
+        if let Some(proxy) = &self.proxy_policy {
+            fields.insert(
+                "proxyManaged".into(),
+                Value {
+                    kind: Some(Kind::BoolValue(true)),
+                },
+            );
+            fields.insert(
+                "proxySniMatches".into(),
+                list(proxy.https_matches.iter().map(project_sni_match).collect()),
+            );
+            fields.insert(
+                "proxyOutlets".into(),
+                list(
+                    proxy
+                        .outlets
+                        .iter()
+                        .map(|outlet| {
+                            object([
+                                ("profileUID".into(), string(&self.uid)),
+                                ("policyVersion".into(), string(&self.policy_version)),
+                                (
+                                    "rule".into(),
+                                    Value {
+                                        kind: Some(Kind::NumberValue(f64::from(outlet.rule))),
+                                    },
+                                ),
+                                ("proxyURL".into(), string(&outlet.url)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            );
+        }
+        object(fields)
     }
 
     fn compile(profile: SecurityProfile) -> Result<Self> {
+        if profile
+            .proxy_policy
+            .as_ref()
+            .is_some_and(|proxy| proxy.outlets.is_empty())
+        {
+            bail!("proxy policy has no outlets");
+        }
+        let policy_version = if profile.proxy_policy.is_some() {
+            ring::digest::digest(&ring::digest::SHA256, &profile.policy_json)
+                .as_ref()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        } else {
+            String::new()
+        };
         let rules = profile.sni_policy.unwrap_or_default().rules;
         for rule in &rules {
             if SniAction::try_from(rule.action).context("invalid SNI action")?
@@ -121,6 +178,8 @@ impl SecurityProfileView {
             uid: profile.uid,
             tcp_policy: Policy::compile(profile.tcp_policy.context("missing TCP policy")?)?,
             rules,
+            proxy_policy: profile.proxy_policy,
+            policy_version,
         })
     }
 }
@@ -156,31 +215,35 @@ pub fn project_rules(values: &[SniRule]) -> impl Iterator<Item = Value> + '_ {
         let mut fields = BTreeMap::new();
         fields.insert("action".into(), string(action.as_str_name()));
         if let Some(sni_match) = &rule.r#match {
-            let mut matched = BTreeMap::new();
-            if !sni_match.sni.is_empty() {
-                matched.insert(
-                    "sni".into(),
-                    list(sni_match.sni.iter().cloned().map(string).collect()),
-                );
-            }
-            if !sni_match.ports.is_empty() {
-                matched.insert(
-                    "ports".into(),
-                    list(
-                        sni_match
-                            .ports
-                            .iter()
-                            .map(|port| Value {
-                                kind: Some(Kind::NumberValue(f64::from(*port))),
-                            })
-                            .collect(),
-                    ),
-                );
-            }
-            fields.insert("match".into(), object(matched));
+            fields.insert("match".into(), project_sni_match(sni_match));
         }
         object(fields)
     })
+}
+
+fn project_sni_match(sni_match: &SniMatch) -> Value {
+    let mut matched = BTreeMap::new();
+    if !sni_match.sni.is_empty() {
+        matched.insert(
+            "sni".into(),
+            list(sni_match.sni.iter().cloned().map(string).collect()),
+        );
+    }
+    if !sni_match.ports.is_empty() {
+        matched.insert(
+            "ports".into(),
+            list(
+                sni_match
+                    .ports
+                    .iter()
+                    .map(|port| Value {
+                        kind: Some(Kind::NumberValue(f64::from(*port))),
+                    })
+                    .collect(),
+            ),
+        );
+    }
+    object(matched)
 }
 
 pub fn decode(kind: ResourceKind, value: &Any) -> Result<View> {
@@ -270,8 +333,7 @@ fn inline_profile(values: &[Any]) -> Result<Option<SecurityProfileView>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::agentio::security::SniMatch;
-    use crate::wire::agentio::security::SniPolicy as SniTrafficPolicy;
+    use crate::wire::agentio::security::{ProxyOutlet, SniPolicy as SniTrafficPolicy};
 
     #[test]
     fn http_json_is_not_parsed_by_porter() {
@@ -285,6 +347,135 @@ mod tests {
         .unwrap();
         assert_eq!(profile.uid, "uid");
         assert!(profile.rules.is_empty());
+        assert!(!profile.proxy_managed());
+        let Some(Kind::StructValue(value)) = profile.project_connection(false).kind else {
+            panic!("expected object")
+        };
+        for field in ["proxyManaged", "proxySniMatches", "proxyOutlets"] {
+            assert!(!value.fields.contains_key(field));
+        }
+    }
+
+    #[test]
+    fn http_only_proxy_projects_an_empty_https_candidate_list() {
+        let wire = SecurityProfile {
+            uid: "uid".into(),
+            proxy_policy: Some(ProxyPolicy {
+                outlets: vec![ProxyOutlet {
+                    rule: 0,
+                    url: "http://proxy.example:80".into(),
+                }],
+                https_matches: vec![],
+            }),
+            tcp_policy: Some(Default::default()),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let profile =
+            SecurityProfileView::compile(SecurityProfile::decode(wire.as_slice()).unwrap())
+                .unwrap();
+        assert!(profile.proxy_managed());
+        let Some(Kind::StructValue(value)) = profile.project_connection(false).kind else {
+            panic!("expected object")
+        };
+        assert_eq!(value.fields["proxySniMatches"], list(vec![]));
+    }
+
+    #[test]
+    fn proxy_policy_requires_outlets() {
+        assert!(
+            SecurityProfileView::compile(SecurityProfile {
+                uid: "uid".into(),
+                proxy_policy: Some(ProxyPolicy::default()),
+                tcp_policy: Some(Default::default()),
+                ..Default::default()
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn proxy_version_tracks_exact_policy_bytes() {
+        let compile = |policy: &[u8]| {
+            SecurityProfileView::compile(SecurityProfile {
+                policy_json: policy.to_vec(),
+                proxy_policy: Some(ProxyPolicy {
+                    outlets: vec![ProxyOutlet {
+                        rule: 0,
+                        url: "http://proxy.example:80".into(),
+                    }],
+                    ..Default::default()
+                }),
+                tcp_policy: Some(Default::default()),
+                ..Default::default()
+            })
+            .unwrap()
+            .policy_version
+        };
+        assert_ne!(
+            compile(br#"{"match":"old"}"#),
+            compile(br#"{"match":"new"}"#)
+        );
+    }
+
+    #[test]
+    fn proxy_safety_marker_is_independent_of_http_json_and_sni_switch() {
+        let profile = SecurityProfileView::compile(SecurityProfile {
+            uid: "uid".into(),
+            policy_json: b"opaque HTTP JSON".to_vec(),
+            proxy_policy: Some(ProxyPolicy {
+                outlets: vec![ProxyOutlet {
+                    rule: 3,
+                    url: "https://proxy.example:443".into(),
+                }],
+                https_matches: vec![SniMatch {
+                    sni: vec!["api.example.com".into()],
+                    ports: vec![8443],
+                }],
+            }),
+            tcp_policy: Some(Default::default()),
+            ..Default::default()
+        })
+        .unwrap();
+        for include_sni in [true, false] {
+            let projected = profile.project_connection(include_sni);
+            let Some(Kind::StructValue(value)) = projected.kind else {
+                panic!("expected object")
+            };
+            assert_eq!(
+                value.fields["proxyManaged"].kind,
+                Some(Kind::BoolValue(true))
+            );
+            assert_eq!(
+                value.fields["proxySniMatches"],
+                list(vec![object([
+                    ("sni".into(), list(vec![string("api.example.com")])),
+                    (
+                        "ports".into(),
+                        list(vec![Value {
+                            kind: Some(Kind::NumberValue(8443.0)),
+                        }]),
+                    ),
+                ])]),
+            );
+            assert_eq!(
+                value.fields["proxyOutlets"],
+                list(vec![object([
+                    ("profileUID".into(), string("uid")),
+                    (
+                        "policyVersion".into(),
+                        string("14cb8ed4b60025c42596a7a9f78a6cbdc734a30667dd8649256996e7a1507446")
+                    ),
+                    (
+                        "rule".into(),
+                        Value {
+                            kind: Some(Kind::NumberValue(3.0)),
+                        },
+                    ),
+                    ("proxyURL".into(), string("https://proxy.example:443")),
+                ])]),
+            );
+        }
     }
 
     #[test]

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path/filepath"
 
 	"text/template"
 
@@ -64,6 +65,8 @@ func bootstrapConfig(c Config) (*bootstrapv3.Bootstrap, error) {
 		"Wildcard":           wildcard,
 		"SDSSocket":          c.SDSSocket,
 		"XDSSocket":          c.XDSSocket,
+		"ProxyControlSocket": filepath.Join(c.Proxy.ConfigPath, "proxy-control.sock"),
+		"ProxyForwardSocket": filepath.Join(c.Proxy.ConfigPath, "proxy-forward.sock"),
 		"StatsFlushInterval": fmt.Sprintf("%.9fs", c.StatsFlushInterval.Seconds()),
 	}
 	t, err := template.New("gateway").Funcs(template.FuncMap{"json": func(v any) (string, error) {

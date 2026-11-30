@@ -64,6 +64,51 @@ metadata:
 
 Each annotation is a complete snapshot. Replacing or removing one preserves the other. The legacy `agents.kruise.io/security-rules` array remains supported, can coexist with `e2b-network`, and occupies the native rule position. Its header assignments also use Go templates. Set the legacy annotation to `[]` or remove it to clear only its rules. The legacy key conflicts with `security-profile` unless its value is an explicit empty array. EPE validates and compiles audit actions from all Sandbox profiles, including legacy arrays, in both Kubernetes and xDS modes. Agentiod validates the annotations and compiles SNI and TCP rules before publishing. If this step fails, it retains the previous Sandbox resource. EPE independently validates the HTTP policy and keeps its last accepted version on failure. Valid SNI and TCP changes can therefore reach the gateway even when EPE rejects the HTTP update. Sandbox Manager must write these annotations; Agentio does not change its creation API or migrate existing TrafficPolicies.
 
+### Inline upstream proxy rules (in development)
+
+The native and legacy Sandbox rule annotations accept `actions.proxy.url`, with
+the same URL validation and execution order as a standalone SecurityProfile.
+The first proxy action actually executed selects the outlet; a later proxy does
+not replace it, and a later Block or MCP denial still prevents forwarding.
+Shared profiles run before the inline profile, so an earlier shared proxy can
+already have selected the outlet. A proxy action does not terminate evaluation.
+
+```yaml
+metadata:
+  annotations:
+    agents.kruise.io/security-profile: |
+      {
+        "rules": [{
+          "name": "proxy-example",
+          "match": [{"domains": ["api.example.com"], "schemes": ["http"]}],
+          "actions": {"proxy": {"url": "http://proxy.example:80"}}
+        }]
+      }
+```
+
+The runtime supports only `http` and `https` proxy URLs with an explicit port.
+The API schema remains compatible with `socks5`, but the runtime rejects that
+scheme during policy compilation and trusted outlet installation. Proxy credentials,
+business paths, queries, and fragments are forbidden; a root slash is accepted.
+Invalid inline updates retain the previous accepted Sandbox policy. This adds
+support for the native rule action, without adding E2B `egressProxy` conversion.
+The native gateway now connects the selected action to a private forwarding
+adapter after final EPE authorization, using a request-bound, single-use permit.
+After a proxy is selected, reached TCP rules and gateway CIDR restrictions
+apply to the proxy's actual dial address. The request retains the origin
+authority, which the proxy resolves when needed. The gateway pins the
+authorized proxy IP and port for forwarding and verifies HTTPS proxy
+certificates against the configured proxy name. The first matching SNI rule
+still decides whether to terminate or pass through TLS. A matching proxy
+candidate requires termination when SNI policy leaves the connection to the
+default route. To use proxy rules for HTTPS requests, enable the native
+SNI policy (`agentiod.enableSNITrafficPolicy` in the chart) and allow TLS
+termination for the requested host. Deploy EPE and the native gateway together
+so the gateway can require the authorized proxy address in each decision.
+EPE must be able to resolve the proxy hostname, and the gateway must be able
+to reach that address and trust the proxy certificate for HTTPS proxy URLs.
+Proxy failures do not fall back to direct forwarding.
+
 ### Allow one database endpoint for one Sandbox
 
 Add this annotation to the Sandbox's metadata. With no other applicable policy, this Sandbox can reach the database over gateway-routed TCP on port 5432. A connection to the same IP on port 5433, or to another IP on port 5432, reaches the catch-all deny.

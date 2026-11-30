@@ -195,6 +195,29 @@ func TestNativeForwardingWithoutEPEOrServiceEntries(t *testing.T) {
 	}
 }
 
+func TestProxyTLSOverridesArePublishedInForwardRoutes(t *testing.T) {
+	b := &resourceBuilder{}
+	gateway := &configv1.EgressGateway{}
+	for _, name := range []string{HTTPForwardProxy, TLSConnectOriginate} {
+		override := &configv1.UpstreamTlsSettings{
+			MinProtocolVersion: configv1.UpstreamTlsSettings_TLSV1_3,
+			CipherSuites:       []string{"ECDHE-RSA-AES128-GCM-SHA256"},
+		}
+		gateway.Tls = &configv1.GatewayTlsSettings{Origination: override}
+		route := b.buildForwardRoute(name, gateway)
+		config := &udpatypev1.TypedStruct{}
+		if err := route.TypedPerFilterConfig["agentio.egress_authorization"].UnmarshalTo(config); err != nil {
+			t.Fatal(err)
+		}
+		tls := config.GetValue().GetFields()["filter_config"].GetStructValue().GetFields()["value"].
+			GetStructValue().GetFields()["proxy_tls"].GetStructValue()
+		if tls.GetFields()["min_protocol_version"].GetNumberValue() != float64(override.MinProtocolVersion) ||
+			!slices.Equal(tls.AsMap()["cipher_suites"].([]any), []any{"ECDHE-RSA-AES128-GCM-SHA256"}) {
+			t.Fatalf("%s proxy TLS settings = %v", name, tls)
+		}
+	}
+}
+
 // CIDR updates belong in RDS, so requests on existing HCM connections see them.
 func TestHTTPAuthorizationUsesRouteSnapshots(t *testing.T) {
 	b := &resourceBuilder{}
@@ -230,6 +253,14 @@ func TestHTTPAuthorizationUsesRouteSnapshots(t *testing.T) {
 		if settings["mode"] != "DYNAMIC_FORWARD" ||
 			!slices.Contains(settings["denied_cidrs"].([]any), any("192.0.2.0/24")) {
 			t.Fatalf("route policy = %v", settings)
+		}
+		for _, config := range []*anypb.Any{oldRoute.TypedPerFilterConfig["agentio.egress_authorization"], policy} {
+			settings := decode(config)
+			for _, cidr := range configv1.MandatoryEgressDeniedCIDRs() {
+				if !slices.Contains(settings["denied_cidrs"].([]any), any(cidr)) {
+					t.Fatalf("route lacks mandatory CIDR %s: %v", cidr, settings)
+				}
+			}
 		}
 		port := float64(80)
 		if name == TLSConnectOriginate {

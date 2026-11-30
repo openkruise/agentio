@@ -21,6 +21,7 @@ import (
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	"google.golang.org/protobuf/types/known/anypb"
 
+	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
@@ -45,10 +46,33 @@ func egressModuleConfig() map[string]any {
 }
 
 // RDS supplies a fresh authorization snapshot for each request on existing connections.
-func (b *resourceBuilder) egressAuthorizationRouteConfig(mode tcpDestinationMode, defaultPort uint32) *anypb.Any {
+func (b *resourceBuilder) egressAuthorizationRouteConfig(
+	mode tcpDestinationMode,
+	defaultPort uint32,
+	tls *configv1.UpstreamTlsSettings,
+) *anypb.Any {
 	denied := make([]any, 0)
 	for _, cidr := range b.egressAuthorization.EffectiveDeniedCIDRs() {
 		denied = append(denied, cidr)
+	}
+	settings := map[string]any{
+		"mode":                  string(mode),
+		"denied_cidrs":          denied,
+		"default_port":          defaultPort,
+		"dns":                   b.rustDNSSettings(),
+		"proxy_control_cluster": model.UpstreamProxyControlCluster,
+		"proxy_trust_bundle":    b.upstreamTrustBundle,
+	}
+	if tls.GetMinProtocolVersion() != 0 || tls.GetMaxProtocolVersion() != 0 || len(tls.GetCipherSuites()) != 0 {
+		suites := make([]any, 0, len(tls.GetCipherSuites()))
+		for _, suite := range tls.GetCipherSuites() {
+			suites = append(suites, suite)
+		}
+		settings["proxy_tls"] = map[string]any{
+			"min_protocol_version": int32(tls.GetMinProtocolVersion()),
+			"max_protocol_version": int32(tls.GetMaxProtocolVersion()),
+			"cipher_suites":        suites,
+		}
 	}
 	return b.pack(&udpatypev1.TypedStruct{
 		TypeUrl: "type.googleapis.com/envoy.extensions.filters.http.dynamic_modules.v3.DynamicModuleFilterPerRoute",
@@ -57,12 +81,7 @@ func (b *resourceBuilder) egressAuthorizationRouteConfig(mode tcpDestinationMode
 			"filter_name":           "envoy_agentio_egress_authorization",
 			"filter_config": map[string]any{
 				"@type": "type.googleapis.com/google.protobuf.Struct",
-				"value": map[string]any{
-					"mode":         string(mode),
-					"denied_cidrs": denied,
-					"default_port": defaultPort,
-					"dns":          b.rustDNSSettings(),
-				},
+				"value": settings,
 			},
 		}),
 	})

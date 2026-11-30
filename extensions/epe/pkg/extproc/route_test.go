@@ -16,6 +16,7 @@ package extproc
 
 import (
 	"context"
+	"encoding/json"
 	"net/netip"
 	"testing"
 
@@ -27,6 +28,8 @@ import (
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
+	"github.com/openkruise/agentio/extensions/epe/pkg/filters/mcpacl"
+	proxyfilter "github.com/openkruise/agentio/extensions/epe/pkg/filters/proxy"
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 )
@@ -34,6 +37,82 @@ import (
 func upstreamRoute(address string, clear bool) *filter.RouteMutation {
 	a := netip.MustParseAddrPort(address)
 	return &filter.RouteMutation{Upstream: &filter.UpstreamTarget{Address: &a}, ClearCache: clear}
+}
+
+func TestProxyDecisionCannotSilentlyUseExistingRoute(t *testing.T) {
+	r := applyRouteMutation(
+		defaultPassThrough[0],
+		&filter.RouteMutation{Proxy: &filter.ProxySelection{URL: "http://proxy.example:80"}},
+	)
+	if r.GetImmediateResponse().GetStatus().GetCode() != 503 || r.GetDynamicMetadata() != nil {
+		t.Fatalf("unsupported proxy must fail closed: %v", r)
+	}
+}
+
+func TestProxyWaitsForRealMCPBodyVerdict(t *testing.T) {
+	regs, err := filter.Build(mcpacl.Definition(), proxyfilter.Definition())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"allow", "deny"} {
+		t.Run(action, func(t *testing.T) {
+			proxyCfg, err := regs[1].Parse(json.RawMessage(`{"url":"http://first.example:80"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			secondCfg, err := regs[1].Parse(json.RawMessage(`{"url":"https://second.example:443"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			mcpCfg, err := regs[0].Parse(json.RawMessage(`{"defaultAction":"` + action + `"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			eng := engine.NewEngine(regs, 0)
+			units := []filter.Unit{
+				{ID: filter.UnitID{Name: "first"}, Cfgs: []any{nil, proxyCfg}},
+				{ID: filter.UnitID{Name: "later-mcp"}, Cfgs: []any{mcpCfg, secondCfg}},
+			}
+			st := &filter.Stream{
+				RequestContext: filter.RequestContext{
+					Request: httpreq.HTTPRequest{
+						Method: "POST",
+						Headers: map[string]string{
+							"mcp-protocol-version": "2025-06-18",
+							"content-type":         "application/json",
+						},
+					},
+				},
+			}
+			h, err := eng.EvalRequestHeaders(context.Background(), st, units)
+			if err != nil || !h.NeedsBody() || h.Route == nil || h.Route.Proxy.URL != "http://first.example:80" {
+				t.Fatalf("headers=%+v err=%v", h, err)
+			}
+			translated := translateRequestHeadersResult(h, logr.Discard(), filter.CallerContext{})
+			if translated[0].GetImmediateResponse() != nil || translated[0].GetDynamicMetadata() != nil {
+				t.Fatalf("pending selection released/rejected before body: %v", translated)
+			}
+			b, err := eng.EvalRequestBody(
+				context.Background(),
+				st,
+				h,
+				filter.Body{
+					Complete: true,
+					Bytes:    []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec"}}`),
+				},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := translateRequestBodyResult(b)[0].GetImmediateResponse().GetStatus().GetCode()
+			if action == "deny" && (got != 403 || b.Route != nil) {
+				t.Fatalf("MCP deny lost: %v", b)
+			}
+			if action == "allow" && got != 503 {
+				t.Fatalf("unsupported data plane silently allowed: %v", b)
+			}
+		})
+	}
 }
 
 func TestRouteTranslation(t *testing.T) {

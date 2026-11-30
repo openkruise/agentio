@@ -30,10 +30,14 @@ type Body struct {
 // RequestContext is prepared before filters run and remains fixed for the stream.
 // Effective request views copy this value; maps and compiled policies stay shared and read-only.
 type RequestContext struct {
-	Caller    CallerContext
-	Request   httpreq.HTTPRequest
-	RequestID string
-	Policies  PolicySnapshot `json:"-"`
+	// ProxyProtocol is an internal gateway capability, read from filter state.
+	// Application headers must never populate it.
+	ProxyProtocol string
+	ProxyManaged  bool
+	Caller        CallerContext
+	Request       httpreq.HTTPRequest
+	RequestID     string
+	Policies      PolicySnapshot `json:"-"`
 }
 
 // PolicySnapshot keeps destination authorization and rule execution on one request snapshot.
@@ -54,6 +58,8 @@ type Stream struct {
 
 // StreamRuntime contains observations and data populated or changed during execution.
 type StreamRuntime struct {
+	// Proxy is the first pending outlet selection seen by later policy checks.
+	Proxy *ProxySelection
 	// Upstream changes while routing, then authorization pins the final destination.
 	Upstream *UpstreamTarget
 	Response httpreq.HTTPResponse

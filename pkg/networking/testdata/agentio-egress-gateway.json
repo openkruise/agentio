@@ -655,6 +655,18 @@
                             "skipIfEmpty": true
                           },
                           {
+                            "objectKey": "agentio.proxy.managed",
+                            "factoryKey": "envoy.hashable_string",
+                            "formatString": {
+                              "textFormatSource": {
+                                "inlineString": "%DYNAMIC_METADATA(agentio:connection:proxy_managed)%"
+                              },
+                              "omitEmptyValues": true
+                            },
+                            "sharedWithUpstream": "ONCE",
+                            "skipIfEmpty": true
+                          },
+                          {
                             "objectKey": "agentio.sandbox.id",
                             "factoryKey": "envoy.hashable_string",
                             "formatString": {
@@ -946,12 +958,12 @@
                               "condition": {
                                 "id": "15",
                                 "callExpr": {
-                                  "function": "_&&_",
+                                  "function": "_\u0026\u0026_",
                                   "args": [
                                     {
                                       "id": "8",
                                       "callExpr": {
-                                        "function": "_&&_",
+                                        "function": "_\u0026\u0026_",
                                         "args": [
                                           {
                                             "id": "3",
@@ -1005,7 +1017,7 @@
                                     {
                                       "id": "38",
                                       "callExpr": {
-                                        "function": "_&&_",
+                                        "function": "_\u0026\u0026_",
                                         "args": [
                                           {
                                             "id": "13",
@@ -1217,6 +1229,24 @@
                       }
                     },
                     {
+                      "name": "agentio.proxy.protocol",
+                      "typedConfig": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config",
+                        "onRequestHeaders": [
+                          {
+                            "objectKey": "agentio.proxy.protocol",
+                            "factoryKey": "envoy.string",
+                            "formatString": {
+                              "textFormatSource": {
+                                "inlineString": "agentio.proxy.v1"
+                              },
+                              "omitEmptyValues": true
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
                       "name": "envoy.filters.http.ext_proc",
                       "typedConfig": {
                         "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor",
@@ -1232,6 +1262,7 @@
                         },
                         "requestAttributes": [
                           "request.id",
+                          "filter_state['agentio.proxy.protocol']",
                           "filter_state['agentio.workload.name']",
                           "filter_state['agentio.workload.namespace']",
                           "filter_state['agentio.workload.uid']",
@@ -1249,7 +1280,8 @@
                         "metadataOptions": {
                           "receivingNamespaces": {
                             "untyped": [
-                              "agentio.route"
+                              "agentio.route",
+                              "agentio.proxy"
                             ]
                           }
                         }
@@ -1324,14 +1356,14 @@
                             "onRequestHeaders": [
                               {
                                 "objectKey": "agentio.route.upstream",
+                                "factoryKey": "envoy.string",
                                 "formatString": {
                                   "textFormatSource": {
                                     "inlineString": "%DYNAMIC_METADATA(agentio.route:upstream:address)%"
                                   },
                                   "omitEmptyValues": true
                                 },
-                                "skipIfEmpty": true,
-                                "factoryKey": "envoy.string"
+                                "skipIfEmpty": true
                               }
                             ]
                           }
@@ -1432,7 +1464,8 @@
                     }
                   ],
                   "httpProtocolOptions": {
-                    "acceptHttp10": true
+                    "acceptHttp10": true,
+                    "enableTrailers": true
                   },
                   "http2ProtocolOptions": {
                     "allowConnect": true
@@ -1534,6 +1567,574 @@
               }
             ],
             "name": "forward-tcp"
+          },
+          {
+            "filters": [
+              {
+                "name": "envoy.filters.network.http_connection_manager",
+                "typedConfig": {
+                  "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
+                  "statPrefix": "inbound_0.0.0.0_0;",
+                  "rds": {
+                    "configSource": {
+                      "ads": {},
+                      "resourceApiVersion": "V3"
+                    },
+                    "routeConfigName": "tls_connect_originate"
+                  },
+                  "httpFilters": [
+                    {
+                      "name": "envoy.filters.http.rbac",
+                      "typedConfig": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC",
+                        "rules": {
+                          "action": "DENY",
+                          "policies": {
+                            "deny-sni-host-mismatch": {
+                              "permissions": [
+                                {
+                                  "any": true
+                                }
+                              ],
+                              "principals": [
+                                {
+                                  "any": true
+                                }
+                              ],
+                              "condition": {
+                                "id": "15",
+                                "callExpr": {
+                                  "function": "_\u0026\u0026_",
+                                  "args": [
+                                    {
+                                      "id": "8",
+                                      "callExpr": {
+                                        "function": "_\u0026\u0026_",
+                                        "args": [
+                                          {
+                                            "id": "3",
+                                            "callExpr": {
+                                              "function": "_!=_",
+                                              "args": [
+                                                {
+                                                  "id": "2",
+                                                  "selectExpr": {
+                                                    "operand": {
+                                                      "id": "1",
+                                                      "identExpr": {
+                                                        "name": "request"
+                                                      }
+                                                    },
+                                                    "field": "method"
+                                                  }
+                                                },
+                                                {
+                                                  "id": "4",
+                                                  "constExpr": {
+                                                    "stringValue": "CONNECT"
+                                                  }
+                                                }
+                                              ]
+                                            }
+                                          },
+                                          {
+                                            "id": "6",
+                                            "callExpr": {
+                                              "function": "@in",
+                                              "args": [
+                                                {
+                                                  "id": "5",
+                                                  "constExpr": {
+                                                    "stringValue": "agentio.tls.outer_sni"
+                                                  }
+                                                },
+                                                {
+                                                  "id": "7",
+                                                  "identExpr": {
+                                                    "name": "filter_state"
+                                                  }
+                                                }
+                                              ]
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    {
+                                      "id": "38",
+                                      "callExpr": {
+                                        "function": "_\u0026\u0026_",
+                                        "args": [
+                                          {
+                                            "id": "13",
+                                            "callExpr": {
+                                              "function": "_!=_",
+                                              "args": [
+                                                {
+                                                  "id": "9",
+                                                  "callExpr": {
+                                                    "function": "string",
+                                                    "args": [
+                                                      {
+                                                        "id": "11",
+                                                        "callExpr": {
+                                                          "function": "_[_]",
+                                                          "args": [
+                                                            {
+                                                              "id": "10",
+                                                              "identExpr": {
+                                                                "name": "filter_state"
+                                                              }
+                                                            },
+                                                            {
+                                                              "id": "12",
+                                                              "constExpr": {
+                                                                "stringValue": "agentio.tls.outer_sni"
+                                                              }
+                                                            }
+                                                          ]
+                                                        }
+                                                      }
+                                                    ]
+                                                  }
+                                                },
+                                                {
+                                                  "id": "14",
+                                                  "constExpr": {
+                                                    "stringValue": ""
+                                                  }
+                                                }
+                                              ]
+                                            }
+                                          },
+                                          {
+                                            "id": "16",
+                                            "callExpr": {
+                                              "function": "!_",
+                                              "args": [
+                                                {
+                                                  "id": "24",
+                                                  "callExpr": {
+                                                    "function": "@in",
+                                                    "args": [
+                                                      {
+                                                        "id": "23",
+                                                        "callExpr": {
+                                                          "target": {
+                                                            "id": "21",
+                                                            "callExpr": {
+                                                              "function": "_[_]",
+                                                              "args": [
+                                                                {
+                                                                  "id": "19",
+                                                                  "callExpr": {
+                                                                    "target": {
+                                                                      "id": "18",
+                                                                      "selectExpr": {
+                                                                        "operand": {
+                                                                          "id": "17",
+                                                                          "identExpr": {
+                                                                            "name": "request"
+                                                                          }
+                                                                        },
+                                                                        "field": "host"
+                                                                      }
+                                                                    },
+                                                                    "function": "split",
+                                                                    "args": [
+                                                                      {
+                                                                        "id": "20",
+                                                                        "constExpr": {
+                                                                          "stringValue": ":"
+                                                                        }
+                                                                      }
+                                                                    ]
+                                                                  }
+                                                                },
+                                                                {
+                                                                  "id": "22",
+                                                                  "constExpr": {
+                                                                    "int64Value": "0"
+                                                                  }
+                                                                }
+                                                              ]
+                                                            }
+                                                          },
+                                                          "function": "lowerAscii"
+                                                        }
+                                                      },
+                                                      {
+                                                        "id": "25",
+                                                        "listExpr": {
+                                                          "elements": [
+                                                            {
+                                                              "id": "30",
+                                                              "callExpr": {
+                                                                "target": {
+                                                                  "id": "26",
+                                                                  "callExpr": {
+                                                                    "function": "string",
+                                                                    "args": [
+                                                                      {
+                                                                        "id": "28",
+                                                                        "callExpr": {
+                                                                          "function": "_[_]",
+                                                                          "args": [
+                                                                            {
+                                                                              "id": "27",
+                                                                              "identExpr": {
+                                                                                "name": "filter_state"
+                                                                              }
+                                                                            },
+                                                                            {
+                                                                              "id": "29",
+                                                                              "constExpr": {
+                                                                                "stringValue": "agentio.tls.outer_sni"
+                                                                              }
+                                                                            }
+                                                                          ]
+                                                                        }
+                                                                      }
+                                                                    ]
+                                                                  }
+                                                                },
+                                                                "function": "lowerAscii"
+                                                              }
+                                                            },
+                                                            {
+                                                              "id": "36",
+                                                              "callExpr": {
+                                                                "function": "_+_",
+                                                                "args": [
+                                                                  {
+                                                                    "id": "35",
+                                                                    "callExpr": {
+                                                                      "target": {
+                                                                        "id": "31",
+                                                                        "callExpr": {
+                                                                          "function": "string",
+                                                                          "args": [
+                                                                            {
+                                                                              "id": "33",
+                                                                              "callExpr": {
+                                                                                "function": "_[_]",
+                                                                                "args": [
+                                                                                  {
+                                                                                    "id": "32",
+                                                                                    "identExpr": {
+                                                                                      "name": "filter_state"
+                                                                                    }
+                                                                                  },
+                                                                                  {
+                                                                                    "id": "34",
+                                                                                    "constExpr": {
+                                                                                      "stringValue": "agentio.tls.outer_sni"
+                                                                                    }
+                                                                                  }
+                                                                                ]
+                                                                              }
+                                                                            }
+                                                                          ]
+                                                                        }
+                                                                      },
+                                                                      "function": "lowerAscii"
+                                                                    }
+                                                                  },
+                                                                  {
+                                                                    "id": "37",
+                                                                    "constExpr": {
+                                                                      "stringValue": "."
+                                                                    }
+                                                                  }
+                                                                ]
+                                                              }
+                                                            }
+                                                          ]
+                                                        }
+                                                      }
+                                                    ]
+                                                  }
+                                                }
+                                              ]
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                              },
+                              "celConfig": {
+                                "enableStringConversion": true,
+                                "enableStringConcat": true,
+                                "enableStringFunctions": true
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "name": "agentio.proxy.protocol",
+                      "typedConfig": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config",
+                        "onRequestHeaders": [
+                          {
+                            "objectKey": "agentio.proxy.protocol",
+                            "factoryKey": "envoy.string",
+                            "formatString": {
+                              "textFormatSource": {
+                                "inlineString": "agentio.proxy.v1"
+                              },
+                              "omitEmptyValues": true
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "name": "envoy.filters.http.ext_proc",
+                      "typedConfig": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor",
+                        "grpcService": {
+                          "envoyGrpc": {
+                            "clusterName": "sandbox-ext-proc"
+                          }
+                        },
+                        "failureModeAllow": true,
+                        "processingMode": {
+                          "requestHeaderMode": "SEND",
+                          "responseHeaderMode": "SEND"
+                        },
+                        "requestAttributes": [
+                          "request.id",
+                          "filter_state['agentio.proxy.protocol']",
+                          "filter_state['agentio.workload.name']",
+                          "filter_state['agentio.workload.namespace']",
+                          "filter_state['agentio.workload.uid']",
+                          "filter_state['sandbox.labels']",
+                          "source.address",
+                          "destination.address",
+                          "destination.port",
+                          "filter_state['agentio.route.upstream']"
+                        ],
+                        "responseAttributes": [
+                          "response.code"
+                        ],
+                        "messageTimeout": "0.350s",
+                        "allowModeOverride": true,
+                        "metadataOptions": {
+                          "receivingNamespaces": {
+                            "untyped": [
+                              "agentio.route",
+                              "agentio.proxy"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "name": "agentio.fqdn_upstream",
+                      "typedConfig": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config",
+                        "onRequestHeaders": [
+                          {
+                            "objectKey": "envoy.network.upstream_server_name",
+                            "formatString": {
+                              "textFormatSource": {
+                                "inlineString": "%CEL(request.method != 'CONNECT' ? re.extract(request.host, '^([^:]+)[.](:[0-9]+)?$', r'\\1') : '')%"
+                              },
+                              "omitEmptyValues": true
+                            },
+                            "skipIfEmpty": true
+                          },
+                          {
+                            "objectKey": "envoy.network.upstream_subject_alt_names",
+                            "formatString": {
+                              "textFormatSource": {
+                                "inlineString": "%CEL(request.method != 'CONNECT' ? re.extract(request.host, '^([^:]+)[.](:[0-9]+)?$', r'\\1') : '')%"
+                              },
+                              "omitEmptyValues": true
+                            },
+                            "skipIfEmpty": true
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "name": "agentio.egress_target",
+                      "typedConfig": {
+                        "@type": "type.googleapis.com/envoy.extensions.common.matching.v3.ExtensionWithMatcher",
+                        "xdsMatcher": {
+                          "matcherList": {
+                            "matchers": [
+                              {
+                                "predicate": {
+                                  "singlePredicate": {
+                                    "input": {
+                                      "name": "request-headers",
+                                      "typedConfig": {
+                                        "@type": "type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput",
+                                        "headerName": ":method"
+                                      }
+                                    },
+                                    "valueMatch": {
+                                      "exact": "CONNECT"
+                                    }
+                                  }
+                                },
+                                "onMatch": {
+                                  "action": {
+                                    "name": "skip",
+                                    "typedConfig": {
+                                      "@type": "type.googleapis.com/envoy.extensions.filters.common.matcher.action.v3.SkipFilter"
+                                    }
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        },
+                        "extensionConfig": {
+                          "name": "envoy.filters.http.set_filter_state",
+                          "typedConfig": {
+                            "@type": "type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config",
+                            "onRequestHeaders": [
+                              {
+                                "objectKey": "agentio.route.upstream",
+                                "factoryKey": "envoy.string",
+                                "formatString": {
+                                  "textFormatSource": {
+                                    "inlineString": "%DYNAMIC_METADATA(agentio.route:upstream:address)%"
+                                  },
+                                  "omitEmptyValues": true
+                                },
+                                "skipIfEmpty": true
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "name": "agentio.connect_proxy_tls_identity",
+                      "typedConfig": {
+                        "@type": "type.googleapis.com/envoy.extensions.common.matching.v3.ExtensionWithMatcher",
+                        "xdsMatcher": {
+                          "matcherList": {
+                            "matchers": [
+                              {
+                                "predicate": {
+                                  "notMatcher": {
+                                    "singlePredicate": {
+                                      "input": {
+                                        "name": "request-headers",
+                                        "typedConfig": {
+                                          "@type": "type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput",
+                                          "headerName": ":method"
+                                        }
+                                      },
+                                      "valueMatch": {
+                                        "exact": "CONNECT"
+                                      }
+                                    }
+                                  }
+                                },
+                                "onMatch": {
+                                  "action": {
+                                    "name": "skip",
+                                    "typedConfig": {
+                                      "@type": "type.googleapis.com/envoy.extensions.filters.common.matcher.action.v3.SkipFilter"
+                                    }
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        },
+                        "extensionConfig": {
+                          "name": "envoy.filters.http.set_filter_state",
+                          "typedConfig": {
+                            "@type": "type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config",
+                            "onRequestHeaders": [
+                              {
+                                "objectKey": "envoy.network.upstream_server_name",
+                                "formatString": {
+                                  "textFormatSource": {
+                                    "inlineString": "%FILTER_STATE(agentio.tls.outer_sni:PLAIN)%"
+                                  },
+                                  "omitEmptyValues": true
+                                },
+                                "skipIfEmpty": true
+                              },
+                              {
+                                "objectKey": "envoy.network.upstream_subject_alt_names",
+                                "formatString": {
+                                  "textFormatSource": {
+                                    "inlineString": "%FILTER_STATE(agentio.tls.outer_sni:PLAIN)%"
+                                  },
+                                  "omitEmptyValues": true
+                                },
+                                "skipIfEmpty": true
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "name": "agentio.egress_authorization",
+                      "typedConfig": {
+                        "@type": "type.googleapis.com/udpa.type.v1.TypedStruct",
+                        "typeUrl": "type.googleapis.com/envoy.extensions.filters.http.dynamic_modules.v3.DynamicModuleFilter",
+                        "value": {
+                          "dynamic_module_config": {
+                            "do_not_close": true,
+                            "module": {
+                              "local": {
+                                "filename": "/usr/local/lib/libenvoy_agentio_connection_policy.so"
+                              }
+                            },
+                            "name": "envoy_agentio_connection_policy"
+                          },
+                          "filter_name": "envoy_agentio_egress_authorization"
+                        }
+                      }
+                    },
+                    {
+                      "name": "envoy.filters.http.router",
+                      "typedConfig": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router",
+                        "suppressEnvoyHeaders": true
+                      }
+                    }
+                  ],
+                  "httpProtocolOptions": {
+                    "allowAbsoluteUrl": false,
+                    "acceptHttp10": true,
+                    "enableTrailers": true
+                  },
+                  "http2ProtocolOptions": {
+                    "allowConnect": true
+                  },
+                  "serverHeaderTransformation": "PASS_THROUGH",
+                  "schemeHeaderTransformation": {
+                    "schemeToOverwrite": "https"
+                  },
+                  "streamIdleTimeout": "180s",
+                  "useRemoteAddress": false,
+                  "proxy100Continue": true,
+                  "upgradeConfigs": [
+                    {
+                      "upgradeType": "websocket"
+                    }
+                  ],
+                  "normalizePath": true,
+                  "pathWithEscapedSlashesAction": "KEEP_UNCHANGED"
+                }
+              }
+            ],
+            "name": "proxy-managed-http"
           }
         ],
         "filterChainMatcher": {
@@ -1547,29 +2148,107 @@
             "exactMatchMap": {
               "map": {
                 "'h2c'": {
-                  "action": {
-                    "name": "forward-http",
-                    "typedConfig": {
-                      "@type": "type.googleapis.com/google.protobuf.StringValue",
-                      "value": "forward-http"
+                  "matcher": {
+                    "matcherTree": {
+                      "input": {
+                        "name": "proxy-managed",
+                        "typedConfig": {
+                          "@type": "type.googleapis.com/envoy.extensions.matching.common_inputs.network.v3.FilterStateInput",
+                          "key": "agentio.proxy.managed"
+                        }
+                      },
+                      "exactMatchMap": {
+                        "map": {
+                          "true": {
+                            "action": {
+                              "name": "proxy-managed-http",
+                              "typedConfig": {
+                                "@type": "type.googleapis.com/google.protobuf.StringValue",
+                                "value": "proxy-managed-http"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "onNoMatch": {
+                      "action": {
+                        "name": "forward-http",
+                        "typedConfig": {
+                          "@type": "type.googleapis.com/google.protobuf.StringValue",
+                          "value": "forward-http"
+                        }
+                      }
                     }
                   }
                 },
                 "'http/1.0'": {
-                  "action": {
-                    "name": "forward-http",
-                    "typedConfig": {
-                      "@type": "type.googleapis.com/google.protobuf.StringValue",
-                      "value": "forward-http"
+                  "matcher": {
+                    "matcherTree": {
+                      "input": {
+                        "name": "proxy-managed",
+                        "typedConfig": {
+                          "@type": "type.googleapis.com/envoy.extensions.matching.common_inputs.network.v3.FilterStateInput",
+                          "key": "agentio.proxy.managed"
+                        }
+                      },
+                      "exactMatchMap": {
+                        "map": {
+                          "true": {
+                            "action": {
+                              "name": "proxy-managed-http",
+                              "typedConfig": {
+                                "@type": "type.googleapis.com/google.protobuf.StringValue",
+                                "value": "proxy-managed-http"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "onNoMatch": {
+                      "action": {
+                        "name": "forward-http",
+                        "typedConfig": {
+                          "@type": "type.googleapis.com/google.protobuf.StringValue",
+                          "value": "forward-http"
+                        }
+                      }
                     }
                   }
                 },
                 "'http/1.1'": {
-                  "action": {
-                    "name": "forward-http",
-                    "typedConfig": {
-                      "@type": "type.googleapis.com/google.protobuf.StringValue",
-                      "value": "forward-http"
+                  "matcher": {
+                    "matcherTree": {
+                      "input": {
+                        "name": "proxy-managed",
+                        "typedConfig": {
+                          "@type": "type.googleapis.com/envoy.extensions.matching.common_inputs.network.v3.FilterStateInput",
+                          "key": "agentio.proxy.managed"
+                        }
+                      },
+                      "exactMatchMap": {
+                        "map": {
+                          "true": {
+                            "action": {
+                              "name": "proxy-managed-http",
+                              "typedConfig": {
+                                "@type": "type.googleapis.com/google.protobuf.StringValue",
+                                "value": "proxy-managed-http"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "onNoMatch": {
+                      "action": {
+                        "name": "forward-http",
+                        "typedConfig": {
+                          "@type": "type.googleapis.com/google.protobuf.StringValue",
+                          "value": "forward-http"
+                        }
+                      }
                     }
                   }
                 }
@@ -1646,6 +2325,24 @@
                   },
                   "httpFilters": [
                     {
+                      "name": "agentio.proxy.protocol",
+                      "typedConfig": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config",
+                        "onRequestHeaders": [
+                          {
+                            "objectKey": "agentio.proxy.protocol",
+                            "factoryKey": "envoy.string",
+                            "formatString": {
+                              "textFormatSource": {
+                                "inlineString": "agentio.proxy.v1"
+                              },
+                              "omitEmptyValues": true
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
                       "name": "envoy.filters.http.ext_proc",
                       "typedConfig": {
                         "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor",
@@ -1661,6 +2358,7 @@
                         },
                         "requestAttributes": [
                           "request.id",
+                          "filter_state['agentio.proxy.protocol']",
                           "filter_state['agentio.workload.name']",
                           "filter_state['agentio.workload.namespace']",
                           "filter_state['agentio.workload.uid']",
@@ -1678,7 +2376,8 @@
                         "metadataOptions": {
                           "receivingNamespaces": {
                             "untyped": [
-                              "agentio.route"
+                              "agentio.route",
+                              "agentio.proxy"
                             ]
                           }
                         }
@@ -1725,14 +2424,14 @@
                             "onRequestHeaders": [
                               {
                                 "objectKey": "agentio.route.upstream",
+                                "factoryKey": "envoy.string",
                                 "formatString": {
                                   "textFormatSource": {
                                     "inlineString": "%DYNAMIC_METADATA(agentio.route:upstream:address)%"
                                   },
                                   "omitEmptyValues": true
                                 },
-                                "skipIfEmpty": true,
-                                "factoryKey": "envoy.string"
+                                "skipIfEmpty": true
                               }
                             ]
                           }
@@ -1767,7 +2466,8 @@
                     }
                   ],
                   "httpProtocolOptions": {
-                    "acceptHttp10": true
+                    "acceptHttp10": true,
+                    "enableTrailers": true
                   },
                   "http2ProtocolOptions": {
                     "allowConnect": true
@@ -1840,6 +2540,186 @@
               }
             ],
             "name": "forward-tcp"
+          },
+          {
+            "filters": [
+              {
+                "name": "envoy.filters.network.http_connection_manager",
+                "typedConfig": {
+                  "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
+                  "statPrefix": "inbound_0.0.0.0_0;",
+                  "rds": {
+                    "configSource": {
+                      "ads": {},
+                      "resourceApiVersion": "V3"
+                    },
+                    "routeConfigName": "http_forward_proxy"
+                  },
+                  "httpFilters": [
+                    {
+                      "name": "agentio.proxy.protocol",
+                      "typedConfig": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config",
+                        "onRequestHeaders": [
+                          {
+                            "objectKey": "agentio.proxy.protocol",
+                            "factoryKey": "envoy.string",
+                            "formatString": {
+                              "textFormatSource": {
+                                "inlineString": "agentio.proxy.v1"
+                              },
+                              "omitEmptyValues": true
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "name": "envoy.filters.http.ext_proc",
+                      "typedConfig": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor",
+                        "grpcService": {
+                          "envoyGrpc": {
+                            "clusterName": "sandbox-ext-proc"
+                          }
+                        },
+                        "failureModeAllow": true,
+                        "processingMode": {
+                          "requestHeaderMode": "SEND",
+                          "responseHeaderMode": "SEND"
+                        },
+                        "requestAttributes": [
+                          "request.id",
+                          "filter_state['agentio.proxy.protocol']",
+                          "filter_state['agentio.workload.name']",
+                          "filter_state['agentio.workload.namespace']",
+                          "filter_state['agentio.workload.uid']",
+                          "filter_state['sandbox.labels']",
+                          "source.address",
+                          "destination.address",
+                          "destination.port",
+                          "filter_state['agentio.route.upstream']"
+                        ],
+                        "responseAttributes": [
+                          "response.code"
+                        ],
+                        "messageTimeout": "0.350s",
+                        "allowModeOverride": true,
+                        "metadataOptions": {
+                          "receivingNamespaces": {
+                            "untyped": [
+                              "agentio.route",
+                              "agentio.proxy"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "name": "agentio.egress_target",
+                      "typedConfig": {
+                        "@type": "type.googleapis.com/envoy.extensions.common.matching.v3.ExtensionWithMatcher",
+                        "xdsMatcher": {
+                          "matcherList": {
+                            "matchers": [
+                              {
+                                "predicate": {
+                                  "singlePredicate": {
+                                    "input": {
+                                      "name": "request-headers",
+                                      "typedConfig": {
+                                        "@type": "type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput",
+                                        "headerName": ":method"
+                                      }
+                                    },
+                                    "valueMatch": {
+                                      "exact": "CONNECT"
+                                    }
+                                  }
+                                },
+                                "onMatch": {
+                                  "action": {
+                                    "name": "skip",
+                                    "typedConfig": {
+                                      "@type": "type.googleapis.com/envoy.extensions.filters.common.matcher.action.v3.SkipFilter"
+                                    }
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        },
+                        "extensionConfig": {
+                          "name": "envoy.filters.http.set_filter_state",
+                          "typedConfig": {
+                            "@type": "type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config",
+                            "onRequestHeaders": [
+                              {
+                                "objectKey": "agentio.route.upstream",
+                                "factoryKey": "envoy.string",
+                                "formatString": {
+                                  "textFormatSource": {
+                                    "inlineString": "%DYNAMIC_METADATA(agentio.route:upstream:address)%"
+                                  },
+                                  "omitEmptyValues": true
+                                },
+                                "skipIfEmpty": true
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "name": "agentio.egress_authorization",
+                      "typedConfig": {
+                        "@type": "type.googleapis.com/udpa.type.v1.TypedStruct",
+                        "typeUrl": "type.googleapis.com/envoy.extensions.filters.http.dynamic_modules.v3.DynamicModuleFilter",
+                        "value": {
+                          "dynamic_module_config": {
+                            "do_not_close": true,
+                            "module": {
+                              "local": {
+                                "filename": "/usr/local/lib/libenvoy_agentio_connection_policy.so"
+                              }
+                            },
+                            "name": "envoy_agentio_connection_policy"
+                          },
+                          "filter_name": "envoy_agentio_egress_authorization"
+                        }
+                      }
+                    },
+                    {
+                      "name": "envoy.filters.http.router",
+                      "typedConfig": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router",
+                        "suppressEnvoyHeaders": true
+                      }
+                    }
+                  ],
+                  "httpProtocolOptions": {
+                    "allowAbsoluteUrl": false,
+                    "acceptHttp10": true,
+                    "enableTrailers": true
+                  },
+                  "http2ProtocolOptions": {
+                    "allowConnect": true
+                  },
+                  "serverHeaderTransformation": "PASS_THROUGH",
+                  "streamIdleTimeout": "180s",
+                  "useRemoteAddress": false,
+                  "proxy100Continue": true,
+                  "upgradeConfigs": [
+                    {
+                      "upgradeType": "websocket"
+                    }
+                  ],
+                  "normalizePath": true,
+                  "pathWithEscapedSlashesAction": "KEEP_UNCHANGED"
+                }
+              }
+            ],
+            "name": "proxy-managed-http"
           },
           {
             "filters": [
@@ -2263,29 +3143,107 @@
                 "exactMatchMap": {
                   "map": {
                     "'h2c'": {
-                      "action": {
-                        "name": "forward-http",
-                        "typedConfig": {
-                          "@type": "type.googleapis.com/google.protobuf.StringValue",
-                          "value": "forward-http"
+                      "matcher": {
+                        "matcherTree": {
+                          "input": {
+                            "name": "proxy-managed",
+                            "typedConfig": {
+                              "@type": "type.googleapis.com/envoy.extensions.matching.common_inputs.network.v3.FilterStateInput",
+                              "key": "agentio.proxy.managed"
+                            }
+                          },
+                          "exactMatchMap": {
+                            "map": {
+                              "true": {
+                                "action": {
+                                  "name": "proxy-managed-http",
+                                  "typedConfig": {
+                                    "@type": "type.googleapis.com/google.protobuf.StringValue",
+                                    "value": "proxy-managed-http"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "onNoMatch": {
+                          "action": {
+                            "name": "forward-http",
+                            "typedConfig": {
+                              "@type": "type.googleapis.com/google.protobuf.StringValue",
+                              "value": "forward-http"
+                            }
+                          }
                         }
                       }
                     },
                     "'http/1.0'": {
-                      "action": {
-                        "name": "forward-http",
-                        "typedConfig": {
-                          "@type": "type.googleapis.com/google.protobuf.StringValue",
-                          "value": "forward-http"
+                      "matcher": {
+                        "matcherTree": {
+                          "input": {
+                            "name": "proxy-managed",
+                            "typedConfig": {
+                              "@type": "type.googleapis.com/envoy.extensions.matching.common_inputs.network.v3.FilterStateInput",
+                              "key": "agentio.proxy.managed"
+                            }
+                          },
+                          "exactMatchMap": {
+                            "map": {
+                              "true": {
+                                "action": {
+                                  "name": "proxy-managed-http",
+                                  "typedConfig": {
+                                    "@type": "type.googleapis.com/google.protobuf.StringValue",
+                                    "value": "proxy-managed-http"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "onNoMatch": {
+                          "action": {
+                            "name": "forward-http",
+                            "typedConfig": {
+                              "@type": "type.googleapis.com/google.protobuf.StringValue",
+                              "value": "forward-http"
+                            }
+                          }
                         }
                       }
                     },
                     "'http/1.1'": {
-                      "action": {
-                        "name": "forward-http",
-                        "typedConfig": {
-                          "@type": "type.googleapis.com/google.protobuf.StringValue",
-                          "value": "forward-http"
+                      "matcher": {
+                        "matcherTree": {
+                          "input": {
+                            "name": "proxy-managed",
+                            "typedConfig": {
+                              "@type": "type.googleapis.com/envoy.extensions.matching.common_inputs.network.v3.FilterStateInput",
+                              "key": "agentio.proxy.managed"
+                            }
+                          },
+                          "exactMatchMap": {
+                            "map": {
+                              "true": {
+                                "action": {
+                                  "name": "proxy-managed-http",
+                                  "typedConfig": {
+                                    "@type": "type.googleapis.com/google.protobuf.StringValue",
+                                    "value": "proxy-managed-http"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "onNoMatch": {
+                          "action": {
+                            "name": "forward-http",
+                            "typedConfig": {
+                              "@type": "type.googleapis.com/google.protobuf.StringValue",
+                              "value": "forward-http"
+                            }
+                          }
                         }
                       }
                     }
@@ -2413,6 +3371,32 @@
             ],
             "routes": [
               {
+                "name": "upstream-proxy",
+                "match": {
+                  "prefix": "/",
+                  "dynamicMetadata": [
+                    {
+                      "filter": "agentio.proxy",
+                      "path": [
+                        {
+                          "key": "ready"
+                        }
+                      ],
+                      "value": {
+                        "stringMatch": {
+                          "exact": "agentio.proxy.v1"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "route": {
+                  "cluster": "agentio.proxy.forward",
+                  "timeout": "4s",
+                  "maxGrpcTimeout": "4s"
+                }
+              },
+              {
                 "name": "sandbox-connect",
                 "match": {
                   "connectMatcher": {}
@@ -2457,7 +3441,9 @@
                             "max_pending_requests": 4096,
                             "resolver": "agentio_dns_cache"
                           },
-                          "mode": "ORIGINAL_DST"
+                          "mode": "ORIGINAL_DST",
+                          "proxy_control_cluster": "agentio.proxy.control",
+                          "proxy_trust_bundle": ""
                         }
                       },
                       "filter_name": "envoy_agentio_egress_authorization"
@@ -2502,6 +3488,32 @@
             ],
             "routes": [
               {
+                "name": "upstream-proxy",
+                "match": {
+                  "prefix": "/",
+                  "dynamicMetadata": [
+                    {
+                      "filter": "agentio.proxy",
+                      "path": [
+                        {
+                          "key": "ready"
+                        }
+                      ],
+                      "value": {
+                        "stringMatch": {
+                          "exact": "agentio.proxy.v1"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "route": {
+                  "cluster": "agentio.proxy.forward",
+                  "timeout": "12s",
+                  "maxGrpcTimeout": "12s"
+                }
+              },
+              {
                 "name": "sandbox-connect",
                 "match": {
                   "connectMatcher": {}
@@ -2546,7 +3558,9 @@
                             "max_pending_requests": 4096,
                             "resolver": "agentio_dns_cache"
                           },
-                          "mode": "ORIGINAL_DST"
+                          "mode": "ORIGINAL_DST",
+                          "proxy_control_cluster": "agentio.proxy.control",
+                          "proxy_trust_bundle": ""
                         }
                       },
                       "filter_name": "envoy_agentio_egress_authorization"
@@ -2608,7 +3622,9 @@
                     "max_pending_requests": 4096,
                     "resolver": "agentio_dns_cache"
                   },
-                  "mode": "DYNAMIC_FORWARD"
+                  "mode": "DYNAMIC_FORWARD",
+                  "proxy_control_cluster": "agentio.proxy.control",
+                  "proxy_trust_bundle": ""
                 }
               },
               "filter_name": "envoy_agentio_egress_authorization"
@@ -2630,6 +3646,32 @@
               "*.api.example.com"
             ],
             "routes": [
+              {
+                "name": "upstream-proxy",
+                "match": {
+                  "prefix": "/",
+                  "dynamicMetadata": [
+                    {
+                      "filter": "agentio.proxy",
+                      "path": [
+                        {
+                          "key": "ready"
+                        }
+                      ],
+                      "value": {
+                        "stringMatch": {
+                          "exact": "agentio.proxy.v1"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "route": {
+                  "cluster": "agentio.proxy.forward",
+                  "timeout": "4s",
+                  "maxGrpcTimeout": "4s"
+                }
+              },
               {
                 "name": "sandbox-connect",
                 "match": {
@@ -2681,6 +3723,32 @@
               "*"
             ],
             "routes": [
+              {
+                "name": "upstream-proxy",
+                "match": {
+                  "prefix": "/",
+                  "dynamicMetadata": [
+                    {
+                      "filter": "agentio.proxy",
+                      "path": [
+                        {
+                          "key": "ready"
+                        }
+                      ],
+                      "value": {
+                        "stringMatch": {
+                          "exact": "agentio.proxy.v1"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "route": {
+                  "cluster": "agentio.proxy.forward",
+                  "timeout": "12s",
+                  "maxGrpcTimeout": "12s"
+                }
+              },
               {
                 "name": "sandbox-connect",
                 "match": {
@@ -2750,7 +3818,9 @@
                     "max_pending_requests": 4096,
                     "resolver": "agentio_dns_cache"
                   },
-                  "mode": "DYNAMIC_FORWARD"
+                  "mode": "DYNAMIC_FORWARD",
+                  "proxy_control_cluster": "agentio.proxy.control",
+                  "proxy_trust_bundle": ""
                 }
               },
               "filter_name": "envoy_agentio_egress_authorization"

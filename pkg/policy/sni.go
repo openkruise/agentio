@@ -33,6 +33,9 @@ import (
 func CompileSNIRules(rules []agentsv1alpha1.SecurityRule) (*extensionsv1.SniTrafficPolicy, error) {
 	var result *extensionsv1.SniTrafficPolicy
 	for ruleIndex, rule := range rules {
+		if err := ValidateProxyRule(rule); err != nil {
+			return nil, fmt.Errorf("rules[%d]: %w", ruleIndex, err)
+		}
 		if err := ValidateTLSRule(rule); err != nil {
 			return nil, fmt.Errorf("rules[%d]: %w", ruleIndex, err)
 		}
@@ -46,7 +49,7 @@ func CompileSNIRules(rules []agentsv1alpha1.SecurityRule) (*extensionsv1.SniTraf
 			}
 		}
 		for matchIndex, match := range rule.Match {
-			if rule.Actions.TLS == nil && !mayMatchHTTPS(match.Schemes) {
+			if rule.Actions.TLS == nil && !MayMatchHTTPS(match.Schemes) {
 				continue
 			}
 			seen := sets.New[string]()
@@ -108,6 +111,7 @@ func ValidateTLSRule(rule agentsv1alpha1.SecurityRule) error {
 	case actions.TLS.Action != agentsv1alpha1.TLSActionDeny && actions.TLS.Action != agentsv1alpha1.TLSActionPassthrough:
 		return fmt.Errorf("invalid TLS action %q", actions.TLS.Action)
 	case actions.Bypass, actions.Block != nil, actions.MCPToolPolicy != nil,
+		actions.Proxy != nil,
 		actions.HeaderManipulation != nil, actions.HTTPCallout != nil,
 		actions.TokenTransformation != nil, len(actions.Audit) > 0:
 		return fmt.Errorf("TLS action cannot be combined with HTTP actions or rule audit")
@@ -131,7 +135,8 @@ func ValidateTLSRule(rule agentsv1alpha1.SecurityRule) error {
 	return nil
 }
 
-func mayMatchHTTPS(schemes []string) bool {
+// MayMatchHTTPS reports whether a rule's scheme constraint can match HTTPS.
+func MayMatchHTTPS(schemes []string) bool {
 	if len(schemes) == 0 {
 		return true
 	}

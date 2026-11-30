@@ -16,25 +16,109 @@ package extproc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 
 	agents "github.com/openkruise/agents-api/agents/v1alpha1"
+	"google.golang.org/protobuf/types/known/structpb"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
+	"github.com/openkruise/agentio/extensions/epe/pkg/extproc/attributes"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/block"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/bypass"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/egressauthz"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/headermutation"
+	proxyfilter "github.com/openkruise/agentio/extensions/epe/pkg/filters/proxy"
 	"github.com/openkruise/agentio/extensions/epe/pkg/policy/profilestore"
 	"github.com/openkruise/agentio/extensions/epe/pkg/policy/securityprofile"
 	"github.com/openkruise/agentio/pkg/dns"
+	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
+
+func TestSecurityProfileTCPRulesCheckSelectedProxyAddress(t *testing.T) {
+	regs, err := filter.Build(proxyfilter.Definition())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, proxyAllowed := range []bool{true, false} {
+		t.Run(fmt.Sprint(proxyAllowed), func(t *testing.T) {
+			proxyAction, originAction := agents.TCPActionAllow, agents.TCPActionDeny
+			if !proxyAllowed {
+				proxyAction, originAction = originAction, proxyAction
+			}
+			store := profilestore.MakeFakeStore(regs...)
+			store.ProfileSet(&agents.SecurityProfile{
+				ObjectMeta: metav1.ObjectMeta{Name: "profile", Namespace: "ns", UID: "test-profile"},
+				Spec: agents.SecurityProfileSpec{
+					Rules: []agents.SecurityRule{{
+						Name:    "proxy",
+						Match:   []agents.RuleMatch{{Domains: []string{"origin.invalid"}}},
+						Actions: agents.SecurityRuleActions{Proxy: &agents.ProxyAction{URL: "http://192.0.2.20:8080"}},
+					}},
+					TCPRules: []agents.TCPRule{
+						{
+							Name:   "origin",
+							Action: originAction,
+							Match:  []agents.TCPMatch{{CIDRs: []string{"203.0.113.10/32"}, Ports: []int32{80}}},
+						},
+						{
+							Name:   "proxy",
+							Action: proxyAction,
+							Match:  []agents.TCPMatch{{CIDRs: []string{"192.0.2.20/32"}, Ports: []int32{8080}}},
+						},
+					},
+				},
+			})
+			targets := egressauthz.NewAggregate(nil)
+			server := NewServer(ServerDeps{
+				Registrations:    regs,
+				Resolve:          securityprofile.NewResolver(store, regs, nil, targets),
+				AuthorizeRequest: targets.Authorize,
+			})
+			headers := makeRequestHeaders("origin.invalid", "/", "GET")
+			headers.Headers.Headers = append(
+				headers.Headers.Headers,
+				&corev3.HeaderValue{Key: ":scheme", RawValue: []byte("http")},
+			)
+			attrs := makeAttrsWithLabels("ns", "pod", "")
+			fields := attrs[attributes.ExtProcAttrsKey].Fields
+			fields[attributes.FilterStateWorkloadUID] = structpb.NewStringValue("workload")
+			fields["filter_state['agentio.proxy.protocol']"] = structpb.NewStringValue(proxyProtocolV1)
+			fields[attributes.AttrDestinationAddress] = structpb.NewStringValue("203.0.113.10:80")
+			state := newStreamState()
+			responses, err := server.HandleRequestHeaders(t.Context(), headers, attrs, state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response := responses[0]
+			if !proxyAllowed {
+				if got := response.GetImmediateResponse().GetDetails(); got != "epe_egress_denied" {
+					t.Fatalf("expected proxy denial: %v (evaluation error: %s)", response, state.stream.Info.Error)
+				}
+				return
+			}
+			decision := response.GetDynamicMetadata().GetFields()["agentio.proxy"].GetStructValue().GetFields()["decision"].GetStringValue()
+			var got upstreamproxy.Decision
+			if err := json.Unmarshal([]byte(decision), &got); err != nil ||
+				got.ProxyAddress.String() != "192.0.2.20:8080" || got.Binding.Authority != "origin.invalid:80" {
+				t.Fatalf(
+					"unexpected decision: %v, %v (%v, evaluation error: %s)",
+					got,
+					err,
+					response,
+					state.stream.Info.Error,
+				)
+			}
+		})
+	}
+}
 
 func TestSecurityProfileTCPFallthroughAfterHTTPRules(t *testing.T) {
 	regs, err := filter.Build(bypass.Definition(), block.Definition(), headermutation.Definition())

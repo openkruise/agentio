@@ -32,4 +32,22 @@ message SecurityProfile {
   bytes policy_json = 4;
   SNIPolicy sni_policy = 5;
   TCPPolicy tcp_policy = 6;
+  // Presence requires a final EPE verdict for HTTP traffic under this profile.
+  ProxyPolicy proxy_policy = 7;
+}
+
+// The compiler publishes the complete proxy policy without requiring Porter
+// to interpret policy_json.
+message ProxyPolicy {
+  // At least one trusted outlet is required.
+  repeated ProxyOutlet outlets = 1;
+  // Domain and original destination port constraints for rules that can match
+  // HTTPS requests. An empty list leaves ordinary TLS policy in effect.
+  repeated SniMatch https_matches = 2;
+}
+
+message ProxyOutlet {
+  // Index in the HTTP policy rule list.
+  uint32 rule = 1;
+  string url = 2;
 }
