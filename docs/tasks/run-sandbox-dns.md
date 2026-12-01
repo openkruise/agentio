@@ -55,7 +55,7 @@ The service uses plaintext gRPC and trusts the supplied identity. Run it behind 
 
 - Each sandbox UID has its own cache scope by default. Cached answers and in-flight lookups use the same key: the selected scope, normalized hostname and address family.
 - All sandboxes currently query the same configured upstreams. The service does not select upstreams or configure custom records per sandbox yet.
-- The pool is local to the process and uses a single bounded LRU, with a default capacity of 100,000 entries across all scopes. Restarting a replica clears its pool.
+- The pool is local to the process and uses a single bounded LRU, with a default capacity of 100,000 entries across all scopes. Size `-cache-capacity` for the distinct combinations reused within their TTL on that replica. For example, 10,000 sandboxes repeatedly querying 20 hostnames in one address family use 200,000 entries. Restarting a replica clears its pool.
 - Hits retain the original expiration. Queries start on misses; there is no background refresh. Expired answers are never returned as a fallback after an upstream failure.
 - Positive TTLs include the minimum TTL of relevant CNAME and address records. Zero-TTL answers are returned without retention. Query time counts against TTL.
 - NXDOMAIN returns `error.code` set to `NAME_NOT_FOUND` and omits `error.family` because it applies to the name. NODATA returns no addresses and omits `error`. Both use upstream SOA TTLs for negative caching. An empty answer without an SOA skips the cache.

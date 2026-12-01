@@ -4,6 +4,15 @@ See the [November 26 baseline on single-node kind](results-20261126.md).
 
 Run real gRPC clients in a separate Pod against the standalone DNS server through its Kubernetes Service. A deterministic DNS upstream returns `192.0.2.7` / `2001:db8::7`, supports UDP/TCP and counts actual DNS requests at `/stats`. This separates gRPC/cache cost from public DNS latency.
 
+## Go benchmarks
+
+```sh
+go test -p=1 -run '^$' -bench 'Benchmark(PoolResolve|TransportLookup|GRPCResolveHit)$' \
+  -benchmem -cpu=2 -count=6 ./pkg/dns ./cmd/dns-server
+```
+
+`PoolResolve` measures hits across 1,024 warmed scopes and misses that insert and evict an entry on every call. It uses an in-memory upstream and checks the lookup count. `TransportLookup` sends IPv4 and dual-stack queries to a loopback UDP server. `GRPCResolveHit` measures the full unary RPC over a shared TCP connection after warmup. The loopback benchmarks include both ends in their allocation counts.
+
 ## Run on kind
 
 Prerequisites: Docker, kind, kubectl and Python 3. From the repository root:

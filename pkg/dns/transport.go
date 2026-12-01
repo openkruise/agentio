@@ -57,8 +57,13 @@ func systemDNSServers() []string {
 // Transport performs DNS protocol queries without caching. It does not consult
 // hosts files or search domains.
 type Transport struct {
-	servers []string
+	servers []upstreamServer
 	timeout time.Duration
+}
+
+type upstreamServer struct {
+	address string
+	udp     netip.AddrPort
 }
 
 // NewTransport uses resolv.conf nameservers when servers is empty.
@@ -69,17 +74,29 @@ func NewTransport(servers []string, timeout time.Duration) *Transport {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	return &Transport{servers: append([]string(nil), servers...), timeout: timeout}
+	t := &Transport{servers: make([]upstreamServer, len(servers)), timeout: timeout}
+	for i, address := range servers {
+		t.servers[i].address = address
+		if endpoint, err := netip.ParseAddrPort(address); err == nil {
+			t.servers[i].udp = endpoint
+		}
+	}
+	return t
 }
 
 // Lookup queries address families concurrently and preserves A-before-AAAA order.
 // Partial success requires usable addresses; failures remain visible per family.
 func (t *Transport) Lookup(ctx context.Context, host string, family Family) (LookupResult, error) {
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > t.timeout {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, t.timeout)
+		defer cancel()
+	}
 	switch family {
 	case IPv4Only:
-		return queryServers(ctx, t.servers, t.timeout, host, mdns.TypeA)
+		return t.queryServers(ctx, host, mdns.TypeA)
 	case IPv6Only:
-		return queryServers(ctx, t.servers, t.timeout, host, mdns.TypeAAAA)
+		return t.queryServers(ctx, host, mdns.TypeAAAA)
 	case DualStack:
 	default:
 		return LookupResult{}, ErrInvalidFamily
@@ -90,7 +107,7 @@ func (t *Transport) Lookup(ctx context.Context, host string, family Family) (Loo
 	queryTypes := [2]uint16{mdns.TypeA, mdns.TypeAAAA}
 	for i, queryType := range queryTypes {
 		queries.Go(func() {
-			answers[i], failures[i] = queryServers(ctx, t.servers, t.timeout, host, queryType)
+			answers[i], failures[i] = t.queryServers(ctx, host, queryType)
 		})
 	}
 	queries.Wait()
@@ -130,38 +147,64 @@ func (t *Transport) Lookup(ctx context.Context, host string, family Family) (Loo
 	return result, nil
 }
 
-func queryServers(
+// Dial numeric nameservers directly. Each query still gets a fresh UDP source port.
+func (s upstreamServer) exchangeUDP(ctx context.Context, client *mdns.Client, request *mdns.Msg) (*mdns.Msg, error) {
+	if !s.udp.IsValid() {
+		// NewTransport also accepts hostnames and named ports.
+		answer, _, err := client.ExchangeContext(ctx, request, s.address)
+		return answer, err
+	}
+	var dialer net.Dialer
+	conn, err := dialer.DialUDP(ctx, "udp", netip.AddrPort{}, s.udp)
+	if err != nil {
+		return nil, err
+	}
+	answer, _, err := client.ExchangeWithConnContext(ctx, request, &mdns.Conn{Conn: conn})
+	return answer, errors.Join(err, conn.Close())
+}
+
+func (s upstreamServer) exchange(
 	ctx context.Context,
-	servers []string,
+	request *mdns.Msg,
 	timeout time.Duration,
-	host string,
-	queryType uint16,
-) (LookupResult, error) {
-	if len(servers) == 0 {
+	remaining int,
+) (*mdns.Msg, error) {
+	// UDP and TCP share this server's portion of the remaining deadline.
+	// The last server can use the parent context directly.
+	if remaining > 1 {
+		deadline, _ := ctx.Deadline()
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Until(deadline)/time.Duration(remaining))
+		defer cancel()
+	}
+	answer, err := s.exchangeUDP(ctx, &mdns.Client{Timeout: timeout}, request)
+	if err != nil || !answer.Truncated {
+		return answer, err
+	}
+	tcpClient := mdns.Client{Net: "tcp", Timeout: timeout}
+	answer, _, err = tcpClient.ExchangeContext(ctx, request, s.address)
+	if err == nil && answer.Truncated {
+		return nil, fmt.Errorf(
+			"DNS server %s returned a truncated TCP response for %s",
+			s.address,
+			request.Question[0].Name,
+		)
+	}
+	return answer, err
+}
+
+func (t *Transport) queryServers(ctx context.Context, host string, queryType uint16) (LookupResult, error) {
+	if len(t.servers) == 0 {
 		return LookupResult{}, fmt.Errorf("no DNS servers configured")
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	deadline, _ := ctx.Deadline()
 	request := new(mdns.Msg)
 	request.SetQuestion(mdns.Fqdn(host), queryType)
-	client := &mdns.Client{Timeout: timeout}
 	var lastErr error
-	for i, server := range servers {
+	for i, server := range t.servers {
 		if err := ctx.Err(); err != nil {
 			return LookupResult{}, err
 		}
-		// Share the remaining deadline across remaining servers, including TCP fallback.
-		attemptCtx, finish := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(servers)-i))
-		response, _, err := client.ExchangeContext(attemptCtx, request, server)
-		if err == nil && response.Truncated {
-			tcpClient := &mdns.Client{Net: "tcp", Timeout: timeout}
-			response, _, err = tcpClient.ExchangeContext(attemptCtx, request, server)
-			if err == nil && response.Truncated {
-				err = fmt.Errorf("DNS server %s returned a truncated TCP response for %s", server, host)
-			}
-		}
-		finish()
+		response, err := server.exchange(ctx, request, t.timeout, len(t.servers)-i)
 		if err != nil {
 			lastErr = err
 			continue
@@ -170,7 +213,12 @@ func queryServers(
 			return LookupResult{TTL: negativeTTL(response), NameError: true}, nil
 		}
 		if response.Rcode != mdns.RcodeSuccess {
-			lastErr = fmt.Errorf("DNS server %s returned %s for %s", server, mdns.RcodeToString[response.Rcode], host)
+			lastErr = fmt.Errorf(
+				"DNS server %s returned %s for %s",
+				server.address,
+				mdns.RcodeToString[response.Rcode],
+				host,
+			)
 			continue
 		}
 		addresses := make([]netip.Addr, 0, len(response.Answer))
@@ -193,12 +241,12 @@ func queryServers(
 				if queryType != mdns.TypeA {
 					continue
 				}
-				address, _ = netip.ParseAddr(record.A.String())
+				address, _ = netip.AddrFromSlice(record.A)
 			case *mdns.AAAA:
 				if queryType != mdns.TypeAAAA {
 					continue
 				}
-				address, _ = netip.ParseAddr(record.AAAA.String())
+				address, _ = netip.AddrFromSlice(record.AAAA)
 			default:
 				continue
 			}

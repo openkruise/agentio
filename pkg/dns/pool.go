@@ -87,8 +87,9 @@ func (p *Pool) Resolve(ctx context.Context, scope, host string, family Family) (
 		result.Addresses = slices.Clone(result.Addresses)
 		return result, nil
 	}
-	// Quote the scope so its contents cannot be confused with key separators.
-	flightKey := fmt.Sprintf("%q/%q/%d", key.scope, key.host, key.family)
+	// The family occupies one byte and normalized hostnames cannot contain NUL.
+	// The remainder of the key is the opaque scope, including any separators.
+	flightKey := string(rune(family)) + host + "\x00" + scope
 	ready := p.flights.DoChan(flightKey, func() (any, error) {
 		if result, ok := p.cache.Get(key); ok {
 			return result, nil

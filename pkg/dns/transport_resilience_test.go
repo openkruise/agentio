@@ -27,7 +27,7 @@ import (
 )
 
 // A nil response models a server that accepts queries but never answers.
-func startResilienceDNS(t *testing.T, handler func(*mdns.Msg, bool) *mdns.Msg) string {
+func startResilienceDNS(t testing.TB, handler func(*mdns.Msg, bool) *mdns.Msg) string {
 	t.Helper()
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

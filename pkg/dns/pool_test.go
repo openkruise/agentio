@@ -102,6 +102,7 @@ func TestPoolTTLAndNegativeAnswers(t *testing.T) {
 }
 
 func TestPoolCoalescingByScopeAndCancellation(t *testing.T) {
+	const scope, host = "bc\x00/view", "api.example"
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	pool, err := NewPool(LookupFunc(func(ctx context.Context, _ string, _ Family) (LookupResult, error) {
@@ -122,18 +123,25 @@ func TestPoolCoalescingByScopeAndCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		_, err := pool.Resolve(ctx, "a", "example.com", IPv4Only)
+		_, err := pool.Resolve(ctx, scope, host, IPv4Only)
 		done <- err
 	}()
 	<-started
-	// Scope b must resolve while scope a's first lookup is still blocked.
-	if _, err := pool.Resolve(t.Context(), "b", "example.com", IPv4Only); err != nil {
-		t.Errorf("independent scope lookup: %v", err)
+	// These keys must resolve while the first lookup is blocked. The second
+	// has the same concatenated host and scope if their boundary is lost.
+	for _, key := range []poolKey{
+		{"other", host, IPv4Only},
+		{"c\x00/view", host + "b", IPv4Only},
+		{scope, host, IPv6Only},
+	} {
+		if _, err := pool.Resolve(t.Context(), key.scope, key.host, key.family); err != nil {
+			t.Errorf("independent lookup for %+v: %v", key, err)
+		}
 	}
 	var workers sync.WaitGroup
 	for range 32 {
 		workers.Go(func() {
-			if _, err := pool.Resolve(t.Context(), "a", "example.com", IPv4Only); err != nil {
+			if _, err := pool.Resolve(t.Context(), scope, host, IPv4Only); err != nil {
 				t.Errorf("shared lookup: %v", err)
 			}
 		})
@@ -144,8 +152,8 @@ func TestPoolCoalescingByScopeAndCancellation(t *testing.T) {
 	}
 	close(release)
 	workers.Wait()
-	if calls.Load() != 2 {
-		t.Fatalf("upstream calls = %d, want one per scope", calls.Load())
+	if calls.Load() != 4 {
+		t.Fatalf("upstream calls = %d, want one per distinct key", calls.Load())
 	}
 }
 

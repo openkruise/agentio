@@ -21,6 +21,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -74,12 +75,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	server := grpc.NewServer()
-	dnsv1.RegisterDNSServiceServer(server, dnsserver.New(pool))
-	status := health.NewServer()
-	status.SetServingStatus("", healthv1.HealthCheckResponse_SERVING)
-	status.SetServingStatus(dnsv1.DNSService_ServiceDesc.ServiceName, healthv1.HealthCheckResponse_SERVING)
-	healthv1.RegisterHealthServer(server, status)
+	server, status := newGRPCServer(pool)
 	go func() {
 		<-ctx.Done()
 		status.Shutdown()
@@ -90,4 +86,15 @@ func run(ctx context.Context) error {
 	dnsLog.Info("DNS gRPC server listening", "address", listener.Addr(), "upstream", servers,
 		"cacheCapacity", *capacity)
 	return server.Serve(listener)
+}
+
+func newGRPCServer(pool *dns.Pool) (*grpc.Server, *health.Server) {
+	// Reuse worker stacks for unary lookups. gRPC can still start more handlers when these are busy.
+	server := grpc.NewServer(grpc.NumStreamWorkers(uint32(runtime.GOMAXPROCS(0))))
+	dnsv1.RegisterDNSServiceServer(server, dnsserver.New(pool))
+	status := health.NewServer()
+	status.SetServingStatus("", healthv1.HealthCheckResponse_SERVING)
+	status.SetServingStatus(dnsv1.DNSService_ServiceDesc.ServiceName, healthv1.HealthCheckResponse_SERVING)
+	healthv1.RegisterHealthServer(server, status)
+	return server, status
 }
