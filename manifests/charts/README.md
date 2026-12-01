@@ -77,9 +77,13 @@ injection template, not existing Pods.
 
 #### On-demand Sandbox policy
 
-Set the following Helm values to use the unary `GetSandbox` RPC in Porter and managed EPE.
+The standard agentiod distributes Kubernetes Sandbox resources through Delta ADS. To enable the two query RPCs, deploy an agentiod build that registers an external Sandbox source. Set the chart to use that image and configure its clients as follows.
 
 ```yaml
+agentiod:
+  image:
+    repository: registry.example.com/agentiod-with-query-source
+    tag: v1
 sandbox:
   enabled: true
   policySource: rpc
@@ -89,20 +93,26 @@ epe:
   securityProfileSource: xds
 ```
 
-Porter and EPE query agentiod on the first use of a Sandbox UID or workload
-namespace/name. Each process caches the binding and inline policies, including an
-absent binding, for the TTL in the response. The next access after expiry reads
-again. A zero TTL forces a fresh read, and a failed lookup fails the current
-resolution and can be retried on the next access. Changes to active connections
-are subject to the existing enforcement points. Workload identity and referenced
-administrator SecurityProfiles continue to use Delta ADS.
+Each new CONNECT that uses a Sandbox looks up its binding with `GetSandbox`.
+Porter and EPE check the returned host against the authenticated Workload.
+A failed binding read denies the current request. On first use of an instance,
+on policy revision change, or after the policy TTL expires, they fetch the rules
+with `GetSandboxPolicy`. An instance with no inline rules has an empty policy.
+A zero TTL causes every policy lookup to fetch the rules. Workloads and referenced
+administrator SecurityProfiles use Delta ADS.
 
 For standalone binaries set `--sandbox-source=rpc` on Porter and EPE, enable
 `AGENTIO_SANDBOX_MODE=true`, and use `--security-profile-source=xds` on EPE.
-Agentiod serves the RPC on its discovery listener and sets the response TTL with
-`--sandbox-query-ttl`. By default it reads the compiled Kubernetes snapshot.
-An embedding can supply `server.WithSandboxLookup` to read one `model.Sandbox`
-per query from a database. Agentiod runs the same Sandbox compiler used for ADS.
+An embedding can pass `server.WithQueryOnlySandboxSource` to `server.Run`
+to serve Sandbox bindings and policies exclusively through the two RPCs while
+continuing to serve Workloads over ADS. The source reads bindings by name and
+policies by immutable instance UID. For chart deployments, the embedding's CLI
+must map `--sandbox-query-ttl` to `server.Options.SandboxQueryTTL`.
+Both RPCs authenticate the caller's Pod-bound token and permit registered
+gateways and trusted EPE identities to read Sandbox data.
+Embeddings that override identity resolution can use `server.WithDiscoveryScopes`
+to register both an ADS resolver and a peer-only query resolver for the same attestation.
+Using `server.WithScopeFunc` alone disables Sandbox queries for that attestation.
 
 Token reading still requires `SANDBOX_TOKEN_ENABLED=true` and a mounted token
 directory supplied by the credential producer; see

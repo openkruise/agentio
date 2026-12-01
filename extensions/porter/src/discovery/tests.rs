@@ -476,7 +476,7 @@ async fn matches_wire_contract_corpus() {
 async fn query_matches_sandbox_wire_contract_corpus() {
     let fixture = super::query_tests::QueryFixture::new().await;
     check_wire_contract_corpus(Some(&fixture)).await;
-    assert!(fixture.calls() > 0);
+    assert!(fixture.binding_calls() > 0);
 }
 
 async fn check_wire_contract_corpus(query: Option<&super::query_tests::QueryFixture>) {

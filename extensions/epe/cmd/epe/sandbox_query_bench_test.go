@@ -26,7 +26,6 @@ import (
 	"runtime"
 	"runtime/pprof"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -79,13 +78,13 @@ func benchPolicyMatcher(tb testing.TB, mode, addr, root, token string, maxEntrie
 	ctx, cancel := context.WithCancel(tb.Context())
 	matcher := profilestore.NewXDSStore()
 	src := xdsstore.NewProfileSource(matcher.ObserveAdmission, ctx.Done())
-	client, conn, err := newEgressXDS(regs, src)
+	client, store, conn, err := newEgressXDS(
+		regs,
+		src,
+		demandcache.Config{IdleTTL: 10 * time.Minute, MaxEntries: maxEntries},
+	)
 	if err != nil {
 		cancel()
-		tb.Fatal(err)
-	}
-	store, err := xdsstore.NewCached(client, demandcache.Config{IdleTTL: 10 * time.Minute, MaxEntries: maxEntries})
-	if err != nil {
 		tb.Fatal(err)
 	}
 	opts := krt.WithStop(ctx.Done())
@@ -124,9 +123,13 @@ func benchResolve(ctx context.Context, m *profilestore.XDSStore, s subject.Subje
 	return nil
 }
 
-func localPolicyBench(b *testing.B, mode string, ttl time.Duration) (*profilestore.XDSStore, *atomic.Int64) {
+func localPolicyBench(b *testing.B, mode string, ttl time.Duration) (*profilestore.XDSStore, *queryLookup) {
 	const keys = 128
 	resources := make([]model.Resource, 0, keys)
+	lookup := &queryLookup{
+		bindings: map[string]*sandbox.SandboxBinding{},
+		policies: map[string]*sandbox.GetSandboxPolicyResponse{},
+	}
 	for i := range keys {
 		id := benchPolicySubject(i).Sandbox.UID
 		spec := &agents.SecurityProfileSpec{
@@ -145,6 +148,8 @@ func localPolicyBench(b *testing.B, mode string, ttl time.Duration) (*profilesto
 		if err != nil {
 			b.Fatal(err)
 		}
+		lookup.bindings[id] = &sandbox.SandboxBinding{Uid: id, InstanceUid: id, WorkloadUid: "host"}
+		lookup.policies[id] = &sandbox.GetSandboxPolicyResponse{Extensions: sb.Extensions}
 		value, err := anypb.New(sb)
 		if err != nil {
 			b.Fatal(err)
@@ -187,16 +192,9 @@ func localPolicyBench(b *testing.B, mode string, ttl time.Duration) (*profilesto
 		b.Fatal(err)
 	}
 	b.Cleanup(cp.Close)
-	calls := new(atomic.Int64)
-	g := grpc.NewServer(
-		grpc.UnaryInterceptor(
-			func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
-				calls.Add(1)
-				return next(ctx, req)
-			},
-		),
-	)
-	sandbox.RegisterSandboxQueryServiceServer(g, cp.SandboxQuery(nil, nil, ttl))
+	g := grpc.NewServer()
+	resolveScope := func(model.PeerIdentity) (model.ClientScope, error) { return scope, nil }
+	sandbox.RegisterSandboxQueryServiceServer(g, cp.SandboxQuery(resolveScope, lookup, ttl))
 	discovery.RegisterAggregatedDiscoveryServiceServer(g, cp)
 	srv := httptest.NewUnstartedServer(g)
 	srv.EnableHTTP2 = true
@@ -210,7 +208,7 @@ func localPolicyBench(b *testing.B, mode string, ttl time.Duration) (*profilesto
 	if err := os.WriteFile(token, []byte("token"), 0600); err != nil {
 		b.Fatal(err)
 	}
-	return benchPolicyMatcher(b, mode, strings.TrimPrefix(srv.URL, "https://"), root, token, 0), calls
+	return benchPolicyMatcher(b, mode, strings.TrimPrefix(srv.URL, "https://"), root, token, 0), lookup
 }
 
 func BenchmarkSandboxPolicyDelivery(b *testing.B) {
@@ -220,7 +218,7 @@ func BenchmarkSandboxPolicyDelivery(b *testing.B) {
 		ttl  time.Duration
 	}{{"DeltaHot", "xds", time.Hour}, {"RPCHot", "rpc", time.Hour}, {"RPCRefresh", "rpc", 0}} {
 		b.Run(tc.name, func(b *testing.B) {
-			m, calls := localPolicyBench(b, tc.mode, tc.ttl)
+			m, lookup := localPolicyBench(b, tc.mode, tc.ttl)
 			subjects := make([]subject.Subject, 128)
 			for i := range subjects {
 				subjects[i] = benchPolicySubject(i)
@@ -228,7 +226,7 @@ func BenchmarkSandboxPolicyDelivery(b *testing.B) {
 					b.Fatal(err)
 				}
 			}
-			before := calls.Load()
+			bindingsBefore, policiesBefore := lookup.reads.Load(), lookup.policyReads.Load()
 			b.ReportAllocs()
 			b.ResetTimer()
 			if tc.ttl == 0 {
@@ -252,10 +250,18 @@ func BenchmarkSandboxPolicyDelivery(b *testing.B) {
 				})
 			}
 			b.StopTimer()
-			n := calls.Load() - before
-			b.ReportMetric(float64(n)/float64(b.N), "RPC/op")
-			if (tc.ttl == 0 && n != int64(b.N)) || (tc.ttl > 0 && n != 0) {
-				b.Fatalf("unexpected GetSandbox count: %d for %d resolutions", n, b.N)
+			bindings, policies := lookup.reads.Load()-bindingsBefore, lookup.policyReads.Load()-policiesBefore
+			b.ReportMetric(float64(bindings)/float64(b.N), "binding-RPC/op")
+			b.ReportMetric(float64(policies)/float64(b.N), "policy-RPC/op")
+			var wantBindings, wantPolicies int64
+			if tc.mode == "rpc" {
+				wantBindings = int64(b.N)
+			}
+			if tc.ttl == 0 {
+				wantPolicies = int64(b.N)
+			}
+			if bindings != wantBindings || policies != wantPolicies {
+				b.Fatalf("binding/policy calls %d/%d, want %d/%d", bindings, policies, wantBindings, wantPolicies)
 			}
 		})
 	}

@@ -16,31 +16,49 @@ syntax = "proto3";
 
 package agentio.sandbox;
 
-import "api/sandbox/v1/sandbox.proto";
-import "google/protobuf/struct.proto";
+import "google/protobuf/any.proto";
 import "google/protobuf/duration.proto";
 
 option go_package = "github.com/openkruise/agentio/api/sandbox/v1;sandboxv1";
 
-// Resolves the binding and all inline policies in one read.
 service SandboxQueryService {
+  // Reads the current host binding for a new connection.
   rpc GetSandbox(GetSandboxRequest) returns (GetSandboxResponse);
+  // Reads the inline rules owned by one Sandbox instance.
+  rpc GetSandboxPolicy(GetSandboxPolicyRequest) returns (GetSandboxPolicyResponse);
 }
 
 message GetSandboxRequest {
   // Canonical Sandbox UID or a workload namespace/name alias.
   string name = 1;
-  // Used with the authenticated peer to resolve the same scope as ADS.
-  string node_id = 2;
-  google.protobuf.Struct node_metadata = 3;
 }
 
 message GetSandboxResponse {
-  // Unset when the name has no binding. Lookup failures use gRPC status.
-  Sandbox sandbox = 1;
-  // Applies to both present and absent bindings. Zero requires a fresh lookup.
-  google.protobuf.Duration cache_ttl = 2;
-  // Opaque identity of the source object behind this answer. It changes when
-  // the source is replaced (delete + recreate) and is empty when unknown.
-  string version = 3;
+  // Unset when the name is absent. Read again for each new connection.
+  SandboxBinding binding = 1;
+}
+
+message SandboxBinding {
+  // Canonical Sandbox UID, including when looked up by alias.
+  string uid = 1;
+  // Immutable source instance. A replacement gets a different UID.
+  string instance_uid = 2;
+  // Current Workload.uid. Empty while the Sandbox is unassigned.
+  string workload_uid = 3;
+  // Opaque policy version, when available. Empty uses the policy response TTL.
+  string policy_revision = 4;
+}
+
+message GetSandboxPolicyRequest {
+  string instance_uid = 1;
+  // When set from the binding, return this exact revision or fail the read.
+  string policy_revision = 2;
+}
+
+message GetSandboxPolicyResponse {
+  // Ordered inline policies. An empty list means this instance has no rules.
+  repeated google.protobuf.Any extensions = 1;
+  string policy_revision = 2;
+  // Maximum time to reuse this instance's policies. Zero requires a fresh read.
+  google.protobuf.Duration cache_ttl = 3;
 }

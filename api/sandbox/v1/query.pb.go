@@ -21,8 +21,8 @@
 package sandboxv1
 
 import (
+	any1 "github.com/golang/protobuf/ptypes/any"
 	duration "github.com/golang/protobuf/ptypes/duration"
-	_struct "github.com/golang/protobuf/ptypes/struct"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -40,10 +40,7 @@ const (
 type GetSandboxRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Canonical Sandbox UID or a workload namespace/name alias.
-	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	// Used with the authenticated peer to resolve the same scope as ADS.
-	NodeId        string          `protobuf:"bytes,2,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
-	NodeMetadata  *_struct.Struct `protobuf:"bytes,3,opt,name=node_metadata,json=nodeMetadata,proto3" json:"node_metadata,omitempty"`
+	Name          string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -85,29 +82,10 @@ func (x *GetSandboxRequest) GetName() string {
 	return ""
 }
 
-func (x *GetSandboxRequest) GetNodeId() string {
-	if x != nil {
-		return x.NodeId
-	}
-	return ""
-}
-
-func (x *GetSandboxRequest) GetNodeMetadata() *_struct.Struct {
-	if x != nil {
-		return x.NodeMetadata
-	}
-	return nil
-}
-
 type GetSandboxResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Unset when the name has no binding. Lookup failures use gRPC status.
-	Sandbox *Sandbox `protobuf:"bytes,1,opt,name=sandbox,proto3" json:"sandbox,omitempty"`
-	// Applies to both present and absent bindings. Zero requires a fresh lookup.
-	CacheTtl *duration.Duration `protobuf:"bytes,2,opt,name=cache_ttl,json=cacheTtl,proto3" json:"cache_ttl,omitempty"`
-	// Opaque identity of the source object behind this answer. It changes when
-	// the source is replaced (delete + recreate) and is empty when unknown.
-	Version       string `protobuf:"bytes,3,opt,name=version,proto3" json:"version,omitempty"`
+	// Unset when the name is absent. Read again for each new connection.
+	Binding       *SandboxBinding `protobuf:"bytes,1,opt,name=binding,proto3" json:"binding,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -142,43 +120,227 @@ func (*GetSandboxResponse) Descriptor() ([]byte, []int) {
 	return file_api_sandbox_v1_query_proto_rawDescGZIP(), []int{1}
 }
 
-func (x *GetSandboxResponse) GetSandbox() *Sandbox {
+func (x *GetSandboxResponse) GetBinding() *SandboxBinding {
 	if x != nil {
-		return x.Sandbox
+		return x.Binding
 	}
 	return nil
 }
 
-func (x *GetSandboxResponse) GetCacheTtl() *duration.Duration {
+type SandboxBinding struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Canonical Sandbox UID, including when looked up by alias.
+	Uid string `protobuf:"bytes,1,opt,name=uid,proto3" json:"uid,omitempty"`
+	// Immutable source instance. A replacement gets a different UID.
+	InstanceUid string `protobuf:"bytes,2,opt,name=instance_uid,json=instanceUid,proto3" json:"instance_uid,omitempty"`
+	// Current Workload.uid. Empty while the Sandbox is unassigned.
+	WorkloadUid string `protobuf:"bytes,3,opt,name=workload_uid,json=workloadUid,proto3" json:"workload_uid,omitempty"`
+	// Opaque policy version, when available. Empty uses the policy response TTL.
+	PolicyRevision string `protobuf:"bytes,4,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *SandboxBinding) Reset() {
+	*x = SandboxBinding{}
+	mi := &file_api_sandbox_v1_query_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SandboxBinding) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SandboxBinding) ProtoMessage() {}
+
+func (x *SandboxBinding) ProtoReflect() protoreflect.Message {
+	mi := &file_api_sandbox_v1_query_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SandboxBinding.ProtoReflect.Descriptor instead.
+func (*SandboxBinding) Descriptor() ([]byte, []int) {
+	return file_api_sandbox_v1_query_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *SandboxBinding) GetUid() string {
+	if x != nil {
+		return x.Uid
+	}
+	return ""
+}
+
+func (x *SandboxBinding) GetInstanceUid() string {
+	if x != nil {
+		return x.InstanceUid
+	}
+	return ""
+}
+
+func (x *SandboxBinding) GetWorkloadUid() string {
+	if x != nil {
+		return x.WorkloadUid
+	}
+	return ""
+}
+
+func (x *SandboxBinding) GetPolicyRevision() string {
+	if x != nil {
+		return x.PolicyRevision
+	}
+	return ""
+}
+
+type GetSandboxPolicyRequest struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	InstanceUid string                 `protobuf:"bytes,1,opt,name=instance_uid,json=instanceUid,proto3" json:"instance_uid,omitempty"`
+	// When set from the binding, return this exact revision or fail the read.
+	PolicyRevision string `protobuf:"bytes,2,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *GetSandboxPolicyRequest) Reset() {
+	*x = GetSandboxPolicyRequest{}
+	mi := &file_api_sandbox_v1_query_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetSandboxPolicyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetSandboxPolicyRequest) ProtoMessage() {}
+
+func (x *GetSandboxPolicyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_sandbox_v1_query_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetSandboxPolicyRequest.ProtoReflect.Descriptor instead.
+func (*GetSandboxPolicyRequest) Descriptor() ([]byte, []int) {
+	return file_api_sandbox_v1_query_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *GetSandboxPolicyRequest) GetInstanceUid() string {
+	if x != nil {
+		return x.InstanceUid
+	}
+	return ""
+}
+
+func (x *GetSandboxPolicyRequest) GetPolicyRevision() string {
+	if x != nil {
+		return x.PolicyRevision
+	}
+	return ""
+}
+
+type GetSandboxPolicyResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Ordered inline policies. An empty list means this instance has no rules.
+	Extensions     []*any1.Any `protobuf:"bytes,1,rep,name=extensions,proto3" json:"extensions,omitempty"`
+	PolicyRevision string      `protobuf:"bytes,2,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"`
+	// Maximum time to reuse this instance's policies. Zero requires a fresh read.
+	CacheTtl      *duration.Duration `protobuf:"bytes,3,opt,name=cache_ttl,json=cacheTtl,proto3" json:"cache_ttl,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetSandboxPolicyResponse) Reset() {
+	*x = GetSandboxPolicyResponse{}
+	mi := &file_api_sandbox_v1_query_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetSandboxPolicyResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetSandboxPolicyResponse) ProtoMessage() {}
+
+func (x *GetSandboxPolicyResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_sandbox_v1_query_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetSandboxPolicyResponse.ProtoReflect.Descriptor instead.
+func (*GetSandboxPolicyResponse) Descriptor() ([]byte, []int) {
+	return file_api_sandbox_v1_query_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *GetSandboxPolicyResponse) GetExtensions() []*any1.Any {
+	if x != nil {
+		return x.Extensions
+	}
+	return nil
+}
+
+func (x *GetSandboxPolicyResponse) GetPolicyRevision() string {
+	if x != nil {
+		return x.PolicyRevision
+	}
+	return ""
+}
+
+func (x *GetSandboxPolicyResponse) GetCacheTtl() *duration.Duration {
 	if x != nil {
 		return x.CacheTtl
 	}
 	return nil
 }
 
-func (x *GetSandboxResponse) GetVersion() string {
-	if x != nil {
-		return x.Version
-	}
-	return ""
-}
-
 var File_api_sandbox_v1_query_proto protoreflect.FileDescriptor
 
 const file_api_sandbox_v1_query_proto_rawDesc = "" +
 	"\n" +
-	"\x1aapi/sandbox/v1/query.proto\x12\x0fagentio.sandbox\x1a\x1capi/sandbox/v1/sandbox.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1egoogle/protobuf/duration.proto\"~\n" +
+	"\x1aapi/sandbox/v1/query.proto\x12\x0fagentio.sandbox\x1a\x19google/protobuf/any.proto\x1a\x1egoogle/protobuf/duration.proto\"'\n" +
 	"\x11GetSandboxRequest\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12\x17\n" +
-	"\anode_id\x18\x02 \x01(\tR\x06nodeId\x12<\n" +
-	"\rnode_metadata\x18\x03 \x01(\v2\x17.google.protobuf.StructR\fnodeMetadata\"\x9a\x01\n" +
-	"\x12GetSandboxResponse\x122\n" +
-	"\asandbox\x18\x01 \x01(\v2\x18.agentio.sandbox.SandboxR\asandbox\x126\n" +
-	"\tcache_ttl\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\bcacheTtl\x12\x18\n" +
-	"\aversion\x18\x03 \x01(\tR\aversion2l\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\"O\n" +
+	"\x12GetSandboxResponse\x129\n" +
+	"\abinding\x18\x01 \x01(\v2\x1f.agentio.sandbox.SandboxBindingR\abinding\"\x91\x01\n" +
+	"\x0eSandboxBinding\x12\x10\n" +
+	"\x03uid\x18\x01 \x01(\tR\x03uid\x12!\n" +
+	"\finstance_uid\x18\x02 \x01(\tR\vinstanceUid\x12!\n" +
+	"\fworkload_uid\x18\x03 \x01(\tR\vworkloadUid\x12'\n" +
+	"\x0fpolicy_revision\x18\x04 \x01(\tR\x0epolicyRevision\"e\n" +
+	"\x17GetSandboxPolicyRequest\x12!\n" +
+	"\finstance_uid\x18\x01 \x01(\tR\vinstanceUid\x12'\n" +
+	"\x0fpolicy_revision\x18\x02 \x01(\tR\x0epolicyRevision\"\xb1\x01\n" +
+	"\x18GetSandboxPolicyResponse\x124\n" +
+	"\n" +
+	"extensions\x18\x01 \x03(\v2\x14.google.protobuf.AnyR\n" +
+	"extensions\x12'\n" +
+	"\x0fpolicy_revision\x18\x02 \x01(\tR\x0epolicyRevision\x126\n" +
+	"\tcache_ttl\x18\x03 \x01(\v2\x19.google.protobuf.DurationR\bcacheTtl2\xd5\x01\n" +
 	"\x13SandboxQueryService\x12U\n" +
 	"\n" +
-	"GetSandbox\x12\".agentio.sandbox.GetSandboxRequest\x1a#.agentio.sandbox.GetSandboxResponseB8Z6github.com/openkruise/agentio/api/sandbox/v1;sandboxv1b\x06proto3"
+	"GetSandbox\x12\".agentio.sandbox.GetSandboxRequest\x1a#.agentio.sandbox.GetSandboxResponse\x12g\n" +
+	"\x10GetSandboxPolicy\x12(.agentio.sandbox.GetSandboxPolicyRequest\x1a).agentio.sandbox.GetSandboxPolicyResponseB8Z6github.com/openkruise/agentio/api/sandbox/v1;sandboxv1b\x06proto3"
 
 var (
 	file_api_sandbox_v1_query_proto_rawDescOnce sync.Once
@@ -192,22 +354,26 @@ func file_api_sandbox_v1_query_proto_rawDescGZIP() []byte {
 	return file_api_sandbox_v1_query_proto_rawDescData
 }
 
-var file_api_sandbox_v1_query_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_api_sandbox_v1_query_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_api_sandbox_v1_query_proto_goTypes = []any{
-	(*GetSandboxRequest)(nil),  // 0: agentio.sandbox.GetSandboxRequest
-	(*GetSandboxResponse)(nil), // 1: agentio.sandbox.GetSandboxResponse
-	(*_struct.Struct)(nil),     // 2: google.protobuf.Struct
-	(*Sandbox)(nil),            // 3: agentio.sandbox.Sandbox
-	(*duration.Duration)(nil),  // 4: google.protobuf.Duration
+	(*GetSandboxRequest)(nil),        // 0: agentio.sandbox.GetSandboxRequest
+	(*GetSandboxResponse)(nil),       // 1: agentio.sandbox.GetSandboxResponse
+	(*SandboxBinding)(nil),           // 2: agentio.sandbox.SandboxBinding
+	(*GetSandboxPolicyRequest)(nil),  // 3: agentio.sandbox.GetSandboxPolicyRequest
+	(*GetSandboxPolicyResponse)(nil), // 4: agentio.sandbox.GetSandboxPolicyResponse
+	(*any1.Any)(nil),                 // 5: google.protobuf.Any
+	(*duration.Duration)(nil),        // 6: google.protobuf.Duration
 }
 var file_api_sandbox_v1_query_proto_depIdxs = []int32{
-	2, // 0: agentio.sandbox.GetSandboxRequest.node_metadata:type_name -> google.protobuf.Struct
-	3, // 1: agentio.sandbox.GetSandboxResponse.sandbox:type_name -> agentio.sandbox.Sandbox
-	4, // 2: agentio.sandbox.GetSandboxResponse.cache_ttl:type_name -> google.protobuf.Duration
+	2, // 0: agentio.sandbox.GetSandboxResponse.binding:type_name -> agentio.sandbox.SandboxBinding
+	5, // 1: agentio.sandbox.GetSandboxPolicyResponse.extensions:type_name -> google.protobuf.Any
+	6, // 2: agentio.sandbox.GetSandboxPolicyResponse.cache_ttl:type_name -> google.protobuf.Duration
 	0, // 3: agentio.sandbox.SandboxQueryService.GetSandbox:input_type -> agentio.sandbox.GetSandboxRequest
-	1, // 4: agentio.sandbox.SandboxQueryService.GetSandbox:output_type -> agentio.sandbox.GetSandboxResponse
-	4, // [4:5] is the sub-list for method output_type
-	3, // [3:4] is the sub-list for method input_type
+	3, // 4: agentio.sandbox.SandboxQueryService.GetSandboxPolicy:input_type -> agentio.sandbox.GetSandboxPolicyRequest
+	1, // 5: agentio.sandbox.SandboxQueryService.GetSandbox:output_type -> agentio.sandbox.GetSandboxResponse
+	4, // 6: agentio.sandbox.SandboxQueryService.GetSandboxPolicy:output_type -> agentio.sandbox.GetSandboxPolicyResponse
+	5, // [5:7] is the sub-list for method output_type
+	3, // [3:5] is the sub-list for method input_type
 	3, // [3:3] is the sub-list for extension type_name
 	3, // [3:3] is the sub-list for extension extendee
 	0, // [0:3] is the sub-list for field type_name
@@ -218,14 +384,13 @@ func file_api_sandbox_v1_query_proto_init() {
 	if File_api_sandbox_v1_query_proto != nil {
 		return
 	}
-	file_api_sandbox_v1_sandbox_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_sandbox_v1_query_proto_rawDesc), len(file_api_sandbox_v1_query_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

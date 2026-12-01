@@ -361,7 +361,44 @@ async fn workload_reference_withdrawn_during_sandbox_rpc() {
     );
 
     assert_policies(pending.await.unwrap(), &[Some(TcpAction::Deny)]);
-    assert_eq!(query.calls(), 1);
+    assert_eq!((query.binding_calls(), query.policy_calls()), (2, 1));
+}
+
+#[tokio::test]
+async fn sandbox_connect_checks_the_live_host_before_loading_policy() {
+    let query = super::query_tests::QueryFixture::new().await;
+    let p = Processor {
+        client: query.client(),
+        timeout: Duration::from_secs(4),
+        ..processor()
+    };
+    query.set_ttl(Duration::ZERO);
+    seed_workload(&p.client, Some(policy(None)));
+    for (lookup, requested) in [("ns/pod", ""), (SANDBOX, SANDBOX)] {
+        query.put(lookup, inline_sandbox(UID));
+        assert_policies(
+            p.handle(request(requested)).await.unwrap(),
+            &[None, Some(TcpAction::Deny)],
+        );
+        let before = query.policy_calls();
+        for host in ["other-workload", ""] {
+            query.put(lookup, inline_sandbox(host));
+            assert!(!is_allowed(p.handle(request(requested)).await.unwrap()));
+        }
+        assert_eq!(query.policy_calls(), before, "rejected host fetched policy");
+    }
+    query.clear();
+    assert_policies(p.handle(request("")).await.unwrap(), &[None]);
+    assert!(!is_allowed(p.handle(request(SANDBOX)).await.unwrap()));
+    query.put("ns/pod", inline_sandbox(UID));
+    for code in [tonic::Code::NotFound, tonic::Code::FailedPrecondition] {
+        query.set_policy_error(Some(code));
+        assert_eq!(
+            p.handle(request("")).await.unwrap_err().code(),
+            tonic::Code::Unavailable
+        );
+    }
+    assert_eq!(query.binding_calls(), 10);
 }
 
 #[tokio::test]

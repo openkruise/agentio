@@ -4,7 +4,9 @@
 use std::{collections::HashMap, future::Future, net::SocketAddr, sync::Arc, time::Duration};
 
 use agentio_porter::{
-    discovery::Client, metrics::Metrics, processor::Processor,
+    discovery::{Client, SandboxSource},
+    metrics::Metrics,
+    processor::Processor,
     wire::extproc::external_processor_server::ExternalProcessorServer,
 };
 use anyhow::{Context, Result, anyhow};
@@ -38,20 +40,15 @@ pub async fn run(config: Config, logging: crate::telemetry::Logging) -> Result<(
         metrics_address = %config.metrics_address,
         worker_threads = config.worker_threads,
         enable_sni_traffic_policy = config.enable_sni_traffic_policy,
-        sandbox_mode = config.sandbox_mode,
-        sandbox_rpc = config.sandbox_rpc,
+        sandbox_mode = config.sandbox_source.is_some(),
+        sandbox_rpc = config.sandbox_source == Some(SandboxSource::Rpc),
         request_timeout_seconds = config.request_timeout.as_secs_f64(),
         cache_idle_ttl_seconds = config.cache.idle_ttl.as_secs_f64(),
         cache_max_entries = config.cache.max_entries,
         "starting Porter"
     );
     let metrics = Metrics::new();
-    let client = Client::new_with_query(
-        config.cache,
-        metrics.clone(),
-        config.sandbox_mode,
-        config.sandbox_rpc.then(|| config.transport.clone()),
-    );
+    let client = Client::with_sandbox_source(config.cache, metrics.clone(), config.sandbox_source);
     let processor = Processor {
         authenticator: Arc::new(agentio_porter::identity::Native),
         gateway: config.gateway,

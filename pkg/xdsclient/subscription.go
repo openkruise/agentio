@@ -121,8 +121,10 @@ func (s *Subscription) Release() {
 		close(sub.done)
 		delete(st.names, s.name)
 		if st.watch.Query != nil {
-			st.releaseQuery(sub)
-			st.releaseRejections(s.name, sub)
+			if sub.query != nil && (sub.query.body != nil || sub.query.rejected) {
+				delete(st.resources, s.name)
+				st.changed(s.name, nil)
+			}
 		} else {
 			st.pending[s.name] = struct{}{}
 			delete(st.removed, s.name)

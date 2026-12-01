@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use agentio_porter::{
-    discovery::{CacheConfig, Client, DemandError, TransportConfig},
+    discovery::{CacheConfig, Client, DemandError, SandboxSource, TransportConfig},
     metrics::{Metrics, ResourceType},
     view::ResourceKind,
     wire::{
@@ -13,7 +13,8 @@ use agentio_porter::{
             },
         },
         agentio::sandbox::{
-            GetSandboxRequest, GetSandboxResponse,
+            GetSandboxPolicyRequest, GetSandboxPolicyResponse, GetSandboxRequest,
+            GetSandboxResponse,
             sandbox_query_service_server::{SandboxQueryService, SandboxQueryServiceServer},
         },
         istio::workload::Workload,
@@ -56,15 +57,17 @@ impl SandboxQueryService for Query {
             .get("authorization")
             .and_then(|v| v.to_str().ok())
             != Some("Bearer token")
-            || req.get_ref().node_id != "agentio-porter~test"
         {
             return Err(Status::unauthenticated("bad query credential"));
         }
-        Ok(Response::new(GetSandboxResponse {
-            sandbox: None,
-            cache_ttl: Some(Default::default()),
-            ..Default::default()
-        }))
+        Ok(Response::new(GetSandboxResponse { binding: None }))
+    }
+
+    async fn get_sandbox_policy(
+        &self,
+        _: Request<GetSandboxPolicyRequest>,
+    ) -> Result<Response<GetSandboxPolicyResponse>, Status> {
+        Err(Status::not_found("no bound instance"))
     }
 }
 
@@ -341,11 +344,10 @@ async fn tls_auth_initial_handshake_eviction_and_token_reload() {
         .await
         .unwrap();
     assert!(c.metrics.reconnects.get() > retries);
-    let querying = Client::new_with_query(
+    let querying = Client::with_sandbox_source(
         CacheConfig::default(),
         Metrics::new(),
-        true,
-        Some(transport.clone()),
+        Some(SandboxSource::Rpc),
     );
     let mixed_client = tokio::spawn(querying.clone().run(transport, stop.clone()));
     ready(&mut querying.readiness(), true).await;

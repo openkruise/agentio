@@ -22,82 +22,91 @@ import (
 	"testing/synctest"
 	"time"
 
-	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
-func TestQueryRefreshAliasesAndNegativeTTL(t *testing.T) {
-	var calls, compiled int
-	content := "before"
-	var backendErr error
-	query := func(_ context.Context, _ string) (string, *anypb.Any, time.Duration, error) {
-		calls++
-		if backendErr != nil || content == "" {
-			return "", nil, time.Second, backendErr
-		}
-		v, err := anypb.New(wrapperspb.String(content))
-		return "uid", v, time.Second, err
+type stringQuery struct {
+	read     func(context.Context, string) (proto.Message, time.Duration, error)
+	compiles atomic.Int64
+}
+
+func (q *stringQuery) Read(ctx context.Context, name string) (proto.Message, time.Duration, error) {
+	return q.read(ctx, name)
+}
+
+func (q *stringQuery) Compile(_ string, body proto.Message) (any, error) {
+	q.compiles.Add(1)
+	value := body.(*wrapperspb.StringValue).Value
+	if value == "invalid" {
+		return nil, errors.New("invalid policy")
 	}
-	withSubscriptionClient(t, Watch{
-		TypeURL: testType,
-		Query:   query,
-		Transform: func(v *anypb.Any) (any, error) {
-			compiled++
-			msg := new(wrapperspb.StringValue)
-			return msg, v.UnmarshalTo(msg)
-		},
-	}, func(t *testing.T, c *Client) {
-		uid, alias := acquire(t, c, "uid"), acquire(t, c, "ns/host")
-		get := func(s *Subscription) string {
-			r, err := s.Demand(t.Context())
+	return value, nil
+}
+
+func TestQueryRefreshesExactKey(t *testing.T) {
+	var calls int
+	var backendErr error
+	content, ttl := "before", time.Second
+	query := &stringQuery{read: func(_ context.Context, _ string) (proto.Message, time.Duration, error) {
+		calls++
+		return wrapperspb.String(content), ttl, backendErr
+	}}
+	var rejected bool
+	watch := Watch{
+		TypeURL:  testType,
+		Query:    query,
+		OnChange: func(_ string, _ *Resource, err error) { rejected = err != nil },
+	}
+	withSubscriptionClient(t, watch, func(t *testing.T, c *Client) {
+		lease := acquire(t, c, "uid/r1")
+		get := func() *Resource {
+			t.Helper()
+			r, err := lease.Demand(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
-			return r.Value.(*wrapperspb.StringValue).Value
+			return r
 		}
 		sent := map[string]map[string]*subscription{}
 		if len(c.initialRequests(sent)) != 0 || len(c.pendingRequests(sent)) != 0 {
 			t.Fatal("query created an ADS interest")
 		}
-		if get(uid) != "before" || get(uid) != "before" || get(alias) != "before" || calls != 2 || compiled != 1 {
-			t.Fatal(calls, compiled)
-		}
-		uid.Release()
+		first := get()
 		c.reset()
-		if get(alias) != "before" || !c.Snapshot().Usable(testType) {
-			t.Fatal("alias lost canonical value")
+		if get() != first || first.Value != "before" || calls != 1 || !c.Snapshot().Usable(testType) {
+			t.Fatal("exact resource lost on cache hit or ADS reset")
 		}
-		time.Sleep(time.Second)
-		if get(alias) != "before" || calls != 3 || compiled != 1 {
-			t.Fatal("unchanged policy recompiled", calls, compiled)
+		time.Sleep(ttl)
+		ttl = 2 * time.Second
+		if get() != first || calls != 2 || query.compiles.Load() != 1 {
+			t.Fatal("changing only the TTL recompiled the policy")
 		}
-		content = "after"
-		time.Sleep(time.Second)
-		if get(alias) != "after" || compiled != 2 {
-			t.Fatal(compiled)
+		time.Sleep(ttl)
+		content = "invalid"
+		if _, err := lease.Demand(t.Context()); err == nil || !rejected {
+			t.Fatal("invalid refresh was accepted")
 		}
-		content = ""
-		time.Sleep(time.Second)
+		content = "before"
+		if get() != first || rejected || query.compiles.Load() != 2 {
+			t.Fatal("returning to the admitted body did not clear rejection")
+		}
+		time.Sleep(ttl)
+		backendErr = ErrNotFound
 		for range 2 {
-			if _, err := alias.Demand(t.Context()); !errors.Is(err, ErrNotFound) {
+			if _, err := lease.Demand(t.Context()); !errors.Is(err, ErrNotFound) {
 				t.Fatal(err)
 			}
 		}
-		if calls != 5 || len(c.Snapshot().Resources[testType]) != 0 {
-			t.Fatal("absence was not cached or old policy retained")
+		if calls != 6 {
+			t.Fatal("failed read was cached", calls)
 		}
-		content = "next"
-		backendErr = errors.New("read failed")
-		time.Sleep(time.Second)
-		if _, err := alias.Demand(t.Context()); !errors.Is(err, backendErr) {
-			t.Fatal(err)
+		content, backendErr = "next", nil
+		if get().Value != content || calls != 7 {
+			t.Fatal("refresh did not publish the new policy")
 		}
-		backendErr = nil
-		if get(alias) != "next" || calls != 7 {
-			t.Fatal("source error was cached")
-		}
-		alias.Release()
-		if len(c.types[testType].queried) != 0 || len(c.types[testType].resources) != 0 {
+		lease.Release()
+		if len(c.Snapshot().Resources[testType]) != 0 {
 			t.Fatal("final release retained policy")
 		}
 	})
@@ -106,16 +115,15 @@ func TestQueryRefreshAliasesAndNegativeTTL(t *testing.T) {
 func TestQueryCoalescesIndependentWaiters(t *testing.T) {
 	var calls atomic.Int32
 	var gate chan struct{}
-	query := func(ctx context.Context, name string) (string, *anypb.Any, time.Duration, error) {
+	query := &stringQuery{read: func(ctx context.Context, name string) (proto.Message, time.Duration, error) {
 		calls.Add(1)
 		select {
 		case <-ctx.Done():
-			return "", nil, 0, ctx.Err()
+			return nil, 0, ctx.Err()
 		case <-gate:
 		}
-		v, err := anypb.New(wrapperspb.String(name))
-		return name, v, 0, err
-	}
+		return wrapperspb.String(name), 0, nil
+	}}
 	withSubscriptionClient(t, Watch{TypeURL: testType, Query: query}, func(t *testing.T, c *Client) {
 		gate = make(chan struct{})
 		abandoned, retained := acquire(t, c, "uid"), acquire(t, c, "uid")

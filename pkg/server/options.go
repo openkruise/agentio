@@ -25,6 +25,7 @@ import (
 // Restart-only behavior configured by environment variables lives in
 // pkg/features and is read directly by its consumers.
 type Options struct {
+	// SandboxQueryTTL limits client reuse of policies from an explicit Sandbox lookup.
 	SandboxQueryTTL   time.Duration
 	DiscoveryAddress  string
 	MonitoringAddress string
@@ -36,7 +37,7 @@ type Options struct {
 	TrustDomain   string
 }
 
-// DefaultOptions returns the process-wiring defaults exposed by cmd/agentiod.
+// DefaultOptions returns the default control plane settings.
 func DefaultOptions() Options {
 	return Options{
 		SandboxQueryTTL:   10 * time.Second,

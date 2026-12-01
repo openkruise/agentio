@@ -21,6 +21,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	sandboxv1 "github.com/openkruise/agentio/api/sandbox/v1"
 	"github.com/openkruise/agentio/pkg/cache"
@@ -30,61 +31,72 @@ import (
 
 const sandboxLookupMaxEntries = 10_000
 
-// WithCachingSandboxLookup caches compiled Sandboxes and missing bindings by authenticated
-// scope for up to ttl. The last lookup option wins. A non-positive TTL reads fresh on every call.
-func WithCachingSandboxLookup(source SandboxSource, ttl time.Duration) Option {
+func newSandboxLookup(source SandboxSource, ttl time.Duration) xds.SandboxLookup {
+	compiled := compiledSandboxLookup{source}
 	if ttl <= 0 {
-		return WithSandboxLookup(source)
+		return compiled
 	}
-	return func(cmp *composition) {
-		entries, err := cache.NewBuilder[sandboxCacheKey, sandboxCacheEntry]().
-			WithLRU(sandboxLookupMaxEntries).
-			WithTTL(ttl).
-			Build()
-		if err != nil {
-			panic(err) // Both limits are positive here.
-		}
-		cmp.sandboxLookup = &cachingSandboxLookup{
-			compiled: compiledSandboxLookup{source: source},
-			entries:  entries,
-			flights:  make(map[sandboxCacheKey]*sandboxLookupFlight),
-		}
+	entries, err := cache.NewBuilder[sandboxCacheKey, cachedSandboxPolicy]().
+		WithLRU(sandboxLookupMaxEntries).
+		Build()
+	if err != nil {
+		panic(err) // The capacity is a positive constant.
+	}
+	return &cachingSandboxLookup{
+		compiledSandboxLookup: compiled,
+		entries:               entries,
+		ttl:                   ttl,
+		flights:               make(map[sandboxCacheKey]*sandboxLookupFlight),
 	}
 }
 
 type sandboxCacheKey struct {
-	scope model.ClientScope
-	name  string
+	scope          model.ClientScope
+	instanceUID    string
+	policyRevision string
 }
 
-type sandboxCacheEntry struct {
-	payload *sandboxv1.Sandbox
-	version string
+type cachedSandboxPolicy struct {
+	policy  *sandboxv1.GetSandboxPolicyResponse
+	expires time.Time
+}
+
+// Each caller gets the remaining lifetime of this entry, including callers
+// that shared a fetch and were scheduled after its completion.
+func (entry cachedSandboxPolicy) response() *sandboxv1.GetSandboxPolicyResponse {
+	if entry.policy == nil {
+		return nil
+	}
+	return &sandboxv1.GetSandboxPolicyResponse{
+		Extensions:     entry.policy.Extensions,
+		PolicyRevision: entry.policy.PolicyRevision,
+		CacheTtl:       durationpb.New(max(0, time.Until(entry.expires))),
+	}
 }
 
 type sandboxLookupFlight struct {
 	done  chan struct{}
-	entry sandboxCacheEntry
+	entry cachedSandboxPolicy
 	err   error
 }
 
 type cachingSandboxLookup struct {
-	compiled compiledSandboxLookup
-	entries  *cache.Cache[sandboxCacheKey, sandboxCacheEntry]
+	compiledSandboxLookup
+	entries *cache.Cache[sandboxCacheKey, cachedSandboxPolicy]
+	ttl     time.Duration
 
 	mu      sync.Mutex
 	flights map[sandboxCacheKey]*sandboxLookupFlight
 }
 
-func (l *cachingSandboxLookup) LookupSandbox(
+func (l *cachingSandboxLookup) LookupSandboxPolicy(
 	ctx context.Context,
 	scope model.ClientScope,
-	name string,
-) (*sandboxv1.Sandbox, string, error) {
-	// External sources can use the authenticated gateway or principal as well as its class.
-	key := sandboxCacheKey{scope: scope, name: name}
+	instanceUID, policyRevision string,
+) (*sandboxv1.GetSandboxPolicyResponse, error) {
+	key := sandboxCacheKey{scope: scope, instanceUID: instanceUID, policyRevision: policyRevision}
 	if entry, found := l.entries.Get(key); found {
-		return entry.payload, entry.version, nil
+		return entry.response(), nil
 	}
 	l.mu.Lock()
 	flight := l.flights[key]
@@ -92,7 +104,7 @@ func (l *cachingSandboxLookup) LookupSandbox(
 		// Canceled RPCs return their admission slots while shared source reads finish.
 		if len(l.flights) >= xds.SandboxQueryConcurrency {
 			l.mu.Unlock()
-			return nil, "", status.Error(codes.ResourceExhausted, "Sandbox source lookup concurrency limit exceeded")
+			return nil, status.Error(codes.ResourceExhausted, "Sandbox policy lookup concurrency limit exceeded")
 		}
 		flight = &sandboxLookupFlight{done: make(chan struct{})}
 		l.flights[key] = flight
@@ -101,9 +113,9 @@ func (l *cachingSandboxLookup) LookupSandbox(
 	l.mu.Unlock()
 	select {
 	case <-ctx.Done():
-		return nil, "", ctx.Err()
+		return nil, ctx.Err()
 	case <-flight.done:
-		return flight.entry.payload, flight.entry.version, flight.err
+		return flight.entry.response(), flight.err
 	}
 }
 
@@ -113,12 +125,11 @@ func (l *cachingSandboxLookup) fetch(ctx context.Context, key sandboxCacheKey, f
 	if !found {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		payload, version, err := l.compiled.LookupSandbox(ctx, key.scope, key.name)
+		policy, err := l.compiledSandboxLookup.LookupSandboxPolicy(ctx, key.scope, key.instanceUID, key.policyRevision)
 		flight.err = err
-		if err == nil {
-			// A nil payload is authoritative absence and earns the same TTL.
-			entry = sandboxCacheEntry{payload: payload, version: version}
-			l.entries.Set(key, entry)
+		if err == nil && policy != nil {
+			entry = cachedSandboxPolicy{policy: policy, expires: time.Now().Add(l.ttl)}
+			l.entries.SetWithExpiration(key, entry, entry.expires)
 		}
 	}
 	flight.entry = entry

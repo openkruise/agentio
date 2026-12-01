@@ -14,7 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Generate the cross-language GetSandboxResponse wire corpus using the real Go
+// Generate the cross-language Sandbox binding and policy wire corpus using the real Go
 // compiler. Rust (src/discovery/query_corpus.rs) and Go (EPE adapter tests)
 // consume the same file and must reach identical outcomes.
 //
@@ -22,6 +22,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"time"
@@ -37,11 +38,11 @@ import (
 )
 
 type expect struct {
-	Outcome string `json:"outcome"`
-	Code    string `json:"code,omitempty"`
-	UID     string `json:"uid,omitempty"`
-	Version string `json:"version,omitempty"`
-	Profile bool   `json:"profile"`
+	Outcome     string `json:"outcome"`
+	Code        string `json:"code,omitempty"`
+	UID         string `json:"uid,omitempty"`
+	InstanceUID string `json:"instance_uid,omitempty"`
+	Profile     bool   `json:"profile"`
 	// Deferred marks rejections that happen after transport validation: the Go
 	// adapter delivers the body and the profile decode fails downstream, while
 	// Rust compiles the view inside the query path and rejects immediately.
@@ -49,17 +50,18 @@ type expect struct {
 }
 
 type fixture struct {
-	Name     string `json:"name"`
-	Response []byte `json:"response"`
-	Expect   expect `json:"expect"`
+	Name    string `json:"name"`
+	Binding string `json:"binding"`
+	Policy  string `json:"policy,omitempty"`
+	Expect  expect `json:"expect"`
 }
 
-func mustMarshal(response *sandboxv1.GetSandboxResponse) []byte {
+func mustMarshal(response proto.Message) string {
 	body, err := proto.Marshal(response)
 	if err != nil {
 		panic(err)
 	}
-	return body
+	return base64.StdEncoding.EncodeToString(body)
 }
 
 func compiled(uid string) *sandboxv1.Sandbox {
@@ -93,10 +95,7 @@ func compiled(uid string) *sandboxv1.Sandbox {
 }
 
 func main() {
-	present := &sandboxv1.Sandbox{
-		Uid:      "kruise:bench-1",
-		Attester: &sandboxv1.Sandbox_Attester{WorkloadUid: "host-uid"},
-	}
+	present := &sandboxv1.Sandbox{Uid: "kruise:bench-1"}
 	withProfile := compiled("kruise:bench-2")
 	withUnknown := compiled("kruise:bench-4")
 	withUnknown.Extensions = append([]*anypb.Any{{
@@ -105,40 +104,43 @@ func main() {
 	}}, withUnknown.Extensions...)
 	corrupt := compiled("kruise:bench-3")
 	for _, extension := range corrupt.Extensions {
-		if extension.TypeUrl == "type.googleapis.com/agentio.security.SecurityProfile" {
+		if extension.TypeUrl == model.SecurityProfileType {
 			extension.Value = []byte{0xff, 0xff, 0xff, 0xff}
 		}
 	}
-
+	binding := func(uid, instance, revision string) string {
+		return mustMarshal(&sandboxv1.GetSandboxResponse{Binding: &sandboxv1.SandboxBinding{
+			Uid:            uid,
+			InstanceUid:    instance,
+			WorkloadUid:    "host-uid",
+			PolicyRevision: revision,
+		}})
+	}
+	policy := func(value *sandboxv1.Sandbox, revision string, ttl *durationpb.Duration) string {
+		return mustMarshal(&sandboxv1.GetSandboxPolicyResponse{
+			Extensions:     value.Extensions,
+			PolicyRevision: revision,
+			CacheTtl:       ttl,
+		})
+	}
+	ttl := durationpb.New(10 * time.Second)
+	known := binding(present.Uid, "instance-1", "r1")
+	withRules := binding(withProfile.Uid, "src-"+withProfile.Uid, "r2")
 	fixtures := []fixture{
-		{"present", mustMarshal(&sandboxv1.GetSandboxResponse{
-			Sandbox: present, CacheTtl: durationpb.New(10 * time.Second), Version: "src-uid-1",
-		}), expect{Outcome: "value", UID: "kruise:bench-1", Version: "src-uid-1"}},
-		{"present-with-profile", mustMarshal(&sandboxv1.GetSandboxResponse{
-			Sandbox: withProfile, CacheTtl: durationpb.New(10 * time.Second), Version: "src-kruise:bench-2",
-		}), expect{Outcome: "value", UID: "kruise:bench-2", Version: "src-kruise:bench-2", Profile: true}},
-		{"unknown-extension-with-profile", mustMarshal(&sandboxv1.GetSandboxResponse{
-			Sandbox:  withUnknown,
-			CacheTtl: durationpb.New(10 * time.Second),
-		}), expect{Outcome: "value", UID: withUnknown.Uid, Profile: true}},
-		{"absent", mustMarshal(&sandboxv1.GetSandboxResponse{
-			CacheTtl: durationpb.New(5 * time.Second),
-		}), expect{Outcome: "not_found"}},
-		{"zero-ttl", mustMarshal(&sandboxv1.GetSandboxResponse{
-			Sandbox: present, CacheTtl: durationpb.New(0),
-		}), expect{Outcome: "value", UID: "kruise:bench-1"}},
-		{"negative-ttl", mustMarshal(&sandboxv1.GetSandboxResponse{
-			Sandbox: present, CacheTtl: durationpb.New(-time.Second),
-		}), expect{Outcome: "error", Code: "DataLoss"}},
-		{"overflow-ttl", mustMarshal(&sandboxv1.GetSandboxResponse{
-			Sandbox: present, CacheTtl: &durationpb.Duration{Seconds: 315_576_000_001},
-		}), expect{Outcome: "error", Code: "DataLoss"}},
-		{"empty-uid", mustMarshal(&sandboxv1.GetSandboxResponse{
-			Sandbox: &sandboxv1.Sandbox{}, CacheTtl: durationpb.New(10 * time.Second),
-		}), expect{Outcome: "error", Code: "DataLoss"}},
-		{"corrupt-profile", mustMarshal(&sandboxv1.GetSandboxResponse{
-			Sandbox: corrupt, CacheTtl: durationpb.New(10 * time.Second),
-		}), expect{Outcome: "error", Code: "DataLoss", Deferred: true}},
+		{"present", known, policy(present, "r1", ttl), expect{Outcome: "value", UID: present.Uid, InstanceUID: "instance-1"}},
+		{"present-with-profile", withRules, policy(withProfile, "r2", ttl),
+			expect{Outcome: "value", UID: withProfile.Uid, InstanceUID: "src-" + withProfile.Uid, Profile: true}},
+		{"unknown-extension-with-profile", binding(withUnknown.Uid, "src-"+withUnknown.Uid, ""), policy(withUnknown, "", ttl),
+			expect{Outcome: "value", UID: withUnknown.Uid, InstanceUID: "src-" + withUnknown.Uid, Profile: true}},
+		{"absent", mustMarshal(&sandboxv1.GetSandboxResponse{}), "", expect{Outcome: "not_found"}},
+		{"zero-ttl", known, policy(present, "r1", durationpb.New(0)), expect{Outcome: "value", UID: present.Uid, InstanceUID: "instance-1"}},
+		{"negative-ttl", known, policy(present, "r1", durationpb.New(-time.Second)), expect{Outcome: "error", Code: "DataLoss"}},
+		{"overflow-ttl", known, policy(present, "r1", &durationpb.Duration{Seconds: 315_576_000_001}), expect{Outcome: "error", Code: "DataLoss"}},
+		{"empty-uid", binding("", "instance-1", ""), "", expect{Outcome: "error", Code: "DataLoss"}},
+		{"empty-instance-uid", binding(present.Uid, "", ""), "", expect{Outcome: "error", Code: "DataLoss"}},
+		{"superseded-policy", known, policy(present, "r2", ttl), expect{Outcome: "error", Code: "FailedPrecondition"}},
+		{"corrupt-profile", binding(corrupt.Uid, "src-"+corrupt.Uid, "r3"), policy(corrupt, "r3", ttl),
+			expect{Outcome: "error", Code: "DataLoss", Deferred: true}},
 	}
 	output, err := json.Marshal(fixtures)
 	if err != nil {

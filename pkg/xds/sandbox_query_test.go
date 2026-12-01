@@ -27,153 +27,119 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	sandboxv1 "github.com/openkruise/agentio/api/sandbox/v1"
 	"github.com/openkruise/agentio/pkg/metrics"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
-type sandboxLookupFunc func(context.Context, model.ClientScope, string) (*sandboxv1.Sandbox, string, error)
-
-func (f sandboxLookupFunc) LookupSandbox(ctx context.Context, scope model.ClientScope, name string) (*sandboxv1.Sandbox, string, error) {
-	return f(ctx, scope, name)
+type sandboxTestLookup struct {
+	binding func(context.Context, model.ClientScope, string) (*sandboxv1.SandboxBinding, error)
+	policy  func(context.Context, model.ClientScope, string, string) (*sandboxv1.GetSandboxPolicyResponse, error)
 }
 
-func TestSandboxQueryPublishedSnapshot(t *testing.T) {
-	sb := sandboxResourceWithAttester(t, "uid", "host")
-	withAlias := func(r model.Resource) model.Resource {
-		r, err := model.NewResource(
-			r.Key,
-			r.XDSName,
-			testResourceContents(testResourceValue(r)),
-			[]string{"ns/host"},
-			r.Facts,
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r
-	}
-	server := newTestServer(t, gatewayScope(), []model.Resource{withAlias(sb)}, nil)
-	q := server.server.SandboxQuery(nil, nil, 10*time.Second)
-	for _, name := range []string{"uid", "ns/host", "missing"} {
-		r, err := q.GetSandbox(t.Context(), &sandboxv1.GetSandboxRequest{Name: name})
-		if err != nil || r.GetCacheTtl().AsDuration() != 10*time.Second {
-			t.Fatal(name, r, err)
-		}
-		if name == "missing" {
-			if r.Sandbox != nil {
-				t.Fatal(r)
-			}
-		} else if r.GetSandbox().GetUid() != "uid" || r.Sandbox.GetAttester().GetWorkloadUid() != "host" || r.GetVersion() != "" {
-			t.Fatal(r)
-		}
-	}
-	server.resources.publish(
-		selectionSnapshot(t, []model.Resource{withAlias(sb), withAlias(sandboxResource(t, "other"))}),
-	)
-	if _, err := q.GetSandbox(t.Context(), &sandboxv1.GetSandboxRequest{Name: "ns/host"}); status.Code(
-		err,
-	) != codes.FailedPrecondition {
-		t.Fatal(err)
-	}
-	server.resources.publish(selectionSnapshot(t, nil))
-	r, err := q.GetSandbox(t.Context(), &sandboxv1.GetSandboxRequest{Name: "uid"})
-	if err != nil || r.Sandbox != nil {
-		t.Fatal(r, err)
-	}
-	pending := sourceReaderFunc(func(key model.ResourceKey) (model.SourceIdentity, bool) {
-		return model.SourceIdentity{UID: "next"}, key.Name == "uid"
-	})
-	q = server.server.SandboxQuery(nil, pending, 0)
-	server.resources.publish(selectionSnapshot(t, []model.Resource{withAlias(sb)}))
-	if _, err := q.GetSandbox(t.Context(), &sandboxv1.GetSandboxRequest{Name: "ns/host"}); status.Code(
-		err,
-	) != codes.Unavailable {
-		t.Fatal(err)
-	}
-	if _, err := q.GetSandbox(t.Context(), &sandboxv1.GetSandboxRequest{Name: "uid"}); status.Code(
-		err,
-	) != codes.Unavailable {
-		t.Fatal(err)
+func (l sandboxTestLookup) LookupSandbox(ctx context.Context, scope model.ClientScope, name string) (*sandboxv1.SandboxBinding, error) {
+	return l.binding(ctx, scope, name)
+}
+
+func (l sandboxTestLookup) LookupSandboxPolicy(ctx context.Context, scope model.ClientScope, uid, revision string) (*sandboxv1.GetSandboxPolicyResponse, error) {
+	return l.policy(ctx, scope, uid, revision)
+}
+
+func sandboxTestScope(scope model.ClientScope) PeerScopeFunc {
+	return func(model.PeerIdentity) (model.ClientScope, error) {
+		return scope, nil
 	}
 }
 
-func TestSandboxQueryReadsOneKeyAfterAuthentication(t *testing.T) {
+func TestSandboxBindingAndPolicyQueries(t *testing.T) {
 	scope := gatewayScope()
-	scope.Class = model.ClientEPE
-	server := newTestServer(t, scope, nil, nil).server
-	node := nodeRequest(model.SandboxType).Node
-	req := &sandboxv1.GetSandboxRequest{Name: "one", NodeId: node.Id, NodeMetadata: node.Metadata}
-	value := &sandboxv1.Sandbox{Uid: "one"}
-	calls := 0
+	srv := newTestServer(t, ztunnelScope(), nil, nil).server
+	peer := model.PeerIdentity{AttestedBy: "test-query"}
+	srv.authenticator = fakeAuthenticator{caller: peer}
+	resolveScope := func(got model.PeerIdentity) (model.ClientScope, error) {
+		if got != peer {
+			return model.ClientScope{}, fmt.Errorf("unknown peer: %v", got)
+		}
+		return scope, nil
+	}
+	binding := &sandboxv1.SandboxBinding{Uid: "one", InstanceUid: "instance-1", WorkloadUid: "host", PolicyRevision: "r1"}
+	policy := &sandboxv1.GetSandboxPolicyResponse{PolicyRevision: "r1"}
 	var sourceErr error
-	lookup := func(ctx context.Context, got model.ClientScope, name string) (*sandboxv1.Sandbox, string, error) {
-		calls++
-		if got.Class != scope.Class || got.WorkloadUID != scope.WorkloadUID || name != "one" {
-			t.Fatal(got, name)
+	var bindings, policies int
+	lookup := sandboxTestLookup{
+		binding: func(_ context.Context, got model.ClientScope, name string) (*sandboxv1.SandboxBinding, error) {
+			bindings++
+			if got != scope || name != "ns/one" {
+				t.Fatalf("binding lookup scope=%+v name=%q", got, name)
+			}
+			return binding, sourceErr
+		},
+		policy: func(_ context.Context, got model.ClientScope, uid, revision string) (*sandboxv1.GetSandboxPolicyResponse, error) {
+			policies++
+			if got != scope || uid != "instance-1" || revision != "r1" {
+				t.Fatalf("policy lookup scope=%+v uid=%q revision=%q", got, uid, revision)
+			}
+			return policy, sourceErr
+		},
+	}
+	query := srv.SandboxQuery(resolveScope, lookup, time.Minute)
+	req := &sandboxv1.GetSandboxRequest{Name: "ns/one"}
+	policyReq := &sandboxv1.GetSandboxPolicyRequest{InstanceUid: "instance-1", PolicyRevision: "r1"}
+	r, err := query.GetSandbox(t.Context(), req)
+	if err != nil || !proto.Equal(r.GetBinding(), binding) || policies != 0 {
+		t.Fatalf("GetSandbox = %v, %v; policy reads=%d", r, err, policies)
+	}
+	binding = nil
+	r, err = query.GetSandbox(t.Context(), req)
+	if err != nil || r.Binding != nil || bindings != 2 {
+		t.Fatalf("deleted Sandbox = %v, %v; binding reads=%d", r, err, bindings)
+	}
+	rules, err := query.GetSandboxPolicy(t.Context(), policyReq)
+	if err != nil || rules.GetPolicyRevision() != "r1" || rules.GetCacheTtl().AsDuration() != time.Minute || policy.CacheTtl != nil {
+		t.Fatalf("policy response=%v cached=%v err=%v", rules, policy, err)
+	}
+	for _, remaining := range []time.Duration{0, time.Second, time.Hour} {
+		policy.CacheTtl = durationpb.New(remaining)
+		rules, err = query.GetSandboxPolicy(t.Context(), policyReq)
+		if err != nil || rules.GetCacheTtl().AsDuration() != min(remaining, time.Minute) || policy.CacheTtl.AsDuration() != remaining {
+			t.Fatalf("remaining TTL %v: response=%v cached=%v err=%v", remaining, rules, policy, err)
 		}
-		return value, "source-v1", sourceErr
 	}
-	q := server.SandboxQuery(sandboxLookupFunc(lookup), nil, 0)
-	for range 2 {
-		r, err := q.GetSandbox(t.Context(), req)
-		if err != nil || !proto.Equal(r.GetSandbox(), value) || r.GetVersion() != "source-v1" || r.CacheTtl.AsDuration() != 0 {
-			t.Fatal(r, err)
+	policy.PolicyRevision = "r2"
+	if _, err := query.GetSandboxPolicy(t.Context(), policyReq); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("superseded revision = %v", err)
+	}
+	policy = nil
+	if _, err := query.GetSandboxPolicy(t.Context(), policyReq); status.Code(err) != codes.NotFound {
+		t.Fatalf("missing instance = %v", err)
+	}
+	sourceErr = errors.New("backend offline")
+	check := func(want codes.Code) {
+		t.Helper()
+		_, a := query.GetSandbox(t.Context(), req)
+		_, b := query.GetSandboxPolicy(t.Context(), policyReq)
+		if status.Code(a) != want || status.Code(b) != want {
+			t.Fatalf("binding=%v policy=%v want %s", a, b, want)
 		}
 	}
-	sourceErr = errors.New("database connection lost")
-	if _, err := q.GetSandbox(t.Context(), req); status.Code(err) != codes.Unavailable {
-		t.Fatal(err)
-	}
-	req.Name = "*"
-	if _, err := q.GetSandbox(t.Context(), req); status.Code(err) != codes.InvalidArgument {
-		t.Fatal(err)
-	}
-	req.Name = "one"
-	server.scopeFuncs = fakeResolver{scope: ztunnelScope()}.scopeFuncs()
-	if _, err := q.GetSandbox(t.Context(), req); status.Code(err) != codes.PermissionDenied {
-		t.Fatal(err)
-	}
-	server.authenticator = fakeAuthenticator{err: errors.New("expired token")}
-	if _, err := q.GetSandbox(t.Context(), req); status.Code(err) != codes.Unauthenticated {
-		t.Fatal(err)
-	}
-	if calls != 3 {
-		t.Fatalf("backend reads = %d, want 3", calls)
-	}
-}
-
-func TestSandboxQueryPublishedSourceVersion(t *testing.T) {
-	base := sandboxResourceWithAttester(t, "uid", "host")
-	facts := base.Facts
-	facts.SourceIdentity = model.SourceIdentity{UID: "source-uid"}
-	resource, err := model.NewResource(base.Key, base.XDSName, testResourceContents(testResourceValue(base)), nil, facts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := newTestServer(t, gatewayScope(), []model.Resource{resource}, nil)
-	// The source is recreated immediately after the published object is matched.
-	live := facts.SourceIdentity
-	source := sourceReaderFunc(func(key model.ResourceKey) (model.SourceIdentity, bool) {
-		current := live
-		live.UID = "replacement-uid"
-		return current, key == resource.Key
-	})
-	q := server.server.SandboxQuery(nil, source, 0)
-	req := &sandboxv1.GetSandboxRequest{Name: "uid"}
-	r, err := q.GetSandbox(t.Context(), req)
-	if err != nil || r.GetSandbox().GetUid() != "uid" || r.GetVersion() != "source-uid" {
-		t.Fatal(r, err)
-	}
-	if _, err := q.GetSandbox(t.Context(), req); status.Code(err) != codes.Unavailable {
-		t.Fatalf("replacement awaiting publication: %v", err)
-	}
-	// Without a source reader the published payload carries no known version.
-	q = server.server.SandboxQuery(nil, nil, 0)
-	r, err = q.GetSandbox(t.Context(), req)
-	if err != nil || r.GetSandbox().GetUid() != "uid" || r.GetVersion() != "" {
-		t.Fatal(r, err)
+	check(codes.Unavailable)
+	sourceErr = context.Canceled
+	check(codes.Canceled)
+	bindingReads, policyReads := bindings, policies
+	req.Name, policyReq.InstanceUid = "*", ""
+	check(codes.InvalidArgument)
+	req.Name, policyReq.InstanceUid = "ns/one", "instance-1"
+	scope = ztunnelScope()
+	check(codes.PermissionDenied)
+	scope = gatewayScope()
+	srv.authenticator = fakeAuthenticator{caller: model.PeerIdentity{AttestedBy: model.AttestationKubernetes}}
+	check(codes.PermissionDenied)
+	srv.authenticator = fakeAuthenticator{err: errors.New("expired token")}
+	check(codes.Unauthenticated)
+	if bindingReads != bindings || policyReads != policies {
+		t.Fatalf("invalid or unauthorized queries reached source: bindings=%d policies=%d", bindings, policies)
 	}
 }
 
@@ -190,10 +156,10 @@ func TestSandboxQueryUnaryAdmission(t *testing.T) {
 	server.server.flow = newFlowController(config)
 	authenticator := &countingAuthenticator{caller: model.PeerIdentity{AttestedBy: model.AttestationKubernetes}}
 	server.server.authenticator = authenticator
-	q := server.server.SandboxQuery(sandboxLookupFunc(
-		func(context.Context, model.ClientScope, string) (*sandboxv1.Sandbox, string, error) {
-			return &sandboxv1.Sandbox{Uid: "one"}, "v1", nil
-		}), nil, 0)
+	lookup := sandboxTestLookup{binding: func(context.Context, model.ClientScope, string) (*sandboxv1.SandboxBinding, error) {
+		return &sandboxv1.SandboxBinding{Uid: "one", InstanceUid: "v1"}, nil
+	}}
+	q := server.server.SandboxQuery(sandboxTestScope(server.scope), lookup, 0)
 	req := &sandboxv1.GetSandboxRequest{Name: "one"}
 
 	server.server.flow.unarySlots <- struct{}{}
@@ -215,15 +181,19 @@ func TestSandboxQueryUnaryAdmission(t *testing.T) {
 	}
 
 	<-server.server.flow.unarySlots
+	if _, err := q.GetSandbox(t.Context(), &sandboxv1.GetSandboxRequest{Name: "*"}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("invalid name after admission = %v", err)
+	}
+	// A rejected lookup must release the only slot for the next request.
 	r, err := q.GetSandbox(t.Context(), req)
-	if err != nil || r.GetSandbox().GetUid() != "one" || r.GetVersion() != "v1" {
+	if err != nil || r.GetBinding().GetUid() != "one" || r.GetBinding().GetInstanceUid() != "v1" {
 		t.Fatal(r, err)
 	}
 	if len(server.server.flow.unarySlots) != 0 {
 		t.Fatal("unary admission leaked its slot")
 	}
 	requireSandboxCounter(t, registry, "agentio_xds_request_rejections_total", 2)
-	requireSandboxCounter(t, registry, "agentio_sandbox_queries_total", 3)
+	requireSandboxCounter(t, registry, "agentio_sandbox_queries_total", 4)
 }
 
 func requireSandboxCounter(t *testing.T, registry *metrics.Registry, name string, want uint64) {

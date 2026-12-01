@@ -4,7 +4,7 @@
 use std::{collections::BTreeMap, env, net::SocketAddr, time::Duration};
 
 use agentio_porter::{
-    discovery::{CacheConfig, TransportConfig},
+    discovery::{CacheConfig, SandboxSource, TransportConfig},
     processor::Gateway,
     view,
     wire::ads::Node,
@@ -26,14 +26,7 @@ pub struct Config {
     pub worker_threads: usize,
     pub logging: telemetry::Config,
     pub enable_sni_traffic_policy: bool,
-    pub sandbox_mode: bool,
-    pub sandbox_rpc: bool,
-}
-
-#[derive(Clone, Copy, Debug, clap::ValueEnum)]
-enum SandboxSource {
-    Xds,
-    Rpc,
+    pub sandbox_source: Option<SandboxSource>,
 }
 
 #[derive(Parser, Debug)]
@@ -121,8 +114,7 @@ fn construct(args: Args, read_env: impl Fn(&str) -> Result<Option<String>>) -> R
         .transpose()
         .context("invalid AGENTIO_SANDBOX_MODE: expected true or false")?
         .unwrap_or(false);
-    let sandbox_rpc = matches!(args.sandbox_source, SandboxSource::Rpc);
-    if sandbox_rpc && !sandbox_mode {
+    if args.sandbox_source == SandboxSource::Rpc && !sandbox_mode {
         bail!("--sandbox-source=rpc requires AGENTIO_SANDBOX_MODE=true");
     }
     let logging = telemetry::Config::new(
@@ -173,8 +165,7 @@ fn construct(args: Args, read_env: impl Fn(&str) -> Result<Option<String>>) -> R
         worker_threads,
         logging,
         enable_sni_traffic_policy,
-        sandbox_mode,
-        sandbox_rpc,
+        sandbox_source: sandbox_mode.then_some(args.sandbox_source),
     })
 }
 
@@ -216,15 +207,23 @@ mod tests {
 
     #[test]
     fn sandbox_mode_requires_explicit_opt_in() {
-        assert!(!config(&[], &[]).unwrap().sandbox_mode);
-        for (value, expected) in [("false", false), ("true", true)] {
+        assert!(config(&[], &[]).unwrap().sandbox_source.is_none());
+        for (value, expected) in [("false", None), ("true", Some(SandboxSource::Xds))] {
             assert_eq!(
                 config(&[], &[("AGENTIO_SANDBOX_MODE", value)])
                     .unwrap()
-                    .sandbox_mode,
+                    .sandbox_source,
                 expected
             );
         }
+        let rpc = ["--sandbox-source", "rpc"];
+        assert!(config(&rpc, &[]).is_err());
+        assert_eq!(
+            config(&rpc, &[("AGENTIO_SANDBOX_MODE", "true")])
+                .unwrap()
+                .sandbox_source,
+            Some(SandboxSource::Rpc)
+        );
         let error = config(&[], &[("AGENTIO_SANDBOX_MODE", "invalid")])
             .err()
             .unwrap();

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::wire::agentio::security::{SniAction, SniRule};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, Result, bail};
 use prost::Message;
@@ -79,7 +79,7 @@ pub struct WorkloadView {
 pub struct SandboxView {
     pub uid: String,
     pub workload_uid: String,
-    pub profile: Option<SecurityProfileView>,
+    pub profile: Option<Arc<SecurityProfileView>>,
 }
 
 #[derive(Debug)]
@@ -255,15 +255,15 @@ fn profile_references(values: &[Any]) -> Result<Option<Vec<PolicyResourceReferen
     Ok(result)
 }
 
-fn inline_profile(values: &[Any]) -> Result<Option<SecurityProfileView>> {
+pub(crate) fn inline_profile(values: &[Any]) -> Result<Option<Arc<SecurityProfileView>>> {
     let mut result = None;
     for value in values.iter().filter(|v| v.type_url == SECURITY_PROFILE) {
         if result.is_some() {
             bail!("duplicate inline SecurityProfile");
         }
-        result = Some(SecurityProfileView::compile(SecurityProfile::decode(
-            value.value.as_slice(),
-        )?)?);
+        result = Some(Arc::new(SecurityProfileView::compile(
+            SecurityProfile::decode(value.value.as_slice())?,
+        )?));
     }
     Ok(result)
 }

@@ -6,7 +6,7 @@
 
 use super::query_tests::QueryFixture;
 use super::*;
-use crate::wire::agentio::sandbox::GetSandboxResponse;
+use crate::wire::agentio::sandbox::{GetSandboxPolicyResponse, GetSandboxResponse};
 use base64::Engine as _;
 use prost::Message;
 use serde::Deserialize;
@@ -20,7 +20,7 @@ struct Expect {
     #[serde(default)]
     uid: String,
     #[serde(default)]
-    version: String,
+    instance_uid: String,
     #[serde(default)]
     profile: bool,
 }
@@ -28,7 +28,8 @@ struct Expect {
 #[derive(Deserialize)]
 struct Case {
     name: String,
-    response: String,
+    binding: String,
+    policy: Option<String>,
     expect: Expect,
 }
 
@@ -38,18 +39,23 @@ async fn wire_corpus_matches_go_compiler_outcomes() {
     let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert!(!cases.is_empty());
     let f = QueryFixture::new().await;
-    let c = f.client();
     for case in &cases {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(&case.response)
-            .unwrap();
-        let response = GetSandboxResponse::decode(bytes.as_slice()).unwrap();
-        assert_eq!(
-            response.version, case.expect.version,
-            "{}: version",
-            case.name
-        );
-        f.put_raw(&case.name, response);
+        // Each case describes an independent cache, including those reusing an instance UID.
+        let c = f.client();
+        let binding: GetSandboxResponse = decode(&case.binding);
+        if !case.expect.instance_uid.is_empty() {
+            assert_eq!(
+                binding.binding.as_ref().unwrap().instance_uid,
+                case.expect.instance_uid,
+                "{}: instance UID",
+                case.name
+            );
+        }
+        let policy = case
+            .policy
+            .as_deref()
+            .map(decode::<GetSandboxPolicyResponse>);
+        f.put_raw(&case.name, binding, policy);
         let result = c.demand(ResourceKind::Sandbox, &case.name, None).await;
         match case.expect.outcome.as_str() {
             "value" => {
@@ -73,6 +79,7 @@ async fn wire_corpus_matches_go_compiler_outcomes() {
             "error" => {
                 let expected = match case.expect.code.as_str() {
                     "DataLoss" => Code::DataLoss,
+                    "FailedPrecondition" => Code::FailedPrecondition,
                     other => panic!("{}: unmapped code {other}", case.name),
                 };
                 assert!(
@@ -84,4 +91,11 @@ async fn wire_corpus_matches_go_compiler_outcomes() {
             other => panic!("{}: unknown outcome {other}", case.name),
         }
     }
+}
+
+fn decode<T: Message + Default>(encoded: &str) -> T {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap();
+    T::decode(bytes.as_slice()).unwrap()
 }

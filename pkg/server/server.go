@@ -64,7 +64,7 @@ func Run(shutdownCtx context.Context, options Options, opts ...Option) error {
 	if err := features.Validate(); err != nil {
 		return err
 	}
-	if composition.sandboxQueryOnly && !features.SandboxMode {
+	if composition.sandboxLookup != nil && !features.SandboxMode {
 		return errors.New("WithQueryOnlySandboxSource requires SandboxMode to be enabled")
 	}
 	ztunnelAccount, err := trustedNodeServiceAccount(options.RootNamespace, features.ZTunnelAccount)
@@ -191,7 +191,7 @@ func newControlPlane(
 	ztunnelAccount string,
 	started time.Time,
 ) (*controlPlane, error) {
-	kubeClient, registry, err := newKubernetesRegistry(ctx, options, ztunnelAccount, composition.sandboxQueryOnly)
+	kubeClient, registry, err := newKubernetesRegistry(ctx, options, ztunnelAccount, composition.sandboxLookup != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -376,7 +376,7 @@ func (p *controlPlane) newResourceCompiler(
 ) (*compiler.Compiler, error) {
 	options, registry, sources := p.options, p.registry, p.sources
 	return compiler.New(compiler.Inputs{
-		SandboxMode:                features.SandboxMode && !p.composition.sandboxQueryOnly,
+		SandboxMode:                features.SandboxMode && p.composition.sandboxLookup == nil,
 		ClusterID:                  options.ClusterID,
 		RootNamespace:              options.RootNamespace,
 		Sandboxes:                  sources.Sandboxes.Collection,
@@ -440,7 +440,8 @@ func (p *controlPlane) serve(
 	if err != nil {
 		return err
 	}
-	discoveryServer, err := p.newDiscoveryServer(store, onDemandIssuer)
+	podScopes := p.registry.PodScopeResolver(p.sources.Workloads)
+	discoveryServer, err := p.newDiscoveryServer(store, onDemandIssuer, xds.KubernetesScopeFunc(podScopes))
 	if err != nil {
 		return err
 	}
@@ -458,8 +459,11 @@ func (p *controlPlane) serve(
 	)
 	discoveryv3.RegisterAggregatedDiscoveryServiceServer(grpcServer, discoveryServer)
 	securityapi.RegisterIstioCertificateServiceServer(grpcServer, p.authority)
-	if features.SandboxMode {
-		query := discoveryServer.SandboxQuery(p.composition.sandboxLookup, sandboxSources, p.options.SandboxQueryTTL)
+	if lookup := p.composition.sandboxLookup; lookup != nil {
+		resolveScope := p.composition.sandboxQueryScope(func(peer model.PeerIdentity) (model.ClientScope, error) {
+			return podScopes.ResolveScope(peer, peer.Kubernetes.NodeName)
+		})
+		query := discoveryServer.SandboxQuery(resolveScope, lookup, p.options.SandboxQueryTTL)
 		sandboxv1.RegisterSandboxQueryServiceServer(grpcServer, query)
 	}
 
@@ -587,9 +591,10 @@ func (p *controlPlane) newDomainSigner(ctx context.Context) (mitm.DomainSignerSo
 func (p *controlPlane) newDiscoveryServer(
 	store *xdsstore.Store,
 	onDemandIssuer *mitm.OnDemandIssuer,
+	kubernetesScope xds.ScopeFunc,
 ) (*xds.Server, error) {
 	scopeFuncs, err := mergeScopeFuncs(xds.ScopeFuncs{
-		model.AttestationKubernetes: xds.KubernetesScopeFunc(p.registry.PodScopeResolver(p.sources.Workloads)),
+		model.AttestationKubernetes: kubernetesScope,
 	}, p.composition.scopeFuncs)
 	if err != nil {
 		return nil, err

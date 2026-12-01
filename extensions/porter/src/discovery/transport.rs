@@ -36,18 +36,16 @@ pub struct TransportConfig {
     pub node: Node,
 }
 
-impl TransportConfig {
-    pub(super) async fn bearer(&self) -> Result<tonic::metadata::AsciiMetadataValue> {
-        let token = tokio::fs::read_to_string(&self.token_path)
-            .await
-            .with_context(|| format!("read ADS token {}", self.token_path))?;
-        if token.trim().is_empty() {
-            bail!("empty ADS token");
-        }
-        format!("Bearer {}", token.trim())
-            .parse()
-            .context("invalid bearer token metadata")
+pub(super) async fn read_bearer(token_path: &str) -> Result<tonic::metadata::AsciiMetadataValue> {
+    let token = tokio::fs::read_to_string(token_path)
+        .await
+        .with_context(|| format!("read ADS token {token_path}"))?;
+    if token.trim().is_empty() {
+        bail!("empty ADS token");
     }
+    format!("Bearer {}", token.trim())
+        .parse()
+        .context("invalid bearer token metadata")
 }
 
 // Match gateway-agent's logging policy without changing reconnect behavior.
@@ -96,7 +94,7 @@ impl Client {
         let roots = tokio::fs::read(&transport.root_path)
             .await
             .with_context(|| format!("read ADS roots {}", transport.root_path))?;
-        let token = transport.bearer().await?;
+        let token = read_bearer(&transport.token_path).await?;
         let channel = Endpoint::from_shared(format!("https://{}", transport.address))
             .context("invalid ADS address")?
             .connect_timeout(CONNECT_TIMEOUT)
@@ -138,7 +136,7 @@ impl Client {
         let mut request = tonic::Request::new(outbound);
         request.metadata_mut().insert("authorization", token);
         if let Some(query) = &self.query {
-            query.connected(channel.clone());
+            query.connected(channel.clone(), &transport.token_path);
         }
         let mut responses =
             ads::aggregated_discovery_service_client::AggregatedDiscoveryServiceClient::new(

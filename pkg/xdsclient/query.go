@@ -15,35 +15,32 @@
 package xdsclient
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"time"
 
-	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/proto"
 )
 
-// Query fetches one exact name. An empty canonical name and nil value mean authoritative absence.
-type Query func(context.Context, string) (canonical string, value *anypb.Any, ttl time.Duration, err error)
+// Query reads an exact resource outside ADS. Read returns an immutable body and
+// its reuse TTL, or an error (including absence). Compile receives the same key
+// and runs only when the body changes. The TTL is separate from the body.
+type Query interface {
+	Read(ctx context.Context, key string) (proto.Message, time.Duration, error)
+	Compile(key string, body proto.Message) (any, error)
+}
 
 type queryEntry struct {
-	canonical string
-	expires   time.Time
-	flight    *queryFlight
+	body     proto.Message
+	expires  time.Time
+	flight   *queryFlight
+	rejected bool
 }
 
 type queryFlight struct {
 	done  chan struct{}
 	value *Resource
 	err   error
-}
-
-// Aliases may hold the same compiled resource. Keep its wire bytes so unchanged
-// TTL refreshes can skip policy compilation and admission publication.
-type queryPublication struct {
-	owners   int
-	body     *anypb.Any
-	rejected bool
 }
 
 // queryLocked consumes the client lock. Lease owners share the read but keep independent deadlines.
@@ -63,11 +60,8 @@ func (c *Client) queryLocked(
 	}
 	entry := sub.query
 	if time.Now().Before(entry.expires) {
-		v := st.resources[entry.canonical]
+		v := st.resources[name]
 		c.mu.Unlock()
-		if v == nil {
-			return nil, ErrNotFound
-		}
 		return v, nil
 	}
 	f := entry.flight
@@ -105,12 +99,24 @@ func (c *Client) queryLocked(
 func (c *Client) fetch(ctx context.Context, st *typeState, name string, sub *subscription, f *queryFlight) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	canonical, body, ttl, err := st.watch.Query(ctx, name)
+	body, ttl, err := st.watch.Query.Read(ctx, name)
+	if err == nil && (body == nil || ttl < 0) {
+		err = errors.New("invalid resource query response")
+	}
+	// Only this flight can refresh the subscription. Keep comparison and
+	// compilation off the client lock so other keys can progress independently.
+	entry := sub.query
+	changed := err == nil && !proto.Equal(entry.body, body)
+	var compiled any
+	var compileErr error
+	if changed {
+		compiled, compileErr = st.watch.Query.Compile(name, body)
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer close(f.done)
-	defer func() { sub.query.flight = nil }()
+	entry.flight = nil
 	if st.names[name] != sub {
 		f.err = ErrReleased
 		return
@@ -119,101 +125,21 @@ func (c *Client) fetch(ctx context.Context, st *typeState, name string, sub *sub
 		f.err = err
 		return
 	}
-	if ttl < 0 || (canonical == "") != (body == nil) || (body != nil && body.TypeUrl != st.watch.TypeURL) {
-		f.err = errors.New("invalid resource query response")
+	if compileErr != nil {
+		entry.rejected = true
+		st.changed(name, compileErr)
+		f.err = compileErr
 		return
 	}
-	if body == nil {
-		f.err = ErrNotFound
-	} else {
-		f.value, f.err = c.publishQueryLocked(st, name, sub, canonical, body)
-		if f.err != nil {
-			return
-		}
+	if changed {
+		entry.body = body
+		st.resources[name] = &Resource{Value: compiled}
 	}
-	if canonical != sub.query.canonical {
-		st.releaseQuery(sub)
-		if canonical != "" {
-			st.queried[canonical].owners++
-			sub.query.canonical = canonical
-		}
+	if changed || entry.rejected {
+		entry.rejected = false
+		st.changed(name, nil)
 		c.notifyLocked()
 	}
-	sub.query.expires = time.Now().Add(ttl)
-}
-
-func (c *Client) publishQueryLocked(
-	st *typeState,
-	name string,
-	sub *subscription,
-	canonical string,
-	body *anypb.Any,
-) (*Resource, error) {
-	prior := st.resources[canonical]
-	if p := st.queried[canonical]; p != nil && bytes.Equal(p.body.Value, body.Value) {
-		if p.rejected {
-			p.rejected = false
-			st.changed(canonical, nil)
-			c.notifyLocked()
-		}
-		return prior, nil
-	}
-
-	c.mu.Unlock()
-	value, err := decodeQuery(st.watch, body)
-	c.mu.Lock()
-	if st.names[name] != sub {
-		return nil, ErrReleased
-	}
-	if err != nil {
-		if p := st.queried[canonical]; p != nil {
-			p.rejected = true
-		}
-		st.rejectResource(canonical, []string{name}, err)
-		return nil, err
-	}
-	if current := st.resources[canonical]; current != nil && current != prior {
-		// A concurrent alias already published a fresh value during compilation.
-		return current, nil
-	}
-
-	current := &Resource{Value: value}
-	st.resources[canonical] = current
-	p := st.queried[canonical]
-	if p == nil {
-		p = new(queryPublication)
-		st.queried[canonical] = p
-	}
-	p.body = body
-	p.rejected = false
-	st.changed(canonical, nil)
-	c.notifyLocked()
-	return current, nil
-}
-
-func decodeQuery(w Watch, body *anypb.Any) (any, error) {
-	if w.Validate != nil {
-		if err := w.Validate(body); err != nil {
-			return nil, err
-		}
-	}
-	if w.Transform != nil {
-		return w.Transform(body)
-	}
-	return body, nil
-}
-
-func (st *typeState) releaseQuery(sub *subscription) {
-	if sub.query == nil || sub.query.canonical == "" {
-		return
-	}
-	name := sub.query.canonical
-	sub.query.canonical = ""
-	p := st.queried[name]
-	p.owners--
-	if p.owners == 0 {
-		delete(st.queried, name)
-		delete(st.resources, name)
-		st.changed(name, nil)
-	}
+	f.value = st.resources[name]
+	entry.expires = time.Now().Add(ttl)
 }

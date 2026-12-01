@@ -67,6 +67,9 @@ func inputCollection(
 }
 
 func profileNotificationKey(meta securityprofile.Meta) model.ResourceKey {
+	if meta.SandboxPolicyKey != "" {
+		return model.ResourceKey{TypeURL: model.SecurityProfileType, Name: "sandbox-policy/" + meta.SandboxPolicyKey}
+	}
 	if meta.Match == securityprofile.MatchSandbox {
 		return sandboxProfileKey(meta.Namespace, meta.Name)
 	}

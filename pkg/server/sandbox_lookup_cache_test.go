@@ -31,32 +31,34 @@ import (
 	"github.com/openkruise/agentio/pkg/xds"
 )
 
-func TestCachingSandboxLookupMergesConcurrentReads(t *testing.T) {
+func policyRow(instanceUID string) *model.Sandbox {
+	return &model.Sandbox{UID: "vm:one", SourceIdentity: model.SourceIdentity{UID: instanceUID}}
+}
+
+func TestCachingSandboxLookupMergesConcurrentPolicyReads(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		gate := make(chan struct{})
 		var calls atomic.Int32
-		row := &model.Sandbox{UID: "vm:one", SourceIdentity: model.SourceIdentity{UID: "source-v1"}}
-		source := sandboxSourceFunc(func(context.Context, model.ClientScope, string) (*model.Sandbox, error) {
+		source := sandboxSourceFuncs{policy: func(_ context.Context, _ model.ClientScope, instanceUID string) (*model.Sandbox, string, error) {
 			calls.Add(1)
 			<-gate
-			return row, nil
-		})
-		lookup := applyOptions([]Option{WithCachingSandboxLookup(source, time.Minute)}).sandboxLookup
+			return policyRow(instanceUID), "v1", nil
+		}}
+		lookup := newSandboxLookup(source, time.Minute)
 		scope := model.ClientScope{Class: model.ClientEPE}
 		for range 32 {
 			go func() {
-				payload, version, err := lookup.LookupSandbox(t.Context(), scope, "vm:one")
-				if err != nil || payload.GetUid() != "vm:one" || version != "source-v1" {
-					t.Error(payload, version, err)
+				policy, err := lookup.LookupSandboxPolicy(t.Context(), scope, "one", "v1")
+				if err != nil || policy.GetPolicyRevision() != "v1" {
+					t.Error(policy, err)
 				}
 			}()
 		}
-		// Every caller is parked: one inside the source, the rest in singleflight.
 		synctest.Wait()
 		close(gate)
 		synctest.Wait()
 		if got := calls.Load(); got != 1 {
-			t.Fatalf("concurrent source reads = %d, want 1", got)
+			t.Fatalf("concurrent policy reads = %d, want 1", got)
 		}
 	})
 }
@@ -65,31 +67,29 @@ func TestCachingSandboxLookupFetchOutlivesInitiator(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		gate := make(chan struct{})
 		var calls atomic.Int32
-		row := &model.Sandbox{UID: "vm:one", SourceIdentity: model.SourceIdentity{UID: "source-v1"}}
-		source := sandboxSourceFunc(func(ctx context.Context, _ model.ClientScope, _ string) (*model.Sandbox, error) {
+		source := sandboxSourceFuncs{policy: func(ctx context.Context, _ model.ClientScope, instanceUID string) (*model.Sandbox, string, error) {
 			calls.Add(1)
 			select {
 			case <-gate:
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return nil, "", ctx.Err()
 			}
-			return row, nil
-		})
-		lookup := applyOptions([]Option{WithCachingSandboxLookup(source, time.Minute)}).sandboxLookup
+			return policyRow(instanceUID), "v1", nil
+		}}
+		lookup := newSandboxLookup(source, time.Minute)
 		scope := model.ClientScope{Class: model.ClientEPE}
 		initCtx, cancel := context.WithCancel(t.Context())
 		initDone := make(chan error, 1)
 		go func() {
-			_, _, err := lookup.LookupSandbox(initCtx, scope, "vm:one")
+			_, err := lookup.LookupSandboxPolicy(initCtx, scope, "one", "")
 			initDone <- err
 		}()
 		synctest.Wait()
 		cancel()
-		var payload *sandboxv1.Sandbox
-		var version string
+		var policy *sandboxv1.GetSandboxPolicyResponse
 		var err error
 		go func() {
-			payload, version, err = lookup.LookupSandbox(t.Context(), scope, "vm:one")
+			policy, err = lookup.LookupSandboxPolicy(t.Context(), scope, "one", "")
 		}()
 		synctest.Wait()
 		select {
@@ -102,8 +102,8 @@ func TestCachingSandboxLookupFetchOutlivesInitiator(t *testing.T) {
 		}
 		close(gate)
 		synctest.Wait()
-		if err != nil || payload.GetUid() != "vm:one" || version != "source-v1" {
-			t.Fatalf("waiter after initiator cancel: %v %v %v", payload, version, err)
+		if err != nil || policy.GetPolicyRevision() != "v1" {
+			t.Fatal(policy, err)
 		}
 		if got := calls.Load(); got != 1 {
 			t.Fatalf("source reads = %d, want 1", got)
@@ -112,47 +112,49 @@ func TestCachingSandboxLookupFetchOutlivesInitiator(t *testing.T) {
 }
 
 func TestCachingSandboxLookupRefreshesAfterTTL(t *testing.T) {
-	calls := 0
-	source := sandboxSourceFunc(func(context.Context, model.ClientScope, string) (*model.Sandbox, error) {
-		calls++
-		return &model.Sandbox{
-			UID:            "vm:one",
-			SourceIdentity: model.SourceIdentity{UID: fmt.Sprintf("v%d", calls)},
-		}, nil
-	})
-	lookup := applyOptions([]Option{WithCachingSandboxLookup(source, 20*time.Millisecond)}).sandboxLookup
-	scope := model.ClientScope{Class: model.ClientEPE}
-	for range 2 {
-		payload, version, err := lookup.LookupSandbox(t.Context(), scope, "vm:one")
-		if err != nil || payload.GetUid() != "vm:one" || version != "v1" {
-			t.Fatal(payload, version, err)
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		source := sandboxSourceFuncs{policy: func(_ context.Context, _ model.ClientScope, instanceUID string) (*model.Sandbox, string, error) {
+			calls++
+			return policyRow(instanceUID), fmt.Sprint(calls), nil
+		}}
+		lookup := newSandboxLookup(source, time.Minute)
+		scope := model.ClientScope{Class: model.ClientEPE}
+		first, err := lookup.LookupSandboxPolicy(t.Context(), scope, "one", "")
+		if err != nil || first.GetPolicyRevision() != "1" || first.GetCacheTtl().AsDuration() != time.Minute {
+			t.Fatal(first, err)
 		}
-	}
-	if calls != 1 {
-		t.Fatalf("fresh source reads = %d, want 1", calls)
-	}
-	time.Sleep(30 * time.Millisecond)
-	_, version, err := lookup.LookupSandbox(t.Context(), scope, "vm:one")
-	if err != nil || version != "v2" || calls != 2 {
-		t.Fatal(version, calls, err)
-	}
+		time.Sleep(59 * time.Second)
+		hit, err := lookup.LookupSandboxPolicy(t.Context(), scope, "one", "")
+		if err != nil || hit.GetPolicyRevision() != "1" || hit.GetCacheTtl().AsDuration() != time.Second || calls != 1 {
+			t.Fatal(hit, calls, err)
+		}
+		if first.CacheTtl.AsDuration() != time.Minute {
+			t.Fatal("cache hit changed the first response")
+		}
+		time.Sleep(time.Second)
+		policy, err := lookup.LookupSandboxPolicy(t.Context(), scope, "one", "")
+		if err != nil || policy.GetPolicyRevision() != "2" || policy.GetCacheTtl().AsDuration() != time.Minute || calls != 2 {
+			t.Fatal(policy, calls, err)
+		}
+	})
 }
 
 func TestCachingSandboxLookupBoundsDetachedReads(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		gate := make(chan struct{})
 		var calls atomic.Int32
-		source := sandboxSourceFunc(func(context.Context, model.ClientScope, string) (*model.Sandbox, error) {
+		source := sandboxSourceFuncs{policy: func(context.Context, model.ClientScope, string) (*model.Sandbox, string, error) {
 			calls.Add(1)
 			<-gate
-			return nil, nil
-		})
-		lookup := applyOptions([]Option{WithCachingSandboxLookup(source, time.Minute)}).sandboxLookup
+			return nil, "", nil
+		}}
+		lookup := newSandboxLookup(source, time.Minute)
 		scope := model.ClientScope{Class: model.ClientEPE}
 		ctx, cancel := context.WithCancel(t.Context())
 		for i := range xds.SandboxQueryConcurrency {
 			go func() {
-				if _, _, err := lookup.LookupSandbox(ctx, scope, fmt.Sprint(i)); !errors.Is(err, context.Canceled) {
+				if _, err := lookup.LookupSandboxPolicy(ctx, scope, fmt.Sprint(i), ""); !errors.Is(err, context.Canceled) {
 					t.Errorf("canceled lookup %d: %v", i, err)
 				}
 			}()
@@ -160,12 +162,12 @@ func TestCachingSandboxLookupBoundsDetachedReads(t *testing.T) {
 		synctest.Wait()
 		cancel()
 		synctest.Wait()
-		if _, _, err := lookup.LookupSandbox(t.Context(), scope, "next"); status.Code(err) != codes.ResourceExhausted {
-			t.Errorf("new name during saturation: %v", err)
+		if _, err := lookup.LookupSandboxPolicy(t.Context(), scope, "next", ""); status.Code(err) != codes.ResourceExhausted {
+			t.Errorf("new instance during saturation: %v", err)
 		}
 		close(gate)
 		synctest.Wait()
-		if _, _, err := lookup.LookupSandbox(t.Context(), scope, "next"); err != nil {
+		if _, err := lookup.LookupSandboxPolicy(t.Context(), scope, "next", ""); err != nil {
 			t.Fatal(err)
 		}
 		if got := calls.Load(); got != xds.SandboxQueryConcurrency+1 {
@@ -174,142 +176,121 @@ func TestCachingSandboxLookupBoundsDetachedReads(t *testing.T) {
 	})
 }
 
-func TestCachingSandboxLookupCachesAbsence(t *testing.T) {
+func TestCachingSandboxLookupIsolatesScopesInstancesAndRevisions(t *testing.T) {
+	var revision, returned string
 	calls := 0
-	source := sandboxSourceFunc(func(context.Context, model.ClientScope, string) (*model.Sandbox, error) {
+	source := sandboxSourceFuncs{policy: func(_ context.Context, scope model.ClientScope, instanceUID string) (*model.Sandbox, string, error) {
 		calls++
-		return nil, nil
-	})
-	lookup := applyOptions([]Option{WithCachingSandboxLookup(source, 20*time.Millisecond)}).sandboxLookup
-	scope := model.ClientScope{Class: model.ClientEPE}
-	for range 2 {
-		payload, version, err := lookup.LookupSandbox(t.Context(), scope, "missing")
-		if err != nil || payload != nil || version != "" {
-			t.Fatal(payload, version, err)
-		}
-	}
-	if calls != 1 {
-		t.Fatalf("absent source reads = %d, want 1", calls)
-	}
-	time.Sleep(30 * time.Millisecond)
-	if _, _, err := lookup.LookupSandbox(t.Context(), scope, "missing"); err != nil || calls != 2 {
-		t.Fatal(calls, err)
-	}
-}
-
-func TestCachingSandboxLookupIsolatesClientScopes(t *testing.T) {
-	calls := 0
-	source := sandboxSourceFunc(func(_ context.Context, scope model.ClientScope, _ string) (*model.Sandbox, error) {
-		calls++
-		return &model.Sandbox{
-			UID:            "vm:one",
-			SourceIdentity: model.SourceIdentity{UID: string(scope.Class) + scope.GatewayKey},
-		}, nil
-	})
-	lookup := applyOptions([]Option{WithCachingSandboxLookup(source, time.Minute)}).sandboxLookup
-	scopes := []model.ClientScope{
-		{Class: model.ClientEPE},
-		{Class: model.ClientEgressGateway, GatewayKey: "team/one"},
-		{Class: model.ClientEgressGateway, GatewayKey: "team/two"},
-	}
-	for _, scope := range scopes {
+		returned = scope.GatewayKey + "/" + instanceUID + "/" + revision
+		return policyRow(instanceUID), revision, nil
+	}}
+	lookup := newSandboxLookup(source, time.Hour)
+	scope := model.ClientScope{Class: model.ClientEgressGateway}
+	for _, tc := range []struct {
+		gateway  string
+		instance string
+		revision string
+	}{
+		{"team/a", "one", "v1"}, {"team/b", "one", "v1"}, {"team/a", "two", "v1"}, {"team/a", "one", "v2"},
+	} {
+		scope.GatewayKey = tc.gateway
+		revision = tc.revision
+		returned = ""
 		for range 2 {
-			_, version, err := lookup.LookupSandbox(t.Context(), scope, "vm:one")
-			if err != nil || version != string(scope.Class)+scope.GatewayKey {
-				t.Fatal(scope, version, err)
+			policy, err := lookup.LookupSandboxPolicy(t.Context(), scope, tc.instance, tc.revision)
+			if err != nil || policy.GetPolicyRevision() != tc.revision {
+				t.Fatal(tc, policy, err)
 			}
 		}
+		if want := tc.gateway + "/" + tc.instance + "/" + tc.revision; returned != want {
+			t.Fatalf("source observed %q, want %q", returned, want)
+		}
 	}
-	if calls != len(scopes) {
-		t.Fatalf("source reads = %d, want %d", calls, len(scopes))
+	if calls != 4 {
+		t.Fatalf("source reads = %d, want 4", calls)
 	}
 }
 
-func TestCachingSandboxLookupBoundsOneTimeNames(t *testing.T) {
+func TestCachingSandboxLookupBoundsOneTimeInstances(t *testing.T) {
 	calls := 0
-	source := sandboxSourceFunc(func(context.Context, model.ClientScope, string) (*model.Sandbox, error) {
+	source := sandboxSourceFuncs{policy: func(_ context.Context, _ model.ClientScope, instanceUID string) (*model.Sandbox, string, error) {
 		calls++
-		return nil, nil
-	})
-	lookup := applyOptions([]Option{WithCachingSandboxLookup(source, time.Hour)}).sandboxLookup
+		return policyRow(instanceUID), "", nil
+	}}
+	lookup := newSandboxLookup(source, time.Hour)
 	scope := model.ClientScope{Class: model.ClientEPE}
 	for i := range sandboxLookupMaxEntries + 1 {
-		if _, _, err := lookup.LookupSandbox(t.Context(), scope, fmt.Sprint(i)); err != nil {
+		if _, err := lookup.LookupSandboxPolicy(t.Context(), scope, fmt.Sprint(i), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := lookup.LookupSandbox(t.Context(), scope, "0"); err != nil {
+	if _, err := lookup.LookupSandboxPolicy(t.Context(), scope, "0", ""); err != nil {
 		t.Fatal(err)
 	}
 	if calls != sandboxLookupMaxEntries+2 {
-		t.Fatalf("earliest missing binding still cached after %d distinct lookups", sandboxLookupMaxEntries+1)
+		t.Fatalf("earliest policy still cached after %d distinct instances", sandboxLookupMaxEntries+1)
 	}
 }
 
-func TestCachingSandboxLookupDoesNotCacheErrors(t *testing.T) {
+func TestCachingSandboxLookupRetriesAbsentFailedAndMismatchedPolicy(t *testing.T) {
 	calls := 0
-	sourceErr := errors.New("database connection lost")
-	row := &model.Sandbox{
-		UID:            "vm:one",
-		SourceIdentity: model.SourceIdentity{UID: "source-v1"},
-		Policies:       &model.SandboxPolicies{InputError: "invalid rule in database"},
-	}
-	source := sandboxSourceFunc(func(context.Context, model.ClientScope, string) (*model.Sandbox, error) {
+	var row *model.Sandbox
+	revision := "v1"
+	var sourceErr error
+	source := sandboxSourceFuncs{policy: func(context.Context, model.ClientScope, string) (*model.Sandbox, string, error) {
 		calls++
-		if sourceErr != nil {
-			return nil, sourceErr
-		}
-		return row, nil
-	})
-	lookup := applyOptions([]Option{WithCachingSandboxLookup(source, time.Minute)}).sandboxLookup
+		return row, revision, sourceErr
+	}}
+	lookup := newSandboxLookup(source, time.Minute)
 	scope := model.ClientScope{Class: model.ClientEPE}
-	if _, _, err := lookup.LookupSandbox(t.Context(), scope, "vm:one"); !errors.Is(err, sourceErr) {
+	read := func() (*sandboxv1.GetSandboxPolicyResponse, error) {
+		return lookup.LookupSandboxPolicy(t.Context(), scope, "one", "v2")
+	}
+	if policy, err := read(); policy != nil || err != nil {
+		t.Fatal(policy, err)
+	}
+	sourceErr = errors.New("database connection lost")
+	if _, err := read(); !errors.Is(err, sourceErr) {
 		t.Fatal(err)
 	}
 	sourceErr = nil
-	if _, _, err := lookup.LookupSandbox(t.Context(), scope, "vm:one"); status.Code(err) != codes.FailedPrecondition {
-		t.Fatal(err)
+	row = policyRow("one")
+	if _, err := read(); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("mismatched revision: %v", err)
+	}
+	revision = "v2"
+	row.Policies = &model.SandboxPolicies{InputError: "invalid rule"}
+	if _, err := read(); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("invalid policy: %v", err)
 	}
 	row.Policies = nil
-	payload, version, err := lookup.LookupSandbox(t.Context(), scope, "vm:one")
-	if err != nil || payload.GetUid() != "vm:one" || version != "source-v1" || calls != 3 {
-		t.Fatal(payload, version, calls, err)
+	for range 2 {
+		policy, err := read()
+		if err != nil || policy.GetPolicyRevision() != revision || len(policy.Extensions) != 0 {
+			t.Fatal(policy, err)
+		}
+	}
+	if calls != 5 {
+		t.Fatalf("policy reads = %d, want 5", calls)
 	}
 }
 
 func TestCachingSandboxLookupNonPositiveTTLReadsFresh(t *testing.T) {
 	calls := 0
-	source := sandboxSourceFunc(func(context.Context, model.ClientScope, string) (*model.Sandbox, error) {
+	source := sandboxSourceFuncs{policy: func(_ context.Context, _ model.ClientScope, instanceUID string) (*model.Sandbox, string, error) {
 		calls++
-		return &model.Sandbox{UID: "vm:one"}, nil
-	})
+		return policyRow(instanceUID), "", nil
+	}}
 	for _, ttl := range []time.Duration{0, -time.Second} {
-		lookup := applyOptions([]Option{WithCachingSandboxLookup(source, ttl)}).sandboxLookup
+		lookup := newSandboxLookup(source, ttl)
 		for range 2 {
-			if _, _, err := lookup.LookupSandbox(t.Context(), model.ClientScope{Class: model.ClientEPE}, "vm:one"); err != nil {
-				t.Fatal(err)
+			policy, err := lookup.LookupSandboxPolicy(t.Context(), model.ClientScope{Class: model.ClientEPE}, "one", "")
+			if err != nil || policy == nil || policy.GetCacheTtl() != nil {
+				t.Fatal(policy, err)
 			}
 		}
 	}
 	if calls != 4 {
 		t.Fatalf("non-positive TTL source reads = %d, want 4", calls)
-	}
-}
-
-func TestSandboxLookupOptionsLastWriterWins(t *testing.T) {
-	source := sandboxSourceFunc(func(context.Context, model.ClientScope, string) (*model.Sandbox, error) {
-		return nil, nil
-	})
-	caching := applyOptions(
-		[]Option{WithSandboxLookup(source), WithCachingSandboxLookup(source, time.Minute)},
-	).sandboxLookup
-	if _, ok := caching.(*cachingSandboxLookup); !ok {
-		t.Fatalf("WithCachingSandboxLookup did not replace WithSandboxLookup: %T", caching)
-	}
-	compiled := applyOptions(
-		[]Option{WithCachingSandboxLookup(source, time.Minute), WithSandboxLookup(source)},
-	).sandboxLookup
-	if _, ok := compiled.(compiledSandboxLookup); !ok {
-		t.Fatalf("WithSandboxLookup did not replace WithCachingSandboxLookup: %T", compiled)
 	}
 }

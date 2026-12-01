@@ -368,7 +368,10 @@ func (s *Server) resolveScope(
 	node *corev3.Node,
 	caller model.PeerIdentity,
 ) (model.ClientScope, error) {
-	scope, err := s.scopeFuncs.ResolveScope(ctx, node, caller)
+	return checkedClientScope(s.scopeFuncs.ResolveScope(ctx, node, caller))
+}
+
+func checkedClientScope(scope model.ClientScope, err error) (model.ClientScope, error) {
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return model.ClientScope{}, status.FromContextError(err).Err()

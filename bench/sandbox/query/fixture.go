@@ -65,17 +65,21 @@ func (benchmarkPeer) Authenticate(ctx context.Context) (model.PeerIdentity, erro
 }
 
 type counts struct {
-	gets      atomic.Int64
-	sql       atomic.Int64
-	deltas    atomic.Int64
-	resources atomic.Int64
+	gets       atomic.Int64
+	policyGets atomic.Int64
+	sql        atomic.Int64
+	deltas     atomic.Int64
+	resources  atomic.Int64
 }
 
 func (c *counts) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context { return ctx }
 func (c *counts) HandleConn(context.Context, stats.ConnStats)                       {}
 func (c *counts) TagRPC(ctx context.Context, info *stats.RPCTagInfo) context.Context {
-	if info.FullMethodName == sandbox.SandboxQueryService_GetSandbox_FullMethodName {
+	switch info.FullMethodName {
+	case sandbox.SandboxQueryService_GetSandbox_FullMethodName:
 		c.gets.Add(1)
+	case sandbox.SandboxQueryService_GetSandboxPolicy_FullMethodName:
+		c.policyGets.Add(1)
 	}
 	return ctx
 }
@@ -110,18 +114,61 @@ type postgresSandboxLookup struct {
 	count *counts
 }
 
-func (l postgresSandboxLookup) LookupSandbox(ctx context.Context, _ model.ClientScope, uid string) (*sandbox.Sandbox, string, error) {
+func (l postgresSandboxLookup) LookupSandbox(ctx context.Context, _ model.ClientScope, name string) (*sandbox.SandboxBinding, error) {
+	l.count.sql.Add(1)
+	var uid string
+	err := l.pool.QueryRow(ctx, "SELECT uid FROM sandbox_policy WHERE uid=$1", name).Scan(&uid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &sandbox.SandboxBinding{Uid: uid, InstanceUid: uid, WorkloadUid: "host"}, nil
+}
+
+func (l postgresSandboxLookup) LookupSandboxPolicy(ctx context.Context, _ model.ClientScope, uid, _ string) (*sandbox.GetSandboxPolicyResponse, error) {
 	l.count.sql.Add(1)
 	var body []byte
 	err := l.pool.QueryRow(ctx, "SELECT body FROM sandbox_policy WHERE uid=$1", uid).Scan(&body)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, "", nil
+		return nil, nil
 	}
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	payload, err := compile(uid, body)
-	return payload, uid, err
+	if err != nil {
+		return nil, err
+	}
+	return &sandbox.GetSandboxPolicyResponse{Extensions: payload.Extensions}, nil
+}
+
+// The inventory uses the same immutable UID for discovery and the source instance.
+type snapshotLookup struct{ set model.ResourceSet }
+
+func (l snapshotLookup) LookupSandbox(_ context.Context, _ model.ClientScope, name string) (*sandbox.SandboxBinding, error) {
+	r, ok := l.set.Get(model.ResourceKey{TypeURL: model.SandboxType, Name: name})
+	if !ok {
+		return nil, nil
+	}
+	return &sandbox.SandboxBinding{Uid: r.Key.Name, InstanceUid: r.Key.Name, WorkloadUid: r.Facts.Sandbox.AttesterWorkloadUID}, nil
+}
+
+func (l snapshotLookup) LookupSandboxPolicy(_ context.Context, scope model.ClientScope, uid, _ string) (*sandbox.GetSandboxPolicyResponse, error) {
+	r, ok := l.set.Get(model.ResourceKey{TypeURL: model.SandboxType, Name: uid})
+	if !ok {
+		return nil, nil
+	}
+	encoded, err := r.Encode(scope, model.SandboxType)
+	if err != nil {
+		return nil, err
+	}
+	var payload sandbox.Sandbox
+	if err := encoded.Value.UnmarshalTo(&payload); err != nil {
+		return nil, err
+	}
+	return &sandbox.GetSandboxPolicyResponse{Extensions: payload.Extensions}, nil
 }
 
 func must(err error) {
@@ -181,13 +228,17 @@ func main() {
 	}
 	set, err := model.NewResourceSet(resources)
 	must(err)
+	if *backend == "snapshot" {
+		lookup = snapshotLookup{set: set}
+	}
+	peerScope := model.ClientScope{
+		Class:       model.ClientEPE,
+		WorkloadUID: "epe",
+		Source:      model.SourceRef{Registry: "bench", Key: "client"},
+		Principal:   model.MustServiceAccountPrincipal("bench", "client"),
+	}
 	scope := func(n *core.Node, _ model.PeerIdentity) (model.ClientScope, error) {
-		s := model.ClientScope{
-			Class:       model.ClientEPE,
-			WorkloadUID: "epe",
-			Source:      model.SourceRef{Registry: "bench", Key: "client"},
-			Principal:   model.MustServiceAccountPrincipal("bench", "client"),
-		}
+		s := peerScope
 		if n.Id == "porter" {
 			s.Class = model.ClientAgentioEgress
 			s.GatewayKey = "bench/gw"
@@ -211,7 +262,8 @@ func main() {
 	must(err)
 	g := grpc.NewServer(grpc.Creds(creds), grpc.StatsHandler(count))
 	discovery.RegisterAggregatedDiscoveryServiceServer(g, cp)
-	sandbox.RegisterSandboxQueryServiceServer(g, cp.SandboxQuery(lookup, nil, *ttl))
+	resolveScope := func(model.PeerIdentity) (model.ClientScope, error) { return peerScope, nil }
+	sandbox.RegisterSandboxQueryServiceServer(g, cp.SandboxQuery(resolveScope, lookup, *ttl))
 	listener, err := net.Listen("tcp", ":9000")
 	must(err)
 	http.HandleFunc("/stats", func(w http.ResponseWriter, r *http.Request) {
@@ -242,14 +294,15 @@ func main() {
 			return
 		}
 		err = json.NewEncoder(w).Encode(map[string]any{
-			"gets":      count.gets.Load(),
-			"sql":       count.sql.Load(),
-			"deltas":    count.deltas.Load(),
-			"resources": count.resources.Load(),
-			"cp_cpu":    float64(u.Utime.Nano()+u.Stime.Nano()) / 1e9,
-			"db_cpu":    float64(us) / 1e6,
-			"pool_wait": pool.Stat().EmptyAcquireWaitTime().Seconds(),
-			"rss_mib":   float64(pages) * float64(os.Getpagesize()) / (1 << 20),
+			"gets":        count.gets.Load(),
+			"policy_gets": count.policyGets.Load(),
+			"sql":         count.sql.Load(),
+			"deltas":      count.deltas.Load(),
+			"resources":   count.resources.Load(),
+			"cp_cpu":      float64(u.Utime.Nano()+u.Stime.Nano()) / 1e9,
+			"db_cpu":      float64(us) / 1e6,
+			"pool_wait":   pool.Stat().EmptyAcquireWaitTime().Seconds(),
+			"rss_mib":     float64(pages) * float64(os.Getpagesize()) / (1 << 20),
 		})
 		if err != nil {
 			log.Print(err)

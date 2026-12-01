@@ -340,6 +340,8 @@ func TestSandboxPolicyQuery(t *testing.T) {
 	args := []string{
 		"--set",
 		"sandbox.enabled=true,sandbox.policySource=rpc,sandbox.queryTTL=30s,epe.mode=managed,egressGateway.enabled=true",
+		"--set",
+		"agentiod.image.repository=registry.example.com/agentiod-with-query-source",
 	}
 	requireRenderError(t, "requires epe.securityProfileSource=xds", args...)
 	rendered := renderAgentio(t, append(args, "--set", "epe.securityProfileSource=xds")...)

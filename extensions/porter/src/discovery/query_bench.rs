@@ -1,7 +1,7 @@
 // Copyright 2026 The Kruise Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Local hot-path benchmarks for the Sandbox query client.
+//! Measure fresh binding RPCs with cached policies or coalesced policy fetches.
 //! Run: cargo test --release --lib query_bench -- --ignored --nocapture
 
 use super::query_tests::QueryFixture;
@@ -37,10 +37,11 @@ fn sample(name: &str, workers: usize, samples: &mut [u64], seconds: f64) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 #[ignore]
-async fn query_hot_hit() {
+async fn query_fresh_binding_hot_policy() {
     const KEYS: usize = 1000;
-    const REQUESTS: usize = 200_000;
+    const REQUESTS: usize = 8_192;
     let f = QueryFixture::new().await;
+    f.set_ttl(Duration::from_secs(3600));
     let c = f.client();
     let names: Vec<String> = (0..KEYS).map(|i| format!("vm:{i:06}")).collect();
     for name in &names {
@@ -63,7 +64,7 @@ async fn query_hot_hit() {
         samples.push(begin.elapsed().as_nanos() as u64);
     }
     sample(
-        "hot-hit-sequential",
+        "fresh-binding-hot-policy-sequential",
         1,
         &mut samples,
         start.elapsed().as_secs_f64(),
@@ -92,13 +93,14 @@ async fn query_hot_hit() {
             all.extend(part.unwrap());
         }
         sample(
-            &format!("hot-hit-parallel{workers}"),
+            &format!("fresh-binding-hot-policy-parallel{workers}"),
             workers,
             &mut all,
             start.elapsed().as_secs_f64(),
         );
     }
-    assert_eq!(f.calls(), KEYS);
+    assert_eq!(f.binding_calls(), KEYS + 3 * REQUESTS);
+    assert_eq!(f.policy_calls(), KEYS);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -111,7 +113,7 @@ async fn query_coalesced_wave() {
     // arrivals into one flight; late arrivals legitimately start a new one, so
     // coalescing is reported as lookups/wave rather than asserted exactly.
     f.set_ttl(Duration::ZERO);
-    f.set_delay(Duration::from_millis(1));
+    f.set_policy_delay(Duration::from_millis(1));
     f.put(
         "vm:one",
         Sandbox {
@@ -139,14 +141,15 @@ async fn query_coalesced_wave() {
         samples.push(begin.elapsed().as_nanos() as u64);
     }
     sample(
-        "coalesced-wave",
+        "coalesced-policy-wave",
         WORKERS,
         &mut samples,
         start.elapsed().as_secs_f64(),
     );
-    let calls = f.calls();
+    assert_eq!(f.binding_calls(), WAVES * WORKERS);
+    let calls = f.policy_calls();
     println!(
-        "coalesced-wave lookups/wave: {:.2}",
+        "coalesced-wave policy RPCs/wave: {:.2}",
         calls as f64 / WAVES as f64
     );
     assert!(

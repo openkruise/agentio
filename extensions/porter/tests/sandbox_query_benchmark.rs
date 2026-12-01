@@ -3,7 +3,7 @@
 
 //! Opt-in load test for the same Sandbox demand and wire projection as Porter.
 use agentio_porter::{
-    discovery::{CacheConfig, Client, TransportConfig},
+    discovery::{CacheConfig, Client, SandboxSource, TransportConfig},
     metrics::Metrics,
     view::{ResourceKind, View},
     wire::ads::Node,
@@ -174,14 +174,17 @@ async fn sandbox_policy_load() -> Result<()> {
             ..Default::default()
         },
     };
-    let client = Client::new_with_query(
+    let client = Client::with_sandbox_source(
         CacheConfig {
             max_entries: c.max_entries,
             ..CacheConfig::default()
         },
         Metrics::new(),
-        true,
-        (c.mode == "rpc").then(|| transport.clone()),
+        Some(if c.mode == "rpc" {
+            SandboxSource::Rpc
+        } else {
+            SandboxSource::Xds
+        }),
     );
     let stop = CancellationToken::new();
     let reader = tokio::spawn(client.clone().run(transport, stop.clone()));

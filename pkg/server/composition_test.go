@@ -28,6 +28,7 @@ import (
 
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 
+	sandboxv1 "github.com/openkruise/agentio/api/sandbox/v1"
 	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/model"
@@ -37,103 +38,112 @@ import (
 	"github.com/openkruise/agentio/pkg/xds"
 )
 
-type sandboxSourceFunc func(context.Context, model.ClientScope, string) (*model.Sandbox, error)
-
-func (f sandboxSourceFunc) LookupSandbox(ctx context.Context, scope model.ClientScope, name string) (*model.Sandbox, error) {
-	return f(ctx, scope, name)
+type sandboxSourceFuncs struct {
+	binding func(context.Context, model.ClientScope, string) (*sandboxv1.SandboxBinding, error)
+	policy  func(context.Context, model.ClientScope, string) (*model.Sandbox, string, error)
 }
 
-func TestWithSandboxLookupCompilesCurrentRow(t *testing.T) {
+func (s sandboxSourceFuncs) LookupSandbox(ctx context.Context, scope model.ClientScope, name string) (*sandboxv1.SandboxBinding, error) {
+	return s.binding(ctx, scope, name)
+}
+
+func (s sandboxSourceFuncs) LookupSandboxPolicy(ctx context.Context, scope model.ClientScope, instanceUID string) (*model.Sandbox, string, error) {
+	return s.policy(ctx, scope, instanceUID)
+}
+
+func TestQueryOnlySandboxSourceReadsBindingAndPolicyIndependently(t *testing.T) {
+	binding := &sandboxv1.SandboxBinding{Uid: "vm:one", InstanceUid: "instance-1", WorkloadUid: "host", PolicyRevision: "r1"}
 	row := &model.Sandbox{
 		UID:            "vm:one",
 		Name:           "tenant-rule",
-		SourceIdentity: model.SourceIdentity{UID: "vm:one"},
-		Attester:       &model.Attester{WorkloadUID: "vm-host"},
+		SourceIdentity: model.SourceIdentity{UID: "instance-1"},
 		Policies:       &model.SandboxPolicies{SecurityProfile: &agentsv1alpha1.SecurityProfileSpec{}},
 	}
-	read := sandboxSourceFunc(func(_ context.Context, scope model.ClientScope, key string) (*model.Sandbox, error) {
-		if key != "vm:one" || scope.Class != model.ClientEPE {
-			t.Fatal(key, scope)
-		}
-		return row, nil
-	})
-	lookup := applyOptions([]Option{WithSandboxLookup(read)}).sandboxLookup
 	scope := model.ClientScope{Class: model.ClientEPE}
-	got, version, err := lookup.LookupSandbox(t.Context(), scope, "vm:one")
-	if err != nil || version != "vm:one" || got.GetAttester().GetWorkloadUid() != "vm-host" || len(got.Extensions) != 1 {
-		t.Fatal(got, version, err)
+	var bindingReads, policyReads int
+	source := sandboxSourceFuncs{
+		binding: func(_ context.Context, got model.ClientScope, name string) (*sandboxv1.SandboxBinding, error) {
+			if got != scope || name != "ns/host" {
+				t.Fatalf("binding request = %v %q", got, name)
+			}
+			bindingReads++
+			return binding, nil
+		},
+		policy: func(_ context.Context, got model.ClientScope, instanceUID string) (*model.Sandbox, string, error) {
+			if got != scope || instanceUID != "instance-1" {
+				t.Fatalf("policy request = %v %q", got, instanceUID)
+			}
+			policyReads++
+			return row, "r1", nil
+		},
+	}
+	lookup := applyOptions([]Option{WithQueryOnlySandboxSource(source, 0)}).sandboxLookup
+	got, err := lookup.LookupSandbox(t.Context(), scope, "ns/host")
+	if err != nil || !proto.Equal(got, binding) || policyReads != 0 {
+		t.Fatal(got, policyReads, err)
+	}
+	policy, err := lookup.LookupSandboxPolicy(t.Context(), scope, got.InstanceUid, got.PolicyRevision)
+	if err != nil || len(policy.GetExtensions()) != 1 || policy.PolicyRevision != "r1" || bindingReads != 1 {
+		t.Fatal(policy, bindingReads, err)
 	}
 	profile := &securityv1.SecurityProfile{}
-	if err := got.Extensions[0].UnmarshalTo(profile); err != nil || profile.Name != "tenant-rule" {
+	if err := policy.Extensions[0].UnmarshalTo(profile); err != nil || profile.Name != "tenant-rule" {
 		t.Fatal(profile, err)
 	}
-
-	// A split source resolves the alias before reading policies by canonical UID.
-	binding := *row
-	binding.Policies = nil
-	policies := map[string]*model.SandboxPolicies{binding.UID: row.Policies}
-	var policyErr error
-	split := sandboxSourceFunc(func(_ context.Context, scope model.ClientScope, key string) (*model.Sandbox, error) {
-		if key != "ns/vm-host" || scope.Class != model.ClientEPE {
-			t.Fatal(key, scope)
-		}
-		resolved := binding
-		resolved.Policies = policies[resolved.UID]
-		return &resolved, policyErr
-	})
-	splitLookup := applyOptions([]Option{WithSandboxLookup(split)}).sandboxLookup
-	fromSplit, splitVersion, err := splitLookup.LookupSandbox(t.Context(), scope, "ns/vm-host")
-	if err != nil || splitVersion != "vm:one" || !proto.Equal(fromSplit, got) {
-		t.Fatal(fromSplit, splitVersion, err)
-	}
-	policyErr = errors.New("policy source unavailable")
-	if partial, _, err := splitLookup.LookupSandbox(t.Context(), scope, "ns/vm-host"); partial != nil || !errors.Is(err, policyErr) {
-		t.Fatal(partial, err)
-	}
-
 	row.Policies.InputError = "invalid rule in database"
-	if _, _, err := lookup.LookupSandbox(t.Context(), scope, "vm:one"); status.Code(err) != codes.FailedPrecondition {
+	if _, err := lookup.LookupSandboxPolicy(t.Context(), scope, "instance-1", ""); status.Code(err) != codes.FailedPrecondition {
 		t.Fatal(err)
 	}
-	row = nil
-	if got, version, err := lookup.LookupSandbox(t.Context(), scope, "vm:one"); got != nil || version != "" || err != nil {
-		t.Fatal(got, version, err)
+	if got, err := lookup.LookupSandbox(t.Context(), scope, "ns/host"); err != nil || !proto.Equal(got, binding) {
+		t.Fatal(got, err)
+	}
+	row.Policies = nil
+	row.SourceIdentity.UID = "different-instance"
+	if _, err := lookup.LookupSandboxPolicy(t.Context(), scope, "instance-1", ""); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("different policy instance accepted: %v", err)
+	}
+	row, binding = nil, nil
+	if got, err := lookup.LookupSandbox(t.Context(), scope, "ns/host"); got != nil || err != nil {
+		t.Fatal(got, err)
+	}
+	if got, err := lookup.LookupSandboxPolicy(t.Context(), scope, "instance-1", ""); got != nil || err != nil {
+		t.Fatal(got, err)
 	}
 }
 
 func TestWithQueryOnlySandboxSource(t *testing.T) {
-	row := &model.Sandbox{
-		UID:            "vm:one",
-		Name:           "tenant-rule",
-		SourceIdentity: model.SourceIdentity{UID: "vm:one"},
-		Attester:       &model.Attester{WorkloadUID: "vm-host"},
-		Policies:       &model.SandboxPolicies{SecurityProfile: &agentsv1alpha1.SecurityProfileSpec{}},
+	host := "one"
+	var bindingReads, policyReads int
+	source := sandboxSourceFuncs{
+		binding: func(context.Context, model.ClientScope, string) (*sandboxv1.SandboxBinding, error) {
+			bindingReads++
+			if host == "" {
+				return nil, nil
+			}
+			return &sandboxv1.SandboxBinding{Uid: "vm:one", InstanceUid: "instance-1", WorkloadUid: host}, nil
+		},
+		policy: func(context.Context, model.ClientScope, string) (*model.Sandbox, string, error) {
+			policyReads++
+			return &model.Sandbox{UID: "vm:one", SourceIdentity: model.SourceIdentity{UID: "instance-1"}}, "", nil
+		},
 	}
-	calls := 0
-	read := sandboxSourceFunc(func(_ context.Context, _ model.ClientScope, key string) (*model.Sandbox, error) {
-		calls++
-		if key != "vm:one" {
-			t.Fatal(key)
-		}
-		return row, nil
-	})
-	cmp := applyOptions([]Option{WithQueryOnlySandboxSource(read, time.Minute)})
-	if !cmp.sandboxQueryOnly {
-		t.Fatal("query-only mode not set")
-	}
-	if cmp.sandboxLookup == nil {
-		t.Fatal("query-only mode installed no lookup")
-	}
+	cmp := applyOptions([]Option{WithQueryOnlySandboxSource(source, time.Minute)})
 	scope := model.ClientScope{Class: model.ClientEPE}
-	got, version, err := cmp.sandboxLookup.LookupSandbox(t.Context(), scope, "vm:one")
-	if err != nil || version != "vm:one" || got.GetAttester().GetWorkloadUid() != "vm-host" {
-		t.Fatal(got, version, err)
+	for _, host = range []string{"one", "two", "", "three"} {
+		binding, err := cmp.sandboxLookup.LookupSandbox(t.Context(), scope, "vm:one")
+		if err != nil || binding.GetWorkloadUid() != host || (binding == nil) != (host == "") {
+			t.Fatalf("host %q: binding %v err %v", host, binding, err)
+		}
+		if binding == nil {
+			continue
+		}
+		policy, err := cmp.sandboxLookup.LookupSandboxPolicy(t.Context(), scope, binding.InstanceUid, "")
+		if err != nil || policy == nil || len(policy.Extensions) != 0 {
+			t.Fatal(policy, err)
+		}
 	}
-	if _, _, err := cmp.sandboxLookup.LookupSandbox(t.Context(), scope, "vm:one"); err != nil {
-		t.Fatal(err)
-	}
-	if calls != 1 {
-		t.Fatalf("source calls = %d, want 1 (cached within TTL)", calls)
+	if bindingReads != 4 || policyReads != 1 {
+		t.Fatalf("binding reads = %d, policy reads = %d", bindingReads, policyReads)
 	}
 }
 
@@ -329,6 +339,34 @@ func TestWithScopeFuncRegistersAndRequiresKubernetes(t *testing.T) {
 }
 
 const attestationFirecracker model.Attestation = "firecracker"
+
+func TestSandboxQueryScopesRespectAttestationOverrides(t *testing.T) {
+	ads := func(*corev3.Node, model.PeerIdentity) (model.ClientScope, error) {
+		t.Fatal("Sandbox query used the ADS resolver")
+		return model.ClientScope{}, nil
+	}
+	kubernetes := func(model.PeerIdentity) (model.ClientScope, error) {
+		t.Fatal("Sandbox query used the overridden Kubernetes resolver")
+		return model.ClientScope{}, nil
+	}
+	restriction := errors.New("query denied by embedding")
+	resolve := applyOptions([]Option{
+		WithScopeFunc(model.AttestationKubernetes, ads),
+		WithDiscoveryScopes(attestationFirecracker, ads, func(model.PeerIdentity) (model.ClientScope, error) {
+			return model.ClientScope{}, restriction
+		}),
+	}).sandboxQueryScope(kubernetes)
+
+	for _, attestation := range []model.Attestation{model.AttestationKubernetes, "unknown"} {
+		if _, err := resolve(model.PeerIdentity{AttestedBy: attestation}); err == nil {
+			t.Fatalf("unexpected Sandbox query access for attestation %q", attestation)
+		}
+	}
+	peer := model.PeerIdentity{AttestedBy: attestationFirecracker}
+	if _, err := resolve(peer); !errors.Is(err, restriction) {
+		t.Fatalf("custom query restriction: got %v, want %v", err, restriction)
+	}
+}
 
 func TestMergeAuthenticatorsRunsRegisteredBeforeDefaults(t *testing.T) {
 	registered := &countingAuthenticator{peer: model.PeerIdentity{AttestedBy: attestationFirecracker}}

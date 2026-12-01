@@ -33,16 +33,18 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	SandboxQueryService_GetSandbox_FullMethodName = "/agentio.sandbox.SandboxQueryService/GetSandbox"
+	SandboxQueryService_GetSandbox_FullMethodName       = "/agentio.sandbox.SandboxQueryService/GetSandbox"
+	SandboxQueryService_GetSandboxPolicy_FullMethodName = "/agentio.sandbox.SandboxQueryService/GetSandboxPolicy"
 )
 
 // SandboxQueryServiceClient is the client API for SandboxQueryService service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
-//
-// Resolves the binding and all inline policies in one read.
 type SandboxQueryServiceClient interface {
+	// Reads the current host binding for a new connection.
 	GetSandbox(ctx context.Context, in *GetSandboxRequest, opts ...grpc.CallOption) (*GetSandboxResponse, error)
+	// Reads the inline rules owned by one Sandbox instance.
+	GetSandboxPolicy(ctx context.Context, in *GetSandboxPolicyRequest, opts ...grpc.CallOption) (*GetSandboxPolicyResponse, error)
 }
 
 type sandboxQueryServiceClient struct {
@@ -63,13 +65,24 @@ func (c *sandboxQueryServiceClient) GetSandbox(ctx context.Context, in *GetSandb
 	return out, nil
 }
 
+func (c *sandboxQueryServiceClient) GetSandboxPolicy(ctx context.Context, in *GetSandboxPolicyRequest, opts ...grpc.CallOption) (*GetSandboxPolicyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetSandboxPolicyResponse)
+	err := c.cc.Invoke(ctx, SandboxQueryService_GetSandboxPolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SandboxQueryServiceServer is the server API for SandboxQueryService service.
 // All implementations must embed UnimplementedSandboxQueryServiceServer
 // for forward compatibility.
-//
-// Resolves the binding and all inline policies in one read.
 type SandboxQueryServiceServer interface {
+	// Reads the current host binding for a new connection.
 	GetSandbox(context.Context, *GetSandboxRequest) (*GetSandboxResponse, error)
+	// Reads the inline rules owned by one Sandbox instance.
+	GetSandboxPolicy(context.Context, *GetSandboxPolicyRequest) (*GetSandboxPolicyResponse, error)
 	mustEmbedUnimplementedSandboxQueryServiceServer()
 }
 
@@ -82,6 +95,9 @@ type UnimplementedSandboxQueryServiceServer struct{}
 
 func (UnimplementedSandboxQueryServiceServer) GetSandbox(context.Context, *GetSandboxRequest) (*GetSandboxResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetSandbox not implemented")
+}
+func (UnimplementedSandboxQueryServiceServer) GetSandboxPolicy(context.Context, *GetSandboxPolicyRequest) (*GetSandboxPolicyResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetSandboxPolicy not implemented")
 }
 func (UnimplementedSandboxQueryServiceServer) mustEmbedUnimplementedSandboxQueryServiceServer() {}
 func (UnimplementedSandboxQueryServiceServer) testEmbeddedByValue()                             {}
@@ -122,6 +138,24 @@ func _SandboxQueryService_GetSandbox_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _SandboxQueryService_GetSandboxPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetSandboxPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SandboxQueryServiceServer).GetSandboxPolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SandboxQueryService_GetSandboxPolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SandboxQueryServiceServer).GetSandboxPolicy(ctx, req.(*GetSandboxPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // SandboxQueryService_ServiceDesc is the grpc.ServiceDesc for SandboxQueryService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -132,6 +166,10 @@ var SandboxQueryService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetSandbox",
 			Handler:    _SandboxQueryService_GetSandbox_Handler,
+		},
+		{
+			MethodName: "GetSandboxPolicy",
+			Handler:    _SandboxQueryService_GetSandboxPolicy_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

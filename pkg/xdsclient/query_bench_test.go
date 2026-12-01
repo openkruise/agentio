@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
@@ -31,30 +31,28 @@ func BenchmarkSandboxQueryColdWave(b *testing.B) {
 	const workers = 64
 	for _, keys := range []int{1, workers} {
 		b.Run(fmt.Sprintf("Keys%d", keys), func(b *testing.B) {
-			value, err := anypb.New(wrapperspb.String("policy"))
-			if err != nil {
-				b.Fatal(err)
-			}
+			value := wrapperspb.String("policy")
 			var calls, waits atomic.Int64
 			var gate chan struct{}
 			c := benchmarkWatch(
 				b,
 				Watch{
 					TypeURL: testType,
-					Query: func(_ context.Context, name string) (string, *anypb.Any, time.Duration, error) {
+					Query: &stringQuery{read: func(_ context.Context, _ string) (proto.Message, time.Duration, error) {
 						calls.Add(1)
 						<-gate
-						return name, value, 0, nil
-					},
+						return value, 0, nil
+					}},
 				},
 			)
 			leases := make([]*Subscription, keys)
 			for i := range keys {
-				leases[i], err = c.Acquire(testType, fmt.Sprintf("sandbox:%06d", i))
+				lease, err := c.Acquire(testType, fmt.Sprintf("sandbox:%06d", i))
 				if err != nil {
 					b.Fatal(err)
 				}
-				b.Cleanup(leases[i].Release)
+				leases[i] = lease
+				b.Cleanup(lease.Release)
 			}
 			b.ReportAllocs()
 			for b.Loop() {

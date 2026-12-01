@@ -19,7 +19,6 @@ import (
 	"errors"
 	"time"
 
-	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -29,114 +28,126 @@ import (
 	"github.com/openkruise/agentio/pkg/model"
 )
 
-// SandboxLookup reads one UID or workload alias in the authenticated scope.
-// A nil Sandbox and nil error means authoritative absence. The string result is
-// an opaque source version for cache validation, empty when unknown.
+// SandboxLookup reads the live binding separately from the policy owned by an immutable instance.
+// A nil result means the requested Sandbox or instance does not exist. An existing instance
+// with no inline rules returns a non-nil policy with empty extensions.
+// A policy's optional CacheTtl limits further reuse to its remaining lifetime.
 type SandboxLookup interface {
-	LookupSandbox(ctx context.Context, scope model.ClientScope, name string) (*sandboxv1.Sandbox, string, error)
+	LookupSandbox(ctx context.Context, scope model.ClientScope, name string) (*sandboxv1.SandboxBinding, error)
+	LookupSandboxPolicy(ctx context.Context, scope model.ClientScope, instanceUID, revision string) (*sandboxv1.GetSandboxPolicyResponse, error)
 }
 
 type sandboxQuery struct {
 	sandboxv1.UnimplementedSandboxQueryServiceServer
-	server *Server
-	lookup SandboxLookup
-	ttl    time.Duration
+	server       *Server
+	resolveScope PeerScopeFunc
+	lookup       SandboxLookup
+	ttl          time.Duration
 }
 
-// SandboxQuery shares ADS authentication and scope resolution, without opening a subscription.
-func (s *Server) SandboxQuery(
-	lookup SandboxLookup,
-	source model.SourceReader,
-	ttl time.Duration,
-) sandboxv1.SandboxQueryServiceServer {
-	if lookup == nil {
-		lookup = publishedSandboxLookup{resources: s.resources, source: source}
-	}
-	return &sandboxQuery{server: s, lookup: lookup, ttl: ttl}
-}
-
-type publishedSandboxLookup struct {
-	resources ResourceStore
-	source    model.SourceReader
-}
-
-func (l publishedSandboxLookup) LookupSandbox(
-	_ context.Context,
-	scope model.ClientScope,
-	name string,
-) (*sandboxv1.Sandbox, string, error) {
-	var found *sandboxv1.Sandbox
-	version := ""
-	pending := false
-	for _, resource := range l.resources.Snapshot().Lookup(model.SandboxType, name) {
-		if !matchesSource(resource, l.source) {
-			// The alias may still point at a previous incarnation of a live source.
-			_, live := l.source.Lookup(resource.Key)
-			pending = pending || live
-			continue
-		}
-		if found != nil {
-			return nil, "", status.Error(codes.FailedPrecondition, "ambiguous Sandbox name")
-		}
-		encoded, err := resource.Encode(scope, model.SandboxType)
-		if err != nil {
-			return nil, "", status.Error(codes.Internal, err.Error())
-		}
-		found = new(sandboxv1.Sandbox)
-		if err := encoded.Value.UnmarshalTo(found); err != nil {
-			return nil, "", status.Error(codes.Internal, err.Error())
-		}
-		if l.source != nil {
-			version = resource.Facts.SourceIdentity.UID
-		}
-	}
-	if found == nil && l.source != nil {
-		if _, live := l.source.Lookup(model.ResourceKey{TypeURL: model.SandboxType, Name: name}); live || pending {
-			return nil, "", status.Error(codes.Unavailable, "Sandbox is awaiting publication")
-		}
-	}
-	return found, version, nil
+// SandboxQuery serves authenticated binding and policy reads. Only policy responses have a TTL.
+func (s *Server) SandboxQuery(resolveScope PeerScopeFunc, lookup SandboxLookup, ttl time.Duration) sandboxv1.SandboxQueryServiceServer {
+	return &sandboxQuery{server: s, resolveScope: resolveScope, lookup: lookup, ttl: ttl}
 }
 
 func (q *sandboxQuery) GetSandbox(
 	ctx context.Context,
 	req *sandboxv1.GetSandboxRequest,
 ) (*sandboxv1.GetSandboxResponse, error) {
+	scope, release, err := q.beginQuery(ctx, req.GetName())
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	binding, err := q.lookup.LookupSandbox(ctx, scope, req.Name)
+	if err != nil {
+		return nil, sandboxLookupError(err)
+	}
+	if binding != nil && (binding.Uid == "" || binding.InstanceUid == "") {
+		return nil, status.Error(codes.FailedPrecondition, "Sandbox binding has no canonical UID or instance UID")
+	}
+	return &sandboxv1.GetSandboxResponse{Binding: binding}, nil
+}
+
+func (q *sandboxQuery) GetSandboxPolicy(
+	ctx context.Context,
+	req *sandboxv1.GetSandboxPolicyRequest,
+) (*sandboxv1.GetSandboxPolicyResponse, error) {
+	scope, release, err := q.beginQuery(ctx, req.GetInstanceUid())
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	policy, err := q.lookup.LookupSandboxPolicy(ctx, scope, req.InstanceUid, req.PolicyRevision)
+	if err != nil {
+		return nil, sandboxLookupError(err)
+	}
+	if policy == nil {
+		return nil, status.Error(codes.NotFound, "Sandbox instance no longer exists")
+	}
+	if req.PolicyRevision != "" && policy.PolicyRevision != req.PolicyRevision {
+		return nil, status.Error(codes.FailedPrecondition, "Sandbox policy revision changed")
+	}
+	ttl := q.ttl
+	if policy.CacheTtl != nil {
+		ttl = min(ttl, policy.CacheTtl.AsDuration())
+	}
+	return &sandboxv1.GetSandboxPolicyResponse{
+		Extensions:     policy.Extensions,
+		PolicyRevision: policy.PolicyRevision,
+		CacheTtl:       durationpb.New(ttl),
+	}, nil
+}
+
+// beginQuery holds the unary admission slot until the caller finishes its lookup.
+func (q *sandboxQuery) beginQuery(ctx context.Context, key string) (model.ClientScope, func(), error) {
 	metrics.Default.RecordSandboxQuery()
 	if !q.server.ready() {
-		return nil, status.Error(codes.Unavailable, "server is not ready")
+		return model.ClientScope{}, nil, status.Error(codes.Unavailable, "server is not ready")
 	}
 	release, err := q.server.flow.admitUnary(ctx)
 	if err != nil {
 		metrics.Default.RecordXDSRequestRejection()
-		return nil, err
+		return model.ClientScope{}, nil, err
 	}
-	defer release()
+	scope, err := q.authorizeQuery(ctx, key)
+	if err != nil {
+		release()
+		return model.ClientScope{}, nil, err
+	}
+	return scope, release, nil
+}
+
+func (q *sandboxQuery) authorizeQuery(ctx context.Context, key string) (model.ClientScope, error) {
 	peer, err := q.server.authenticate(ctx)
 	if err != nil {
-		return nil, err
+		return model.ClientScope{}, err
 	}
-	if req.GetName() == "" || req.GetName() == "*" {
-		return nil, status.Error(codes.InvalidArgument, "an exact Sandbox name is required")
+	if key == "" || key == "*" {
+		return model.ClientScope{}, status.Error(codes.InvalidArgument, "an exact Sandbox identifier is required")
 	}
-	scope, err := q.server.resolveScope(ctx, &core.Node{Id: req.NodeId, Metadata: req.NodeMetadata}, peer)
+	scope, err := checkedClientScope(waitForScope(ctx, func() (model.ClientScope, error) {
+		return q.resolveScope(peer)
+	}))
 	if err != nil {
-		return nil, err
+		return model.ClientScope{}, err
 	}
 	switch scope.Class {
 	case model.ClientEgressGateway, model.ClientAgentioEgress, model.ClientEPE:
+		return scope, nil
 	default:
-		return nil, status.Error(codes.PermissionDenied, "Sandbox queries require a gateway or EPE identity")
+		return model.ClientScope{}, status.Error(codes.PermissionDenied, "Sandbox queries require a gateway or EPE identity")
 	}
-	value, version, err := q.lookup.LookupSandbox(ctx, scope, req.Name)
-	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, status.FromContextError(err).Err()
-		}
-		if _, ok := status.FromError(err); ok {
-			return nil, err
-		}
-		return nil, status.Errorf(codes.Unavailable, "read Sandbox: %v", err)
+}
+
+func sandboxLookupError(err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return status.FromContextError(err).Err()
 	}
-	return &sandboxv1.GetSandboxResponse{Sandbox: value, Version: version, CacheTtl: durationpb.New(q.ttl)}, nil
+	if _, ok := status.FromError(err); ok {
+		return err
+	}
+	return status.Errorf(codes.Unavailable, "read Sandbox: %v", err)
 }

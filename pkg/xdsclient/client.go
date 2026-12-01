@@ -113,7 +113,6 @@ func (s Snapshot) Usable(typ string) bool {
 }
 
 type typeState struct {
-	queried           map[string]*queryPublication
 	watch             Watch
 	names             map[string]*subscription
 	pending           map[string]struct{}
@@ -172,7 +171,6 @@ func New(conn grpc.ClientConnInterface, cfg Config) (*Client, error) {
 		}
 		if w.Query != nil {
 			c.types[w.TypeURL].synced = true
-			c.types[w.TypeURL].queried = make(map[string]*queryPublication)
 		}
 	}
 	if cfg.MetricsRegisterer != nil {

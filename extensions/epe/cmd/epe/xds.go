@@ -15,22 +15,20 @@
 package main
 
 import (
-	"context"
 	"flag"
 	"fmt"
-	"math"
 	"os"
 	"time"
 
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	"google.golang.org/grpc"
-	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	sandboxv1 "github.com/openkruise/agentio/api/sandbox/v1"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/metrics"
 	xdsstore "github.com/openkruise/agentio/extensions/epe/pkg/store/xds"
+	"github.com/openkruise/agentio/pkg/demandcache"
 	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/xdsclient"
@@ -88,18 +86,19 @@ var (
 func newEgressXDS(
 	regs []filter.Registration,
 	source *xdsstore.ProfileSource,
-) (*xdsclient.Client, *grpc.ClientConn, error) {
+	cacheConfig demandcache.Config,
+) (*xdsclient.Client, *xdsstore.Store, *grpc.ClientConn, error) {
 	if *xdsAddress == "" {
-		return nil, nil, fmt.Errorf("--xds-address is required for Workload SecurityProfile bindings")
+		return nil, nil, nil, fmt.Errorf("--xds-address is required for Workload SecurityProfile bindings")
 	}
 	if *xdsClusterID == "" {
-		return nil, nil, fmt.Errorf("--xds-cluster-id must not be empty")
+		return nil, nil, nil, fmt.Errorf("--xds-cluster-id must not be empty")
 	}
 	id := *xdsNodeID
 	if id == "" {
 		name, ns := os.Getenv("POD_NAME"), os.Getenv("POD_NAMESPACE")
 		if name == "" || ns == "" {
-			return nil, nil, fmt.Errorf("POD_NAME and POD_NAMESPACE or --xds-node-id are required")
+			return nil, nil, nil, fmt.Errorf("POD_NAME and POD_NAMESPACE or --xds-node-id are required")
 		}
 		id = "epe~" + os.Getenv("POD_IP") + "~" + name + "." + ns + "~" + ns + ".svc." + *clusterDomain
 	}
@@ -111,27 +110,28 @@ func newEgressXDS(
 		},
 	)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if *sandboxSource != "xds" && *sandboxSource != "rpc" {
-		return nil, nil, fmt.Errorf("unknown --sandbox-source %q", *sandboxSource)
+		return nil, nil, nil, fmt.Errorf("unknown --sandbox-source %q", *sandboxSource)
 	}
 	if *sandboxSource == "rpc" && (!features.SandboxMode || *securityProfileSource != "xds") {
-		return nil, nil, fmt.Errorf(
+		return nil, nil, nil, fmt.Errorf(
 			"--sandbox-source=rpc requires AGENTIO_SANDBOX_MODE=true and --security-profile-source=xds",
 		)
 	}
 	conn, err := xdsclient.Dial(*xdsAddress, *xdsRootPath, *xdsTokenPath)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	node := &core.Node{Id: id, Metadata: metadata}
 	watches := epeWatches(*securityProfileSource, regs, source)
+	var query *xdsstore.SandboxQuery
 	if *sandboxSource == "rpc" {
-		query := sandboxQuery(sandboxv1.NewSandboxQueryServiceClient(conn), node)
+		query = xdsstore.NewSandboxQuery(sandboxv1.NewSandboxQueryServiceClient(conn), source, regs)
 		for i := range watches {
 			if watches[i].TypeURL == model.SandboxType {
-				watches[i].Query = query
+				watches[i] = query.PolicyWatch()
 			}
 		}
 	}
@@ -143,13 +143,18 @@ func newEgressXDS(
 			MetricsRegisterer: metrics.Registry,
 		},
 	)
+	var native *xdsstore.Store
+	if err == nil {
+		native, err = xdsstore.NewCached(c, cacheConfig)
+	}
 	if err != nil {
 		if closeErr := conn.Close(); closeErr != nil {
-			return nil, nil, fmt.Errorf("%w (close connection: %w)", err, closeErr)
+			return nil, nil, nil, fmt.Errorf("%w (close connection: %w)", err, closeErr)
 		}
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return c, conn, nil
+	native.UseSandboxQuery(query)
+	return c, native, conn, nil
 }
 
 func epeWatches(mode string, regs []filter.Registration, source *xdsstore.ProfileSource) []xdsclient.Watch {
@@ -158,29 +163,4 @@ func epeWatches(mode string, regs []filter.Registration, source *xdsstore.Profil
 		watches = append(watches, source.Watches(regs)...)
 	}
 	return watches
-}
-
-func sandboxQuery(client sandboxv1.SandboxQueryServiceClient, node *core.Node) xdsclient.Query {
-	return func(ctx context.Context, name string) (string, *anypb.Any, time.Duration, error) {
-		result, err := client.GetSandbox(ctx, &sandboxv1.GetSandboxRequest{
-			Name:         name,
-			NodeId:       node.Id,
-			NodeMetadata: node.Metadata,
-		}, grpc.MaxCallRecvMsgSize(math.MaxInt32))
-		if err != nil {
-			return "", nil, 0, err
-		}
-		if err := result.CacheTtl.CheckValid(); err != nil || result.CacheTtl.AsDuration() < 0 {
-			return "", nil, 0, fmt.Errorf("invalid Sandbox cache TTL %v", result.CacheTtl)
-		}
-		ttl := result.CacheTtl.AsDuration()
-		if result.Sandbox == nil {
-			return "", nil, ttl, nil
-		}
-		if result.Sandbox.Uid == "" {
-			return "", nil, 0, fmt.Errorf("empty Sandbox UID in query response")
-		}
-		body, err := anypb.New(result.Sandbox)
-		return result.Sandbox.Uid, body, ttl, err
-	}
 }

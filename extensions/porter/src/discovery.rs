@@ -175,6 +175,12 @@ impl Default for CacheConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum SandboxSource {
+    Xds,
+    Rpc,
+}
+
 pub struct Client {
     query: Option<Arc<sandbox_query::SandboxQuery>>,
     pub(crate) sandbox_mode: bool,
@@ -190,24 +196,22 @@ pub struct Client {
 
 impl Client {
     pub fn new(config: CacheConfig, metrics: Arc<Metrics>, sandbox_mode: bool) -> Arc<Self> {
-        Self::new_with_query(config, metrics, sandbox_mode, None)
+        Self::with_sandbox_source(config, metrics, sandbox_mode.then_some(SandboxSource::Xds))
     }
 
-    pub fn new_with_query(
+    pub fn with_sandbox_source(
         config: CacheConfig,
         metrics: Arc<Metrics>,
-        sandbox_mode: bool,
-        query: Option<TransportConfig>,
+        source: Option<SandboxSource>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            query: query.map(|transport| {
+            query: (source == Some(SandboxSource::Rpc)).then(|| {
                 Arc::new(sandbox_query::SandboxQuery::new(
-                    transport,
                     config.max_entries,
                     metrics.clone(),
                 ))
             }),
-            sandbox_mode,
+            sandbox_mode: source.is_some(),
             state: Mutex::new(State {
                 types: Default::default(),
                 idle: LruCache::unbounded(),
@@ -363,7 +367,12 @@ impl Client {
         request_deadline: Option<Instant>,
     ) -> Result<Arc<View>, DemandError> {
         if !self.uses_ads(kind) {
-            return Ok(self.pin(kind, name, request_deadline).await?.value);
+            return Ok(self
+                .pin_sandbox(name, request_deadline)
+                .await?
+                .with_policy()
+                .await?
+                .value);
         }
         if name.is_empty() || name == "*" {
             return Err(DemandError::InvalidName);
@@ -383,25 +392,23 @@ impl Client {
         self.wait(&mut lease, request_deadline).await
     }
 
-    pub(crate) async fn pin(
+    pub(crate) async fn pin_sandbox(
         self: &Arc<Self>,
-        kind: ResourceKind,
         name: &str,
-        request_deadline: Option<Instant>,
-    ) -> Result<PinnedView, DemandError> {
-        if kind == ResourceKind::Sandbox
-            && let Some(query) = &self.query
-        {
+        deadline: Option<Instant>,
+    ) -> Result<PinnedSandbox, DemandError> {
+        if let Some(query) = &self.query {
             if name.is_empty() || name == "*" {
                 return Err(DemandError::InvalidName);
             }
-            return Ok(PinnedView {
-                value: query.get(name).await?,
-                _lease: None,
-            });
+            return Ok(PinnedSandbox::Query(
+                query.clone(),
+                query.binding(name).await?,
+            ));
         }
-        self.finish_pin(self.acquire(kind, name)?, request_deadline)
+        self.finish_pin(self.acquire(ResourceKind::Sandbox, name)?, deadline)
             .await
+            .map(PinnedSandbox::Ads)
     }
 
     async fn finish_pin(
@@ -578,8 +585,8 @@ impl Client {
     ) -> Result<PinnedRequest, DemandError> {
         if !sandbox.is_empty() && !self.uses_ads(ResourceKind::Sandbox) {
             let (w, s) = tokio::try_join!(
-                self.pin(ResourceKind::Workload, workload, deadline),
-                self.pin(ResourceKind::Sandbox, sandbox, deadline)
+                self.finish_pin(self.acquire(ResourceKind::Workload, workload)?, deadline),
+                self.pin_sandbox(sandbox, deadline)
             )?;
             return Ok(PinnedRequest {
                 workload: w,
@@ -626,7 +633,7 @@ impl Client {
                     self.finish_pin(workload_lease, deadline),
                     self.finish_pin(lease, deadline)
                 )?;
-                (w, Some(s))
+                (w, Some(PinnedSandbox::Ads(s)))
             }
             None => (self.finish_pin(workload_lease, deadline).await?, None),
         };
@@ -702,9 +709,11 @@ impl Client {
                 value: workload_value,
                 _lease: None,
             },
-            sandbox: sandbox_value.map(|value| PinnedView {
-                value,
-                _lease: None,
+            sandbox: sandbox_value.map(|value| {
+                PinnedSandbox::Ads(PinnedView {
+                    value,
+                    _lease: None,
+                })
             }),
             profiles: Some(profiles),
         })
@@ -1095,9 +1104,43 @@ impl Client {
 
 pub(crate) struct PinnedRequest {
     pub workload: PinnedView,
-    pub sandbox: Option<PinnedView>,
+    pub sandbox: Option<PinnedSandbox>,
     /// Present when all dependencies came from one cache publication.
     pub profiles: Option<Vec<Arc<View>>>,
+}
+
+// ADS delivers binding and policy together. Query bindings must pass the
+// request's workload check before fetching policy for the immutable instance.
+pub(crate) enum PinnedSandbox {
+    Ads(PinnedView),
+    Query(
+        Arc<sandbox_query::SandboxQuery>,
+        crate::wire::agentio::sandbox::SandboxBinding,
+    ),
+}
+
+impl PinnedSandbox {
+    pub(crate) fn identifiers(&self) -> (&str, &str) {
+        match self {
+            Self::Ads(pin) => {
+                let View::Sandbox(sandbox) = pin.value.as_ref() else {
+                    unreachable!("typed Sandbox watch")
+                };
+                (&sandbox.uid, &sandbox.workload_uid)
+            }
+            Self::Query(_, binding) => (&binding.uid, &binding.workload_uid),
+        }
+    }
+
+    pub(crate) async fn with_policy(self) -> Result<PinnedView, DemandError> {
+        match self {
+            Self::Ads(pin) => Ok(pin),
+            Self::Query(query, binding) => Ok(PinnedView {
+                value: query.with_policy(binding).await?,
+                _lease: None,
+            }),
+        }
+    }
 }
 
 pub(crate) struct PinnedView {

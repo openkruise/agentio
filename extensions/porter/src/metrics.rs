@@ -88,7 +88,7 @@ impl Metrics {
         );
         registry.register(
             "agentio_porter_sandbox_query",
-            "Sandbox query calls by outcome: cache hit, fetched miss, stale fallback, backoff fast-fail, absent, or error",
+            "Sandbox binding and policy reads by outcome: bound, absent, policy cache hit or miss, or error",
             sandbox_queries.clone(),
         );
         registry.register(

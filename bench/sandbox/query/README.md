@@ -35,7 +35,7 @@ AGENTIO_SANDBOX_BENCH='{"Mode":"xds","Address":"api:9000","Root":"/tmp/ca.crt","
   bash bench/sandbox/query/kind.sh "$cluster" "$bin" snapshot 120s
 ```
 
-The `snapshot` backend precompiles the first 50,000 rows once (override with `QUERY_BENCH_INVENTORY`). Both protocols serve those same published resources. The `db` backend serves unary queries with one indexed SQL read, JSON decode and `CompileSandboxPayload` per lookup. The fixture uses the production delta and unary handlers with TLS and a fixed benchmark bearer identity. It exercises policy resolution inside Porter and EPE. Envoy traffic processing, Kubernetes attestation and control-plane controllers are outside the measurements.
+The `snapshot` backend precompiles the first 50,000 rows once (override with `QUERY_BENCH_INVENTORY`). Both protocols serve those same published resources. The `db` backend reads the indexed UID for each binding query and fetches and compiles the JSON body only on policy queries. The fixture reports binding reads as `gets` and policy reads as `policy_gets`. It uses the production delta and unary handlers with TLS and a fixed benchmark bearer identity. It exercises policy resolution inside Porter and EPE. Envoy traffic processing, Kubernetes attestation and control-plane controllers are outside the measurements.
 
 | Driver field | Meaning |
 | --- | --- |

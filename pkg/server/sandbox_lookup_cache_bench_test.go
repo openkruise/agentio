@@ -26,12 +26,12 @@ import (
 	"github.com/openkruise/agentio/pkg/model"
 )
 
-func benchSandboxRow() *model.Sandbox {
+func benchSandboxRow(instanceUID string) *model.Sandbox {
 	return &model.Sandbox{
 		UID:            "vm:one",
 		Name:           "one",
 		Namespace:      "bench",
-		SourceIdentity: model.SourceIdentity{UID: "src-v1"},
+		SourceIdentity: model.SourceIdentity{UID: instanceUID},
 		Attester:       &model.Attester{WorkloadUID: "host"},
 		Policies: &model.SandboxPolicies{SecurityProfile: &agents.SecurityProfileSpec{
 			Rules: []agents.SecurityRule{{
@@ -49,16 +49,16 @@ func BenchmarkCachingSandboxLookupHit(b *testing.B) {
 	for _, keys := range []int{1, 1000} {
 		b.Run(fmt.Sprintf("Keys%d", keys), func(b *testing.B) {
 			var calls atomic.Int64
-			source := sandboxSourceFunc(func(context.Context, model.ClientScope, string) (*model.Sandbox, error) {
+			source := sandboxSourceFuncs{policy: func(_ context.Context, _ model.ClientScope, instanceUID string) (*model.Sandbox, string, error) {
 				calls.Add(1)
-				return benchSandboxRow(), nil
-			})
-			l := applyOptions([]Option{WithCachingSandboxLookup(source, time.Minute)}).sandboxLookup
+				return benchSandboxRow(instanceUID), "", nil
+			}}
+			l := newSandboxLookup(source, time.Minute)
 			scope := model.ClientScope{Class: model.ClientEPE}
 			names := make([]string, keys)
 			for i := range names {
 				names[i] = fmt.Sprintf("vm:%06d", i)
-				if _, _, err := l.LookupSandbox(b.Context(), scope, names[i]); err != nil {
+				if _, err := l.LookupSandboxPolicy(b.Context(), scope, names[i], ""); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -67,7 +67,7 @@ func BenchmarkCachingSandboxLookupHit(b *testing.B) {
 			b.RunParallel(func(pb *testing.PB) {
 				i := 0
 				for pb.Next() {
-					if _, _, err := l.LookupSandbox(b.Context(), scope, names[i%keys]); err != nil {
+					if _, err := l.LookupSandboxPolicy(b.Context(), scope, names[i%keys], ""); err != nil {
 						b.Fatal(err)
 					}
 					i++
@@ -82,15 +82,15 @@ func BenchmarkCachingSandboxLookupHit(b *testing.B) {
 
 // What the cache saves: one source read plus CompileSandboxPayload per call.
 func BenchmarkSandboxLookupCompile(b *testing.B) {
-	source := sandboxSourceFunc(func(context.Context, model.ClientScope, string) (*model.Sandbox, error) {
-		return benchSandboxRow(), nil
-	})
-	l := applyOptions([]Option{WithSandboxLookup(source)}).sandboxLookup
+	source := sandboxSourceFuncs{policy: func(_ context.Context, _ model.ClientScope, instanceUID string) (*model.Sandbox, string, error) {
+		return benchSandboxRow(instanceUID), "", nil
+	}}
+	l := newSandboxLookup(source, 0)
 	scope := model.ClientScope{Class: model.ClientEPE}
 	b.ReportAllocs()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			if _, _, err := l.LookupSandbox(b.Context(), scope, "vm:one"); err != nil {
+			if _, err := l.LookupSandboxPolicy(b.Context(), scope, "vm:one", ""); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -100,15 +100,15 @@ func BenchmarkSandboxLookupCompile(b *testing.B) {
 // Refresh path: expired entry, source read, compile, and cache insert.
 func BenchmarkCachingSandboxLookupRefresh(b *testing.B) {
 	var calls int
-	source := sandboxSourceFunc(func(context.Context, model.ClientScope, string) (*model.Sandbox, error) {
+	source := sandboxSourceFuncs{policy: func(_ context.Context, _ model.ClientScope, instanceUID string) (*model.Sandbox, string, error) {
 		calls++
-		return benchSandboxRow(), nil
-	})
-	l := applyOptions([]Option{WithCachingSandboxLookup(source, time.Nanosecond)}).sandboxLookup
+		return benchSandboxRow(instanceUID), "", nil
+	}}
+	l := newSandboxLookup(source, time.Nanosecond)
 	scope := model.ClientScope{Class: model.ClientEPE}
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, _, err := l.LookupSandbox(b.Context(), scope, "vm:one"); err != nil {
+		if _, err := l.LookupSandboxPolicy(b.Context(), scope, "vm:one", ""); err != nil {
 			b.Fatal(err)
 		}
 	}

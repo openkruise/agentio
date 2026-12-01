@@ -150,11 +150,7 @@ impl Resolver<'_> {
                 sandbox_lookup = Cow::Owned(format!("{}/{}", source.namespace, source.name));
                 sandbox = match self
                     .client
-                    .pin(
-                        ResourceKind::Sandbox,
-                        &sandbox_lookup,
-                        Some(request_deadline),
-                    )
+                    .pin_sandbox(&sandbox_lookup, Some(request_deadline))
                     .await
                 {
                     Ok(resource) => Some(resource),
@@ -162,17 +158,19 @@ impl Resolver<'_> {
                     Err(error) => return Err(error.into()),
                 };
             }
-            if let Some(resource) = &sandbox {
-                let View::Sandbox(value) = resource.value.as_ref() else {
-                    unreachable!("typed Sandbox watch")
-                };
-                if (!sandbox_id.is_empty() && value.uid != sandbox_id)
-                    || value.workload_uid != source.uid
+            let sandbox = if let Some(resource) = sandbox {
+                let (uid, workload_uid) = resource.identifiers();
+                if (!sandbox_id.is_empty() && uid != sandbox_id)
+                    || workload_uid.is_empty()
+                    || workload_uid != source.uid
                 {
                     debug!(reason = "sandbox_binding_mismatch", "request denied");
                     return Err(ResolveError::Denied);
                 }
-            }
+                Some(resource.with_policy().await?)
+            } else {
+                None
+            };
             let references = if connection_policy {
                 source
                     .profiles

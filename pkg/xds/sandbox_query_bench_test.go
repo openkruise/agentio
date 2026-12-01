@@ -15,6 +15,7 @@
 package xds
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -23,20 +24,22 @@ import (
 	"github.com/openkruise/agentio/pkg/model"
 )
 
-// The full unary path: admission, authentication, scope, snapshot lookup,
-// encode, and unmarshal. Run with GOMAXPROCS=2 to match the bench README.
+// Measures binding RPC admission, authentication, scope and an indexed binding lookup.
 func BenchmarkGetSandbox(b *testing.B) {
 	for _, keys := range []int{1, 1000} {
 		b.Run(fmt.Sprintf("Keys%d", keys), func(b *testing.B) {
-			resources := make([]model.Resource, keys)
+			bindings := make(map[string]*sandboxv1.SandboxBinding, keys)
 			requests := make([]*sandboxv1.GetSandboxRequest, keys)
-			for i := range resources {
+			for i := range keys {
 				name := fmt.Sprintf("uid:%06d", i)
-				resources[i] = sandboxResourceWithAttester(b, name, "host")
+				bindings[name] = &sandboxv1.SandboxBinding{Uid: name, InstanceUid: name, WorkloadUid: "host"}
 				requests[i] = &sandboxv1.GetSandboxRequest{Name: name}
 			}
-			server := newTestServer(b, gatewayScope(), resources, nil)
-			q := server.server.SandboxQuery(nil, nil, 10*time.Second)
+			server := newTestServer(b, gatewayScope(), nil, nil)
+			lookup := sandboxTestLookup{binding: func(_ context.Context, _ model.ClientScope, name string) (*sandboxv1.SandboxBinding, error) {
+				return bindings[name], nil
+			}}
+			q := server.server.SandboxQuery(sandboxTestScope(server.scope), lookup, 10*time.Second)
 			b.ReportAllocs()
 			b.RunParallel(func(pb *testing.PB) {
 				i := 0
