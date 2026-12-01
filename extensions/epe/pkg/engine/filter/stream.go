@@ -54,6 +54,9 @@ type Stream struct {
 
 // StreamRuntime contains observations and data populated or changed during execution.
 type StreamRuntime struct {
+	// PendingRequestHeaders returns the net header changes from preceding request-header actions.
+	// Signers use them to project the outgoing request. Policy inputs still use Request.
+	PendingRequestHeaders func() []HeaderOp `json:"-"`
 	// Upstream changes while routing, then authorization pins the final destination.
 	Upstream *UpstreamTarget
 	Response httpreq.HTTPResponse

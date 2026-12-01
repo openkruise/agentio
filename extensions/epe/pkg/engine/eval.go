@@ -573,23 +573,27 @@ func (e *Engine) walkRequest(ctx context.Context, st *filter.Stream, units []Uni
 	return walk, nil
 }
 
-// streamView exposes the accumulated target without changing the original
-// request tuple. Filters borrow read-only views; only a routing mutation needs
-// a new view. Scan each pending mutation once as the header walk advances.
+// streamView keeps the original request and exposes the preceding actions' changes.
+// Header operations are folded on demand by filters that need the outgoing request.
 func (w *requestWalk) streamView() (*filter.Stream, error) {
+	if w.view != nil && w.viewed == len(w.pending) {
+		return w.view, nil
+	}
 	route, err := foldRouteFrom(w.route, w.pending[w.viewed:])
 	if err != nil {
 		return nil, err
 	}
 	w.viewed = len(w.pending)
-	if w.view == nil || route != w.route {
-		w.view = w.st
+	w.route = route
+	w.view = w.st
+	if len(w.pending) > 0 {
+		view := *w.st
+		pending := w.pending
+		view.PendingRequestHeaders = func() []filter.HeaderOp { return fold(pending) }
 		if route != nil && route.Upstream != nil {
-			view := *w.st
 			view.Upstream = route.Upstream
-			w.view = &view
 		}
-		w.route = route
+		w.view = &view
 	}
 	return w.view, nil
 }

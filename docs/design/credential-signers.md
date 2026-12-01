@@ -54,6 +54,10 @@ Choose exactly one value source. `mustFromJson` rejects invalid JSON; the existi
 - SLS V1 uses `LOG <AccessKeyId>:<Signature>` on `*.log.aliyuncs.com` endpoints.
 - V1-RPC: recognized through query parameters only when the raw query parses and contains non-empty `Signature` and `AccessKeyId` values plus exactly `SignatureMethod=HMAC-SHA1`.
 
+SLS V1 signs the request fields produced by preceding actions in the request-header phase. Complete changes to signed fields and body content before signing, including across matching rules. A callout that reads the request body runs after this phase. Use `set` to replace a signed header. Appending the same value sends it once. Appending a conflicting value follows `failStrategy`.
+
+SLS requires `Date`. When the SDK also sends `x-log-date`, its value supplies the date line and the signer leaves it out of the canonical header block. [SLS common request headers](https://www.alibabacloud.com/help/en/sls/developer-reference/common-request-headers)
+
 `apiKey` is ignored for this signer; use the provider contract's `stsToken` response or the STS Secret fields. Any other Aliyun request format is undetectable and resolves through `failStrategy` before a credential is fetched.
 
 ## Secret references

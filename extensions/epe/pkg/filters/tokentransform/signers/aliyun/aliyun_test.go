@@ -149,7 +149,70 @@ func TestSignResignsSLSV1Request(t *testing.T) {
 			if st.Request.Headers["x-acs-security-token"] != "oldTok" {
 				t.Fatal("signing changed the original request headers")
 			}
+
+			// Python SDK AuthV1 copies the signed date into x-log-date after signing.
+			// HTTP libraries may subsequently replace the standard Date header.
+			st.Request.Headers["x-log-date"] = st.Request.Headers["date"]
+			for _, wireDate := range []string{st.Request.Headers["date"], "Mon, 03 Jun 2024 12:01:05 GMT"} {
+				st.Request.Headers["date"] = wireDate
+				muts, err := signer.Sign(t.Context(), st, nil, nil, stsCred(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(muts) != 1 || !slices.Equal(muts[0].HeaderOps, wantHeaders) {
+					t.Fatalf("Date %q with x-log-date: got %+v, want %+v", wireDate, muts, wantHeaders)
+				}
+			}
 		})
+	}
+}
+
+func TestSLSV1ChecksRewrittenEndpoint(t *testing.T) {
+	st := &filter.Stream{}
+	st.Request.Host = "test-project.cn-hangzhou.log.aliyuncs.com"
+	st.Request.Headers = map[string]string{"authorization": "LOG oldAK:oldSignature"}
+	st.PendingRequestHeaders = func() []filter.HeaderOp {
+		return []filter.HeaderOp{{Kind: filter.HeaderSet, Name: ":authority", Value: "other.example"}}
+	}
+	if _, err := New().WantsBody(st); err == nil {
+		t.Fatal("accepted an SLS request rewritten to a different service")
+	}
+}
+
+func TestSLSV1AppendedContentType(t *testing.T) {
+	st := &filter.Stream{}
+	st.Request.Method = "POST"
+	st.Request.Host = "demo.cn-hangzhou.log.aliyuncs.com"
+	st.Request.Path = "/logstores/test-store/logs"
+	st.Request.Headers = map[string]string{
+		"authorization":         "LOG oldAK:oldSignature",
+		"content-md5":           "0590DA3F280FBFCC3605C94C9E2BF646",
+		"content-type":          "application/json",
+		"date":                  "Mon, 03 Jun 2024 12:01:00 GMT",
+		"x-log-apiversion":      "0.6.0",
+		"x-log-bodyrawsize":     "66",
+		"x-log-signaturemethod": "hmac-sha1",
+	}
+	op := filter.HeaderOp{Kind: filter.HeaderAdd, Name: "content-type", Value: "application/json"}
+	st.PendingRequestHeaders = func() []filter.HeaderOp { return []filter.HeaderOp{op} }
+
+	signer := New()
+	muts, err := signer.Sign(t.Context(), st, nil, nil, stsCred(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []filter.HeaderOp{
+		{Kind: filter.HeaderSet, Name: "Authorization", Value: "LOG newAK:mPiMOv4Dre0iSwLEsP8181kJAKo="},
+		{Kind: filter.HeaderSet, Name: "x-acs-security-token", Value: "newTok"},
+		{Kind: filter.HeaderSet, Name: "content-type", Value: "application/json"},
+	}
+	if len(muts) != 1 || !slices.Equal(muts[0].HeaderOps, want) {
+		t.Fatalf("mutations = %+v, want %+v", muts, want)
+	}
+
+	op.Value = "text/plain"
+	if _, err := signer.WantsBody(st); err == nil || !strings.Contains(err.Error(), "conflicting values") {
+		t.Fatalf("conflicting Content-Type values: got %v", err)
 	}
 }
 

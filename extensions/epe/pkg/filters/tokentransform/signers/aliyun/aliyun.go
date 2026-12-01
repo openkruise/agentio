@@ -21,6 +21,8 @@ package aliyun
 import (
 	"context"
 	"fmt"
+	"maps"
+	"strings"
 
 	log "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -49,12 +51,11 @@ func (s *Signer) Kind() tokentransform.CredentialKind { return tokentransform.Cr
 // request ineligible (resolved through FailStrategy by the filter); a
 // body-consuming scheme (V1-RPC POST) defers signing to the body phase.
 func (s *Signer) WantsBody(st *filter.Stream) (bool, error) {
-	snap := snapshotFromStream(st)
-	version := sign.Detect(snap)
-	if version == sign.SignatureUnknown {
-		return false, fmt.Errorf("aliyunsts: cannot detect Aliyun signature version on this request")
+	req, err := requestToSign(st)
+	if err != nil {
+		return false, err
 	}
-	return sign.NeedsBody(version, snap.Method, snap.Headers), nil
+	return sign.NeedsBody(req.version, req.Method, req.Headers), nil
 }
 
 // Sign re-detects the scheme (the body may have arrived since the
@@ -67,18 +68,17 @@ func (s *Signer) Sign(
 	cred tokentransform.Credential,
 	_ any,
 ) ([]filter.Mutation, error) {
-	snap := snapshotFromStream(st)
-	version := sign.Detect(snap)
-	if version == sign.SignatureUnknown {
-		return nil, fmt.Errorf("aliyunsts: cannot detect Aliyun signature version on this request")
+	req, err := requestToSign(st)
+	if err != nil {
+		return nil, err
 	}
-	if sign.NeedsBody(version, snap.Method, snap.Headers) {
+	if sign.NeedsBody(req.version, req.Method, req.Headers) {
 		if len(body) == 0 {
 			return nil, fmt.Errorf("aliyunsts: V1-RPC POST requires request body, but body was not delivered")
 		}
-		snap.Body = body
+		req.Body = body
 	}
-	res, err := s.resigner.Resign(version, snap, sign.Triplet{
+	res, err := s.resigner.Resign(req.version, req.RequestSnapshot, sign.Triplet{
 		AccessKeyID:     cred.AccessKeyID,
 		AccessKeySecret: cred.AccessKeySecret,
 		SecurityToken:   cred.SecurityToken,
@@ -86,10 +86,61 @@ func (s *Signer) Sign(
 	if err != nil {
 		return nil, fmt.Errorf("aliyunsts: resign: %w", err)
 	}
-	if version == sign.SignatureSLSV1 {
+	if req.version == sign.SignatureSLSV1 {
+		res.SetHeaders = append(res.SetHeaders, req.singleValueHeaders...)
 		log.FromContext(ctx).V(logging.DEBUG).Info("SLS V1 request re-signed")
 	}
 	return buildMutations(res), nil
+}
+
+type signingRequest struct {
+	*sign.RequestSnapshot
+	version            sign.SignatureVersion
+	singleValueHeaders []sign.HeaderKV
+}
+
+func requestToSign(st *filter.Stream) (signingRequest, error) {
+	snap := snapshotFromStream(st)
+	req := signingRequest{RequestSnapshot: snap, version: sign.Detect(snap)}
+	if req.version == sign.SignatureUnknown {
+		return req, fmt.Errorf("aliyunsts: cannot detect Aliyun signature version on this request")
+	}
+	if req.version != sign.SignatureSLSV1 || st.PendingRequestHeaders == nil {
+		return req, nil
+	}
+
+	ops := st.PendingRequestHeaders()
+	if len(ops) == 0 {
+		return req, nil
+	}
+	target := filter.RequestAfterMutations(st.Request, ops)
+	snap.Host, snap.Method = target.Host, target.Method
+	snap.Headers = maps.Clone(target.Headers)
+	for _, op := range ops {
+		name := strings.ToLower(op.Name)
+		if op.Kind == filter.HeaderRemove {
+			delete(snap.Headers, name)
+			continue
+		}
+		prior, exists := snap.Headers[name]
+		if op.Kind == filter.HeaderAdd && exists && sign.SLSV1UsesRequestHeader(name) {
+			// A LOG signing field has one value. Emit an explicit set so every
+			// transport sends the value we sign, even when a callout repeats it.
+			if prior != op.Value {
+				return req, fmt.Errorf("aliyunsts: conflicting values for SLS V1 signing header %q", name)
+			}
+			req.singleValueHeaders = append(req.singleValueHeaders, sign.HeaderKV{Name: name, Value: prior})
+		}
+		snap.Headers[name] = op.Value
+		if name == ":path" {
+			snap.Path, snap.RawQuery, _ = strings.Cut(op.Value, "?")
+		}
+	}
+	// A policy rewrite must still target an SLS endpoint before credentials are fetched.
+	if sign.Detect(snap) != req.version {
+		return req, fmt.Errorf("aliyunsts: rewritten request does not use SLS V1 on an SLS endpoint")
+	}
+	return req, nil
 }
 
 func snapshotFromStream(st *filter.Stream) *sign.RequestSnapshot {

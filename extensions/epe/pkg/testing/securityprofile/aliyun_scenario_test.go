@@ -87,6 +87,32 @@ func TestScenario_V3ResignFromSecret(t *testing.T) {
 	}
 }
 
+func TestScenario_SLSV1SignsTransformedHeaders(t *testing.T) {
+	h := New(t, Options{Kube: kube.NewFakeClient(newSTSSecret("test-ns", "sts-creds", "newAK", "newSK", "newTok"))})
+	h.Fixture.ApplyYAML(strings.Replace(stsProfileYAML, "      tokenTransformation:", `      headerManipulation:
+        set:
+        - name: content-type
+          value: application/json
+        remove:
+        - x-log-date
+      tokenTransformation:`, 1))
+
+	const target = "/logstores/test-store/index?type=histogram"
+	request := enginetest.NewRequest("GET", "demo.cn-hangzhou.log.aliyuncs.com", target).
+		Workload("test-ns", "sandbox-pod", map[string]string{"app": "sandbox"}).
+		Header("authorization", "LOG oldAK:oldSignature").
+		Header("date", "Mon, 03 Jun 2024 12:01:00 GMT").
+		Header("x-log-date", "Mon, 03 Jun 2024 12:01:05 GMT").
+		Header("x-log-apiversion", "0.6.0").
+		Header("x-log-bodyrawsize", "0").
+		Header("x-log-signaturemethod", "hmac-sha1")
+	verdict := h.Run(t, request)
+	verdict.RequireHeader(t, "content-type", "application/json")
+	verdict.RequireHeaderRemoved(t, "x-log-date")
+	verdict.RequireHeader(t, "authorization", "LOG newAK:60wIGeuYGpewy6k4xI8dXxq27go=")
+	verdict.RequireHeader(t, "x-acs-security-token", "newTok")
+}
+
 // TestScenario_V1RPCQueryOnlyPOSTResignsWithoutBody proves at wire level
 // that a V1-RPC POST with all parameters in the query string is re-signed
 // in the headers phase without requesting body delivery from Envoy.
