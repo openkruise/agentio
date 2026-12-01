@@ -19,7 +19,7 @@ import (
 )
 
 // Detect identifies the Aliyun signature scheme used to sign req. It
-// inspects the Authorization header first (covers V3, V1-ROA, OSS-V4)
+// inspects the Authorization header first (covers V3, V1-ROA, OSS V4, SLS V1)
 // then falls back to query-string heuristics (V1-RPC). Returns
 // SignatureUnknown when no scheme is recognised; the caller is expected
 // to apply its FailStrategy.
@@ -36,6 +36,14 @@ func Detect(req *RequestSnapshot) SignatureVersion {
 		return SignatureOSSV4
 	case strings.HasPrefix(authz, "acs ") && strings.Contains(authz, ":"):
 		return SignatureV1ROA
+	case strings.HasPrefix(authz, slsV1AuthorizationPrefix):
+		host := strings.ToLower(strings.TrimSuffix(req.Host, "."))
+		subdomain, slsHost := strings.CutSuffix(host, ".log.aliyuncs.com")
+		ak, signature, _ := strings.Cut(authz[len(slsV1AuthorizationPrefix):], ":")
+		if slsHost && subdomain != "" && ak != "" && signature != "" {
+			return SignatureSLSV1
+		}
+		return SignatureUnknown
 	}
 
 	if req.RawQuery != "" {

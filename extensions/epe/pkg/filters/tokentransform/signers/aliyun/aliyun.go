@@ -22,10 +22,13 @@ import (
 	"context"
 	"fmt"
 
+	log "sigs.k8s.io/controller-runtime/pkg/log"
+
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform/signers/aliyun/sign"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
+	"github.com/openkruise/agentio/extensions/epe/pkg/logging"
 )
 
 func init() { tokentransform.RegisterSigner(tokentransform.TypeAliyunSTS, New()) }
@@ -56,7 +59,7 @@ func (s *Signer) WantsBody(st *filter.Stream) (bool, error) {
 
 // Sign re-detects the scheme (the body may have arrived since the
 // headers phase) and re-signs the request.
-func (s *Signer) Sign(_ context.Context, st *filter.Stream, body []byte, _ *inputs.Scope, cred tokentransform.Credential, _ any) ([]filter.Mutation, error) {
+func (s *Signer) Sign(ctx context.Context, st *filter.Stream, body []byte, _ *inputs.Scope, cred tokentransform.Credential, _ any) ([]filter.Mutation, error) {
 	snap := snapshotFromStream(st)
 	version := sign.Detect(snap)
 	if version == sign.SignatureUnknown {
@@ -75,6 +78,9 @@ func (s *Signer) Sign(_ context.Context, st *filter.Stream, body []byte, _ *inpu
 	})
 	if err != nil {
 		return nil, fmt.Errorf("aliyunsts: resign: %w", err)
+	}
+	if version == sign.SignatureSLSV1 {
+		log.FromContext(ctx).V(logging.DEBUG).Info("SLS V1 request re-signed")
 	}
 	return buildMutations(res), nil
 }

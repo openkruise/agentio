@@ -13,7 +13,7 @@
 // limitations under the License.
 // Package sign implements signature recomputation for intercepted
 // Aliyun-SDK egress requests. Each supported signature version (V3,
-// V1-RPC, V1-ROA, OSS-V4) lives in its own file and is dispatched through
+// V1-RPC, V1-ROA, OSS V4, SLS V1) lives in its own file and is dispatched through
 // a single Signer.Resign entry point.
 package sign
 
@@ -71,6 +71,8 @@ const (
 	SignatureV1ROA
 	// SignatureOSSV4 is OSS4-HMAC-SHA256 (OSS V4 SDK default).
 	SignatureOSSV4
+	// SignatureSLSV1 is the Log Service LOG HMAC-SHA1 scheme.
+	SignatureSLSV1
 )
 
 // String returns a human-readable label suitable for logs and metrics.
@@ -84,6 +86,8 @@ func (v SignatureVersion) String() string {
 		return "v1roa"
 	case SignatureOSSV4:
 		return "ossv4"
+	case SignatureSLSV1:
+		return "slsv1"
 	default:
 		return "unknown"
 	}

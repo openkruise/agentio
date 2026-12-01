@@ -172,6 +172,38 @@ func TestDetect(t *testing.T) {
 			want: SignatureV1ROA,
 		},
 		{
+			name: "slsv1 by LOG prefix on an SLS endpoint",
+			req: &RequestSnapshot{
+				Host:    "test-project.cn-hangzhou.LOG.aliyuncs.com.",
+				Headers: map[string]string{"authorization": "LOG AK:Base64Signature=="},
+			},
+			want: SignatureSLSV1,
+		},
+		{
+			name: "LOG outside the SLS endpoint suffix",
+			req: &RequestSnapshot{
+				Host:    "test-project.cn-hangzhou.log.aliyuncs.com.example.org",
+				Headers: map[string]string{"authorization": "LOG AK:Base64Signature=="},
+			},
+			want: SignatureUnknown,
+		},
+		{
+			name: "LOG without a signature",
+			req: &RequestSnapshot{
+				Host:    "test-project.cn-hangzhou.log.aliyuncs.com",
+				Headers: map[string]string{"authorization": "LOG AK:"},
+			},
+			want: SignatureUnknown,
+		},
+		{
+			name: "SLS V4 authorization",
+			req: &RequestSnapshot{
+				Host:    "test-project.cn-hangzhou.log.aliyuncs.com",
+				Headers: map[string]string{"authorization": "SLS4-HMAC-SHA256 Credential=AK, Signature=abc"},
+			},
+			want: SignatureUnknown,
+		},
+		{
 			name: "v1rpc by query params",
 			req: &RequestSnapshot{
 				RawQuery: "Action=DescribeRegions&AccessKeyId=AK&SecurityToken=ST&Signature=abc&SignatureMethod=HMAC-SHA1&SignatureVersion=1.0",
