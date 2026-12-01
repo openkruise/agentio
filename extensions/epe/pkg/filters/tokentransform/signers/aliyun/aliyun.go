@@ -59,7 +59,14 @@ func (s *Signer) WantsBody(st *filter.Stream) (bool, error) {
 
 // Sign re-detects the scheme (the body may have arrived since the
 // headers phase) and re-signs the request.
-func (s *Signer) Sign(ctx context.Context, st *filter.Stream, body []byte, _ *inputs.Scope, cred tokentransform.Credential, _ any) ([]filter.Mutation, error) {
+func (s *Signer) Sign(
+	ctx context.Context,
+	st *filter.Stream,
+	body []byte,
+	_ *inputs.Scope,
+	cred tokentransform.Credential,
+	_ any,
+) ([]filter.Mutation, error) {
 	snap := snapshotFromStream(st)
 	version := sign.Detect(snap)
 	if version == sign.SignatureUnknown {

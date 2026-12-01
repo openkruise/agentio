@@ -86,9 +86,12 @@ func TestSignResignsV3Request(t *testing.T) {
 func TestSignResignsSLSV1Request(t *testing.T) {
 	// Authorization values come from aliyun-log-go-sdk v0.1.132 SignerV1.
 	tests := []struct {
-		name, method, path, rawQuery string
-		headers                      map[string]string
-		wantAuthorization            string
+		name              string
+		method            string
+		path              string
+		rawQuery          string
+		headers           map[string]string
+		wantAuthorization string
 	}{
 		{
 			name:              "GET GetHistograms",
@@ -139,7 +142,8 @@ func TestSignResignsSLSV1Request(t *testing.T) {
 				{Kind: filter.HeaderSet, Name: "Authorization", Value: tt.wantAuthorization},
 				{Kind: filter.HeaderSet, Name: "x-acs-security-token", Value: "newTok"},
 			}
-			if len(muts) != 1 || !slices.Equal(muts[0].HeaderOps, wantHeaders) || muts[0].Body != nil || muts[0].Route != nil {
+			if len(muts) != 1 || !slices.Equal(muts[0].HeaderOps, wantHeaders) || muts[0].Body != nil ||
+				muts[0].Route != nil {
 				t.Fatalf("mutations = %+v, want only header replacements %+v", muts, wantHeaders)
 			}
 			if st.Request.Headers["x-acs-security-token"] != "oldTok" {
