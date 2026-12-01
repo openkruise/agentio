@@ -1120,15 +1120,19 @@ pub(crate) enum PinnedSandbox {
 }
 
 impl PinnedSandbox {
-    pub(crate) fn identifiers(&self) -> (&str, &str) {
+    pub(crate) fn identifiers(&self) -> (&str, &str, &str) {
         match self {
             Self::Ads(pin) => {
                 let View::Sandbox(sandbox) = pin.value.as_ref() else {
                     unreachable!("typed Sandbox watch")
                 };
-                (&sandbox.uid, &sandbox.workload_uid)
+                (&sandbox.uid, &sandbox.workload_uid, "")
             }
-            Self::Query(_, binding) => (&binding.uid, &binding.workload_uid),
+            Self::Query(_, binding) => (
+                &binding.uid,
+                &binding.workload_uid,
+                &binding.workload_instance,
+            ),
         }
     }
 

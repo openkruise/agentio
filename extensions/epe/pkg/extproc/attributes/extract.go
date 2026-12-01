@@ -46,6 +46,7 @@ const (
 	// FilterStateWorkloadNamespace carries the source workload namespace captured on HBONE CONNECT.
 	FilterStateWorkloadNamespace = "filter_state['agentio.workload.namespace']"
 	FilterStateWorkloadUID       = "filter_state['agentio.workload.uid']"
+	FilterStateWorkloadInstance  = "filter_state['agentio.workload.instance']"
 	FilterStateSandboxID         = "filter_state['agentio.sandbox.id']"
 	// AttrSourceAddress is Envoy's standard CEL attribute for the
 	// connection caller (the source workload, from the egress gateway's
@@ -94,6 +95,7 @@ func Extract(
 	}
 	workload := subject.Workload{
 		UID:       extractFilterStateString(attrs, FilterStateWorkloadUID),
+		Instance:  extractFilterStateString(attrs, FilterStateWorkloadInstance),
 		Namespace: workloadNamespace,
 		Name:      workloadName,
 		IP:        extractWorkloadIP(attrs),

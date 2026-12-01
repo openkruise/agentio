@@ -402,6 +402,65 @@ async fn sandbox_connect_checks_the_live_host_before_loading_policy() {
 }
 
 #[tokio::test]
+async fn sandbox_connect_requires_the_bound_workload_instance() {
+    use crate::wire::agentio::sandbox::{GetSandboxResponse, SandboxBinding};
+
+    let query = super::query_tests::QueryFixture::new().await;
+    let mut p = Processor {
+        client: query.client(),
+        authenticator: Arc::new(RuntimeIdentity {
+            delay: Duration::ZERO,
+            failure: None,
+        }),
+        timeout: Duration::from_secs(4),
+        ..processor()
+    };
+    seed(
+        &p.client,
+        ResourceKind::Workload,
+        UID,
+        &["runtime-instance", "/192.0.2.10"],
+        referenced_workload(&[]),
+    );
+    let id = "runtime-sandbox";
+    query.put(
+        id,
+        Sandbox {
+            uid: id.into(),
+            ..inline_sandbox(UID)
+        },
+    );
+    let bind = |host_instance: &str| {
+        query.put_raw(
+            id,
+            GetSandboxResponse {
+                binding: Some(SandboxBinding {
+                    uid: id.into(),
+                    instance_uid: format!("instance-{id}"),
+                    workload_uid: UID.into(),
+                    workload_instance: host_instance.into(),
+                    ..Default::default()
+                }),
+            },
+            None,
+        );
+    };
+    bind("replacement-instance");
+    assert!(!is_allowed(p.handle(request(id)).await.unwrap()));
+    assert_eq!(query.policy_calls(), 0);
+    bind("runtime-instance");
+    assert!(is_allowed(p.handle(request(id)).await.unwrap()));
+    bind("replacement-instance");
+    assert!(!is_allowed(p.handle(request(id)).await.unwrap()));
+    assert_eq!(query.policy_calls(), 1);
+
+    // The native IP/principal path has no authenticated instance evidence.
+    p.authenticator = Arc::new(crate::identity::Native);
+    bind("runtime-instance");
+    assert!(!is_allowed(p.handle(request(id)).await.unwrap()));
+}
+
+#[tokio::test]
 async fn agentgateway_keeps_identity_only_contract() {
     let mut p = processor();
     p.gateway = Gateway::Agentgateway;

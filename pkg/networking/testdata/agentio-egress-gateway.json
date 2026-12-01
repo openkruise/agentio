@@ -1232,6 +1232,7 @@
                         },
                         "requestAttributes": [
                           "request.id",
+                          "filter_state['agentio.workload.instance']",
                           "filter_state['agentio.workload.name']",
                           "filter_state['agentio.workload.namespace']",
                           "filter_state['agentio.workload.uid']",
@@ -1661,6 +1662,7 @@
                         },
                         "requestAttributes": [
                           "request.id",
+                          "filter_state['agentio.workload.instance']",
                           "filter_state['agentio.workload.name']",
                           "filter_state['agentio.workload.namespace']",
                           "filter_state['agentio.workload.uid']",
@@ -2043,6 +2045,18 @@
                       "formatString": {
                         "textFormatSource": {
                           "inlineString": "%FILTER_STATE(agentio.workload.uid:PLAIN)%"
+                        },
+                        "omitEmptyValues": true
+                      },
+                      "sharedWithUpstream": "ONCE",
+                      "skipIfEmpty": true
+                    },
+                    {
+                      "objectKey": "agentio.workload.instance",
+                      "factoryKey": "envoy.hashable_string",
+                      "formatString": {
+                        "textFormatSource": {
+                          "inlineString": "%FILTER_STATE(agentio.workload.instance:PLAIN)%"
                         },
                         "omitEmptyValues": true
                       },

@@ -47,6 +47,9 @@ message SandboxBinding {
   string workload_uid = 3;
   // Opaque policy version, when available. Empty uses the policy response TTL.
   string policy_revision = 4;
+  // Immutable WDS instance alias of the host, when required by the source.
+  // A caller must match this against the authenticated workload instance.
+  string workload_instance = 5;
 }
 
 message GetSandboxPolicyRequest {

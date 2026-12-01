@@ -221,6 +221,7 @@ fn binding(uid: &str, instance: &str, host: &str, revision: &str) -> GetSandboxR
             instance_uid: instance.into(),
             workload_uid: host.into(),
             policy_revision: revision.into(),
+            ..Default::default()
         }),
     }
 }

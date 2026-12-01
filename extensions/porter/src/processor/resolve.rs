@@ -159,10 +159,11 @@ impl Resolver<'_> {
                 };
             }
             let sandbox = if let Some(resource) = sandbox {
-                let (uid, workload_uid) = resource.identifiers();
+                let (uid, workload_uid, host_instance) = resource.identifiers();
                 if (!sandbox_id.is_empty() && uid != sandbox_id)
                     || workload_uid.is_empty()
                     || workload_uid != source.uid
+                    || (!host_instance.is_empty() && instance != Some(host_instance))
                 {
                     debug!(reason = "sandbox_binding_mismatch", "request denied");
                     return Err(ResolveError::Denied);

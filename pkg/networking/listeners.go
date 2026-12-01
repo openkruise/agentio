@@ -709,17 +709,20 @@ func (b *resourceBuilder) extProcFilter(
 	if response := provider.GetResponse(); response != nil {
 		responseMode = headerMode(response.GetHeaderMode(), responseMode)
 	}
+	attributes := append([]string(nil), provider.GetRequest().GetAttributes()...)
 	// Only the primary EPE may publish the authorized upstream target.
 	var metadataOptions *extprocv3.MetadataOptions
 	statPrefix := ""
 	if name == "envoy.filters.http.ext_proc" {
+		if !b.legacyGateway && !slices.Contains(attributes, model.AttributeWorkloadInstance) {
+			attributes = append(attributes, model.AttributeWorkloadInstance)
+		}
 		metadataOptions = &extprocv3.MetadataOptions{
 			ReceivingNamespaces: &extprocv3.MetadataOptions_MetadataNamespaces{Untyped: []string{"agentio.route"}},
 		}
 	} else {
 		statPrefix = name
 	}
-	attributes := append([]string(nil), provider.GetRequest().GetAttributes()...)
 	for _, attribute := range []string{model.AttributeWorkloadName, model.AttributeWorkloadNamespace, model.AttributeWorkloadUID, "filter_state['sandbox.labels']", "source.address", "destination.address", "destination.port"} {
 		if b.legacyGateway &&
 			(attribute == model.AttributeWorkloadUID || attribute == "filter_state['sandbox.labels']") {
@@ -821,7 +824,7 @@ func connectWorkloadFilter() *hcmv3.HttpFilter {
 		metadata string
 		factory  string
 	}{
-		{"agentio.workload.instance", "workload:uid", "envoy.hashable_string"},
+		{model.FilterStateWorkloadInstance, "workload:uid", "envoy.hashable_string"},
 		{model.FilterStateSandboxID, "sandbox:id", "envoy.hashable_string"},
 	} {
 		config.OnRequestHeaders = append(config.OnRequestHeaders, &setstatecommonv3.FilterStateValue{
@@ -1082,7 +1085,7 @@ func buildRelayDownstreamFilter(factory, peerPrincipal, localPrincipal string) *
 		for _, key := range []string{
 			model.FilterStateSandboxID, "sandbox.token", "agentio.sandbox.metadata",
 			model.FilterStateWorkloadName, model.FilterStateWorkloadNamespace,
-			model.FilterStateWorkloadUID, model.FilterStateConnectionPolicyHash,
+			model.FilterStateWorkloadUID, model.FilterStateWorkloadInstance, model.FilterStateConnectionPolicyHash,
 		} {
 			downstreamRelayKeys = append(downstreamRelayKeys, struct {
 				key     string

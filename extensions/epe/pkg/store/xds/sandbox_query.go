@@ -156,6 +156,9 @@ func (s *Store) acquireRPCProfiles(
 	if subj.Workload.UID == "" || binding.WorkloadUid != subj.Workload.UID {
 		return nil, nil, fmt.Errorf("Sandbox %q is not hosted by workload %q", binding.Uid, subj.Workload.UID)
 	}
+	if binding.WorkloadInstance != "" && binding.WorkloadInstance != subj.Workload.Instance {
+		return nil, nil, fmt.Errorf("Sandbox %q is not hosted by workload instance %q", binding.Uid, subj.Workload.Instance)
+	}
 	policy, releasePolicy, err := s.cache.Get(ctx, sandboxPolicyType, sandboxPolicyName(binding))
 	if err != nil {
 		return nil, nil, err

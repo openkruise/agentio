@@ -145,13 +145,14 @@ func TestEPEAcquiresInlinePolicyOverRPC(t *testing.T) {
 		bindings: map[string]*sandboxv1.SandboxBinding{},
 		policies: map[string]*sandboxv1.GetSandboxPolicyResponse{},
 	}
-	setBinding := func(instance, host, revision string) {
+	setBinding := func(instance, host, hostInstance, revision string) {
 		t.Helper()
 		binding := &sandboxv1.SandboxBinding{
-			Uid:            "sandbox",
-			InstanceUid:    instance,
-			WorkloadUid:    host,
-			PolicyRevision: revision,
+			Uid:              "sandbox",
+			InstanceUid:      instance,
+			WorkloadUid:      host,
+			WorkloadInstance: hostInstance,
+			PolicyRevision:   revision,
 		}
 		lookup.mu.Lock()
 		defer lookup.mu.Unlock()
@@ -181,7 +182,7 @@ func TestEPEAcquiresInlinePolicyOverRPC(t *testing.T) {
 			PolicyRevision: revision,
 		}
 	}
-	setBinding("first", "work", "r1")
+	setBinding("first", "work", "", "r1")
 	setPolicy("first", "r1")
 	g := grpc.NewServer()
 	sandboxv1.RegisterSandboxQueryServiceServer(g, cp.SandboxQuery(resolveScope, lookup, time.Minute))
@@ -259,6 +260,17 @@ func TestEPEAcquiresInlinePolicyOverRPC(t *testing.T) {
 		t.Fatalf("hot explicit/alias: binding %d, policy %d", lookup.reads.Load(), lookup.policyReads.Load())
 	}
 	resolve("wrong-uid", "", true)
+	// A second HTTP request on the old tunnel must check the new host instance,
+	// even when the WDS name, Sandbox instance, revision and cached policy match.
+	subj.Workload.Instance = "workload/kubernetes/test/pod-1"
+	setBinding("first", "work", subj.Workload.Instance, "r1")
+	resolve("sandbox", "first", false)
+	setBinding("first", "work", "workload/kubernetes/test/pod-2", "r1")
+	resolve("sandbox", "", true)
+	subj.Workload.Instance = ""
+	resolve("", "", true)
+	subj.Workload.Instance = "workload/kubernetes/test/pod-2"
+	resolve("", "first", false)
 	// Let a lookup that captured the old host reply after a later connection.
 	captured, deliver := make(chan struct{}), make(chan struct{})
 	lookup.mu.Lock()
@@ -282,7 +294,7 @@ func TestEPEAcquiresInlinePolicyOverRPC(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	setBinding("first", "other", "r1")
+	setBinding("first", "other", "", "r1")
 	_, migrationErr := matcher.ResolveProfiles(ctx, oldSubject)
 	close(deliver)
 	if migrationErr == nil || !strings.Contains(migrationErr.Error(), "not hosted") {
@@ -296,14 +308,14 @@ func TestEPEAcquiresInlinePolicyOverRPC(t *testing.T) {
 		t.Fatal("wrong host fetched a policy")
 	}
 	// Both revision and instance changes bypass a hot policy.
-	setBinding("first", "work", "r2")
+	setBinding("first", "work", "", "r2")
 	resolve("sandbox", "", true)
 	setPolicy("first", "r2")
 	updated := resolve("sandbox", "first", false)
 	if updated == original || updated.Spec.Rules[0].Name != "r2" {
 		t.Fatal("new revision used previous rules")
 	}
-	setBinding("second", "work", "r2")
+	setBinding("second", "work", "", "r2")
 	resolve("", "", true) // The policy instance disappeared after the alias lookup.
 	setPolicy("second", "r2")
 	resolve("", "second", false)
@@ -314,14 +326,14 @@ func TestEPEAcquiresInlinePolicyOverRPC(t *testing.T) {
 	lookup.mu.Unlock()
 	resolve("sandbox", "", true)
 	resolve("", "", false)
-	setBinding("second", "work", "r2")
+	setBinding("second", "work", "", "r2")
 	resolve("", "second", false)
 	lookup.mu.Lock()
 	lookup.bindingErr = status.Error(codes.Unavailable, "lookup unavailable")
 	lookup.mu.Unlock()
 	resolve("sandbox", "", true)
 	resolve("", "", true)
-	if b, p := lookup.reads.Load(), lookup.policyReads.Load(); b != 17 || p != 5 {
-		t.Fatalf("binding/policy reads = %d/%d, want 17/5", b, p)
+	if b, p := lookup.reads.Load(), lookup.policyReads.Load(); b != 21 || p != 5 {
+		t.Fatalf("binding/policy reads = %d/%d, want 21/5", b, p)
 	}
 }

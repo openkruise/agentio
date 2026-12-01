@@ -25,6 +25,7 @@ const (
 	FilterStateOuterSNI          = "agentio.tls.outer_sni"
 	FilterStateDenialReason      = "agentio.egress.denial_reason"
 	FilterStateWorkloadUID       = "agentio.workload.uid"
+	FilterStateWorkloadInstance  = "agentio.workload.instance"
 	FilterStateWorkloadName      = "agentio.workload.name"
 	FilterStateWorkloadNamespace = "agentio.workload.namespace"
 	FilterStateSandboxID         = "agentio.sandbox.id"
@@ -43,6 +44,7 @@ const (
 const (
 	ExtProcAttributesKey       = "envoy.filters.http.ext_proc"
 	AttributeWorkloadUID       = "filter_state['" + FilterStateWorkloadUID + "']"
+	AttributeWorkloadInstance  = "filter_state['" + FilterStateWorkloadInstance + "']"
 	AttributeWorkloadName      = "filter_state['" + FilterStateWorkloadName + "']"
 	AttributeWorkloadNamespace = "filter_state['" + FilterStateWorkloadNamespace + "']"
 	AttributeRouteUpstream     = "filter_state['" + FilterStateRouteUpstream + "']"

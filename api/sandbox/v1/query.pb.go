@@ -137,8 +137,11 @@ type SandboxBinding struct {
 	WorkloadUid string `protobuf:"bytes,3,opt,name=workload_uid,json=workloadUid,proto3" json:"workload_uid,omitempty"`
 	// Opaque policy version, when available. Empty uses the policy response TTL.
 	PolicyRevision string `protobuf:"bytes,4,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Immutable WDS instance alias of the host, when required by the source.
+	// A caller must match this against the authenticated workload instance.
+	WorkloadInstance string `protobuf:"bytes,5,opt,name=workload_instance,json=workloadInstance,proto3" json:"workload_instance,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *SandboxBinding) Reset() {
@@ -195,6 +198,13 @@ func (x *SandboxBinding) GetWorkloadUid() string {
 func (x *SandboxBinding) GetPolicyRevision() string {
 	if x != nil {
 		return x.PolicyRevision
+	}
+	return ""
+}
+
+func (x *SandboxBinding) GetWorkloadInstance() string {
+	if x != nil {
+		return x.WorkloadInstance
 	}
 	return ""
 }
@@ -322,12 +332,13 @@ const file_api_sandbox_v1_query_proto_rawDesc = "" +
 	"\x11GetSandboxRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"O\n" +
 	"\x12GetSandboxResponse\x129\n" +
-	"\abinding\x18\x01 \x01(\v2\x1f.agentio.sandbox.SandboxBindingR\abinding\"\x91\x01\n" +
+	"\abinding\x18\x01 \x01(\v2\x1f.agentio.sandbox.SandboxBindingR\abinding\"\xbe\x01\n" +
 	"\x0eSandboxBinding\x12\x10\n" +
 	"\x03uid\x18\x01 \x01(\tR\x03uid\x12!\n" +
 	"\finstance_uid\x18\x02 \x01(\tR\vinstanceUid\x12!\n" +
 	"\fworkload_uid\x18\x03 \x01(\tR\vworkloadUid\x12'\n" +
-	"\x0fpolicy_revision\x18\x04 \x01(\tR\x0epolicyRevision\"e\n" +
+	"\x0fpolicy_revision\x18\x04 \x01(\tR\x0epolicyRevision\x12+\n" +
+	"\x11workload_instance\x18\x05 \x01(\tR\x10workloadInstance\"e\n" +
 	"\x17GetSandboxPolicyRequest\x12!\n" +
 	"\finstance_uid\x18\x01 \x01(\tR\vinstanceUid\x12'\n" +
 	"\x0fpolicy_revision\x18\x02 \x01(\tR\x0epolicyRevision\"\xb1\x01\n" +
