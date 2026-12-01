@@ -1,0 +1,195 @@
+// Copyright 2026 The Kruise Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package dns
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestPoolIsolationAndNormalization(t *testing.T) {
+	var calls atomic.Int32
+	pool, err := NewPool(LookupFunc(func(_ context.Context, _ string, family Family) (LookupResult, error) {
+		id := calls.Add(1)
+		address := netip.AddrFrom4([4]byte{192, 0, 2, byte(id)})
+		if family == IPv6Only {
+			address = netip.MustParseAddr("2001:db8::1")
+		}
+		return LookupResult{Addresses: []netip.Addr{address}, TTL: time.Minute}, nil
+	}), time.Second, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	first, err := pool.Resolve(ctx, "tenant-a", "kruise:a", "Example.COM.", IPv4Only)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []poolKey{
+		{tenant: "tenant-a", sandbox: "kruise:a", host: "example.com", family: IPv4Only},
+		{tenant: "tenant-b", sandbox: "kruise:a", host: "example.com", family: IPv4Only},
+		{tenant: "tenant-a", sandbox: "kruise:b", host: "example.com", family: IPv4Only},
+		{tenant: "tenant-a", sandbox: "kruise:a", host: "other.example", family: IPv4Only},
+		{tenant: "tenant-a", sandbox: "kruise:a", host: "example.com", family: IPv6Only},
+	} {
+		result, err := pool.Resolve(ctx, query.tenant, query.sandbox, query.host, query.family)
+		if err != nil || len(result.Addresses) != 1 {
+			t.Fatalf("resolve %+v: %+v, %v", query, result, err)
+		}
+	}
+	if calls.Load() != 5 {
+		t.Fatalf("upstream calls = %d, want 5 independent keys", calls.Load())
+	}
+	first.Addresses[0] = netip.MustParseAddr("192.0.2.99")
+	got, err := pool.Resolve(ctx, "tenant-a", "kruise:a", "example.com", IPv4Only)
+	if err != nil || got.Addresses[0].String() != "192.0.2.1" || !got.ExpiresAt.Equal(first.ExpiresAt) {
+		t.Fatalf("cache ownership/deadline changed: %+v, %v", got, err)
+	}
+}
+
+func TestPoolTTLAndNegativeAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer LookupResult
+		wait   time.Duration
+		calls  int32
+	}{
+		{"positive", LookupResult{Addresses: []netip.Addr{netip.MustParseAddr("192.0.2.1")}, TTL: time.Minute}, 0, 1},
+		{"nxdomain", LookupResult{NameError: true, TTL: time.Minute}, 0, 1},
+		{"nodata", LookupResult{TTL: time.Minute}, 0, 1},
+		{"zero ttl", LookupResult{}, 0, 2},
+		{"expired", LookupResult{TTL: 10 * time.Millisecond}, 20 * time.Millisecond, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			pool, err := NewPool(LookupFunc(func(context.Context, string, Family) (LookupResult, error) {
+				calls.Add(1)
+				return tc.answer, nil
+			}), time.Second, 8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range 2 {
+				if i == 1 && tc.wait > 0 {
+					time.Sleep(tc.wait)
+				}
+				result, err := pool.Resolve(t.Context(), "", "a", "example.com", IPv4Only)
+				if err != nil || result.NameError != tc.answer.NameError {
+					t.Fatalf("resolve: %+v, %v", result, err)
+				}
+			}
+			if calls.Load() != tc.calls {
+				t.Fatalf("calls = %d, want %d", calls.Load(), tc.calls)
+			}
+		})
+	}
+}
+
+func TestPoolCoalescingAndCancellation(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	pool, err := NewPool(LookupFunc(func(ctx context.Context, _ string, _ Family) (LookupResult, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+		}
+		select {
+		case <-release:
+			return LookupResult{TTL: time.Minute}, nil
+		case <-ctx.Done():
+			return LookupResult{}, ctx.Err()
+		}
+	}), time.Second, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := pool.Resolve(ctx, "", "a", "example.com", IPv4Only)
+		done <- err
+	}()
+	<-started
+	var workers sync.WaitGroup
+	for range 32 {
+		workers.Go(func() {
+			if _, err := pool.Resolve(t.Context(), "", "a", "example.com", IPv4Only); err != nil {
+				t.Errorf("shared lookup: %v", err)
+			}
+		})
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled caller: %v", err)
+	}
+	close(release)
+	workers.Wait()
+	if calls.Load() != 1 {
+		t.Fatalf("upstream calls = %d, want 1", calls.Load())
+	}
+}
+
+func TestPoolEvictionFailuresAndValidation(t *testing.T) {
+	var calls atomic.Int32
+	fail := false
+	pool, err := NewPool(LookupFunc(func(context.Context, string, Family) (LookupResult, error) {
+		calls.Add(1)
+		if fail {
+			return LookupResult{}, errors.New("upstream failed")
+		}
+		return LookupResult{TTL: time.Minute}, nil
+	}), time.Second, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sandbox := range []string{"a", "b", "a"} {
+		if _, err := pool.Resolve(t.Context(), "", sandbox, "example.com", IPv4Only); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls.Load() != 3 || pool.cache.Len() != 1 {
+		t.Fatalf("bounded LRU: calls %d, size %d", calls.Load(), pool.cache.Len())
+	}
+	fail = true
+	for range 2 {
+		if _, err := pool.Resolve(t.Context(), "", "c", "example.com", IPv4Only); err == nil {
+			t.Fatal("upstream error was swallowed")
+		}
+	}
+	if calls.Load() != 5 {
+		t.Fatal("upstream errors were cached")
+	}
+	for _, query := range []poolKey{
+		{sandbox: "", host: "example.com", family: IPv4Only},
+		{sandbox: "a", host: "*.example.com", family: IPv4Only},
+		{sandbox: "a", host: "example.com", family: Family(99)},
+	} {
+		if _, err := pool.Resolve(t.Context(), query.tenant, query.sandbox, query.host, query.family); err == nil {
+			t.Fatalf("accepted invalid query: %+v", query)
+		}
+	}
+	if calls.Load() != 5 {
+		t.Fatal("invalid query reached upstream")
+	}
+}
+
+func TestPoolLookupTimeout(t *testing.T) {
+	pool, err := NewPool(LookupFunc(func(ctx context.Context, _ string, _ Family) (LookupResult, error) {
+		<-ctx.Done()
+		return LookupResult{}, ctx.Err()
+	}), 10*time.Millisecond, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Resolve(t.Context(), "", "a", "example.com", IPv4Only); !errors.Is(
+		err,
+		context.DeadlineExceeded,
+	) {
+		t.Fatalf("upstream deadline: %v", err)
+	}
+}

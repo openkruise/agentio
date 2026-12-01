@@ -1,0 +1,60 @@
+// Copyright 2026 The Kruise Authors
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package agentio.dns.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/openkruise/agentio/api/dns/v1;dnsv1";
+
+// DNSService resolves exact hostnames in a sandbox's DNS pool.
+service DNSService {
+  rpc Resolve(ResolveRequest) returns (ResolveResponse);
+}
+
+message SandboxIdentity {
+  // Stable, case-sensitive Sandbox.uid (for example kruise:instance-id).
+  string uid = 1;
+  // Optional namespace for sandbox identities; empty selects the default tenant.
+  string tenant_id = 2;
+}
+
+enum AddressFamily {
+  DUAL_STACK = 0;
+  IPV4_ONLY = 1;
+  IPV6_ONLY = 2;
+}
+
+message ResolveRequest {
+  SandboxIdentity sandbox = 1;
+  // Exact ASCII DNS hostname. Case and a final dot are normalized.
+  string hostname = 2;
+  AddressFamily family = 3;
+}
+
+enum ResolveErrorCode {
+  RESOLVE_ERROR_CODE_UNSPECIFIED = 0;
+  // NXDOMAIN. Uses upstream negative-cache TTL.
+  NAME_NOT_FOUND = 1;
+  // This family failed while another returned usable addresses. Not cached.
+  LOOKUP_FAILED = 2;
+}
+
+message ResolveError {
+  // Present for LOOKUP_FAILED. NAME_NOT_FOUND applies to the name.
+  optional AddressFamily family = 1;
+  string message = 2;
+  ResolveErrorCode code = 3;
+}
+
+message ResolveResponse {
+  // A/AAAA addresses, preserving the upstream answer order.
+  repeated string addresses = 1;
+  // Absolute expiration; cache hits never extend this deadline.
+  google.protobuf.Timestamp expires_at = 2;
+  // NXDOMAIN or a partial family failure. Complete positive answers and NODATA omit it.
+  // Complete lookup failures use RPC status.
+  ResolveError error = 4;
+}

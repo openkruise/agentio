@@ -1,0 +1,17 @@
+ARG GO_VERSION=1.26.8
+FROM golang:${GO_VERSION} AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY api/dns ./api/dns
+COPY pkg/cache ./pkg/cache
+COPY pkg/dns ./pkg/dns
+COPY cmd/dns-server ./cmd/dns-server
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -o /dns-server ./cmd/dns-server
+
+FROM scratch
+COPY --from=build /dns-server /usr/local/bin/dns-server
+USER 65532:65532
+EXPOSE 8053
+ENTRYPOINT ["/usr/local/bin/dns-server"]

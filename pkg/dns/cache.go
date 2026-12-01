@@ -75,7 +75,8 @@ func (c *resolutionCache) store(key cacheKey, result Result, revision uint64) Re
 	if addresses, ok := c.records[key.host]; ok {
 		return customResult(addresses, key.family)
 	}
-	if c.dns != nil && c.revision == revision && len(result.Addresses) > 0 {
+	if c.dns != nil && c.revision == revision && len(result.Addresses) > 0 &&
+		result.IPv4Error == "" && result.IPv6Error == "" {
 		cached := result
 		cached.Addresses = slices.Clone(result.Addresses)
 		c.dns.SetWithExpiration(key, cached, result.ExpiresAt)

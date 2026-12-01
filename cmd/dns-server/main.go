@@ -1,0 +1,80 @@
+// Copyright 2026 The Kruise Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	healthv1 "google.golang.org/grpc/health/grpc_health_v1"
+
+	dnsv1 "github.com/openkruise/agentio/api/dns/v1"
+	"github.com/openkruise/agentio/pkg/dns"
+	dnsserver "github.com/openkruise/agentio/pkg/dns/server"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	if err := run(ctx); err != nil {
+		slog.Error("DNS server failed", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context) error {
+	listen := flag.String("listen", ":8053", "gRPC listen address")
+	upstream := flag.String("upstream", "", "comma-separated DNS IP:port servers; empty uses resolv.conf")
+	timeout := flag.Duration("lookup-timeout", time.Second, "total upstream lookup deadline")
+	capacity := flag.Int("cache-capacity", 100000, "maximum cached sandbox/hostname/family entries")
+	flag.Parse()
+	if *timeout <= 0 {
+		return fmt.Errorf("lookup-timeout must be positive")
+	}
+	var servers []string
+	if *upstream != "" {
+		for address := range strings.SplitSeq(*upstream, ",") {
+			address = strings.TrimSpace(address)
+			host, port, err := net.SplitHostPort(address)
+			if err != nil || net.ParseIP(host) == nil || port == "" {
+				return fmt.Errorf("upstream must contain DNS IP:port endpoints: %q", address)
+			}
+			servers = append(servers, address)
+		}
+	}
+	pool, err := dns.NewPool(dns.NewTransport(servers, *timeout), *timeout, *capacity)
+	if err != nil {
+		return err
+	}
+	listener, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+	server := grpc.NewServer()
+	dnsv1.RegisterDNSServiceServer(server, dnsserver.New(pool))
+	status := health.NewServer()
+	status.SetServingStatus("", healthv1.HealthCheckResponse_SERVING)
+	status.SetServingStatus(dnsv1.DNSService_ServiceDesc.ServiceName, healthv1.HealthCheckResponse_SERVING)
+	healthv1.RegisterHealthServer(server, status)
+	go func() {
+		<-ctx.Done()
+		status.Shutdown()
+		timer := time.AfterFunc(5*time.Second, server.Stop)
+		defer timer.Stop()
+		server.GracefulStop()
+	}()
+	slog.Info("DNS gRPC server listening", "address", listener.Addr(), "upstream", servers,
+		"cacheCapacity", *capacity)
+	return server.Serve(listener)
+}
