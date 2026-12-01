@@ -88,7 +88,7 @@ func run() error {
 			host = fmt.Sprintf("host-%d.bench.test", i / *sandboxes)
 		}
 		queries[i] = &dnsv1.ResolveRequest{
-			Sandbox:  &dnsv1.SandboxIdentity{TenantId: "benchmark", Uid: fmt.Sprintf("kruise:%d", i%*sandboxes)},
+			Sandbox:  &dnsv1.SandboxIdentity{Uid: fmt.Sprintf("kruise:%d", i%*sandboxes)},
 			Hostname: host,
 			Family:   dnsv1.AddressFamily(*family),
 		}

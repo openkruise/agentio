@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -34,23 +35,23 @@ type Server struct {
 	pool *dns.Pool
 }
 
-// New uses the supplied sandbox-scoped pool.
+// New uses the supplied DNS pool.
 func New(pool *dns.Pool) *Server { return &Server{pool: pool} }
 
 // Resolve validates the RPC boundary and preserves DNS negative-answer semantics.
 func (s *Server) Resolve(ctx context.Context, request *dnsv1.ResolveRequest) (*dnsv1.ResolveResponse, error) {
-	if request.GetSandbox().GetUid() == "" {
-		return nil, status.Error(codes.InvalidArgument, dns.ErrInvalidSandbox.Error())
+	// The sandbox UID identifies its private cache scope.
+	cacheScope := request.GetSandbox().GetUid()
+	if strings.TrimSpace(cacheScope) == "" {
+		return nil, status.Error(codes.InvalidArgument, "sandbox UID is required")
 	}
 	if request.GetFamily() < dnsv1.AddressFamily_DUAL_STACK || request.GetFamily() > dnsv1.AddressFamily_IPV6_ONLY {
 		return nil, status.Error(codes.InvalidArgument, dns.ErrInvalidFamily.Error())
 	}
-	sandbox := request.GetSandbox()
-	result, err := s.pool.Resolve(ctx, sandbox.GetTenantId(), sandbox.GetUid(),
-		request.GetHostname(), dns.Family(request.GetFamily()))
+	result, err := s.pool.Resolve(ctx, cacheScope, request.GetHostname(), dns.Family(request.GetFamily()))
 	if err != nil {
 		switch {
-		case errors.Is(err, dns.ErrInvalidHost), errors.Is(err, dns.ErrInvalidSandbox):
+		case errors.Is(err, dns.ErrInvalidHost):
 			return nil, status.Error(codes.InvalidArgument, err.Error())
 		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			return nil, status.FromContextError(err).Err()

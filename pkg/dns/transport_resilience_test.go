@@ -104,7 +104,7 @@ func TestDualStackPartialFailureAndRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 				client := NewClient(transport, 100*time.Millisecond)
-				result, err := pool.Resolve(t.Context(), "", "a", "example.com", DualStack)
+				result, err := pool.Resolve(t.Context(), "a", "example.com", DualStack)
 				if err != nil || len(result.Addresses) != 1 || result.NameError || !result.ExpiresAt.After(time.Now()) {
 					t.Fatalf("partial pool answer: %+v, %v", result, err)
 				}
@@ -121,7 +121,7 @@ func TestDualStackPartialFailureAndRecovery(t *testing.T) {
 					t.Fatal("partial answer was cached")
 				}
 				recovered.Store(true)
-				result, err = pool.Resolve(t.Context(), "", "a", "example.com", DualStack)
+				result, err = pool.Resolve(t.Context(), "a", "example.com", DualStack)
 				if err != nil || len(result.Addresses) != 2 || result.IPv4Error != "" || result.IPv6Error != "" {
 					t.Fatalf("pool recovery: %+v, %v", result, err)
 				}
@@ -192,7 +192,7 @@ func TestUpstreamTimeoutLeavesBudgetForBackup(t *testing.T) {
 					t.Fatal(err)
 				}
 				for range 2 {
-					result, err := pool.Resolve(t.Context(), "", "a", "example.com", DualStack)
+					result, err := pool.Resolve(t.Context(), "a", "example.com", DualStack)
 					if err != nil || len(result.Addresses) != 2 || result.IPv4Error != "" || result.IPv6Error != "" {
 						t.Fatalf("backup answer: %+v, %v", result, err)
 					}

@@ -139,9 +139,7 @@ func (ResolveErrorCode) EnumDescriptor() ([]byte, []int) {
 type SandboxIdentity struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Stable, case-sensitive Sandbox.uid (for example kruise:instance-id).
-	Uid string `protobuf:"bytes,1,opt,name=uid,proto3" json:"uid,omitempty"`
-	// Optional namespace for sandbox identities; empty selects the default tenant.
-	TenantId      string `protobuf:"bytes,2,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	Uid           string `protobuf:"bytes,1,opt,name=uid,proto3" json:"uid,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -183,16 +181,10 @@ func (x *SandboxIdentity) GetUid() string {
 	return ""
 }
 
-func (x *SandboxIdentity) GetTenantId() string {
-	if x != nil {
-		return x.TenantId
-	}
-	return ""
-}
-
 type ResolveRequest struct {
-	state   protoimpl.MessageState `protogen:"open.v1"`
-	Sandbox *SandboxIdentity       `protobuf:"bytes,1,opt,name=sandbox,proto3" json:"sandbox,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The server uses this identity to select the cache scope.
+	Sandbox *SandboxIdentity `protobuf:"bytes,1,opt,name=sandbox,proto3" json:"sandbox,omitempty"`
 	// Exact ASCII DNS hostname. Case and a final dot are normalized.
 	Hostname      string        `protobuf:"bytes,2,opt,name=hostname,proto3" json:"hostname,omitempty"`
 	Family        AddressFamily `protobuf:"varint,3,opt,name=family,proto3,enum=agentio.dns.v1.AddressFamily" json:"family,omitempty"`
@@ -380,10 +372,9 @@ var File_api_dns_v1_dns_proto protoreflect.FileDescriptor
 
 const file_api_dns_v1_dns_proto_rawDesc = "" +
 	"\n" +
-	"\x14api/dns/v1/dns.proto\x12\x0eagentio.dns.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"@\n" +
+	"\x14api/dns/v1/dns.proto\x12\x0eagentio.dns.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"4\n" +
 	"\x0fSandboxIdentity\x12\x10\n" +
-	"\x03uid\x18\x01 \x01(\tR\x03uid\x12\x1b\n" +
-	"\ttenant_id\x18\x02 \x01(\tR\btenantId\"\x9e\x01\n" +
+	"\x03uid\x18\x01 \x01(\tR\x03uidJ\x04\b\x02\x10\x03R\ttenant_id\"\x9e\x01\n" +
 	"\x0eResolveRequest\x129\n" +
 	"\asandbox\x18\x01 \x01(\v2\x1f.agentio.dns.v1.SandboxIdentityR\asandbox\x12\x1a\n" +
 	"\bhostname\x18\x02 \x01(\tR\bhostname\x125\n" +

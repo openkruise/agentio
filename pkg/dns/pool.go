@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
-	"strings"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -28,14 +27,10 @@ import (
 	"github.com/openkruise/agentio/pkg/cache"
 )
 
-// ErrInvalidSandbox means the required sandbox identity is empty.
-var ErrInvalidSandbox = errors.New("sandbox UID is required")
-
 type poolKey struct {
-	tenant  string
-	sandbox string
-	host    string
-	family  Family
+	scope  string
+	host   string
+	family Family
 }
 
 // PoolResult owns its address slice and includes negative DNS answers.
@@ -47,9 +42,8 @@ type PoolResult struct {
 	IPv6Error string
 }
 
-// Pool bounds the total number of (tenant, sandbox, hostname, family) answers.
-// Upstream lookups currently share one transport, but never share cached answers
-// or in-flight requests between sandbox identities.
+// Pool bounds the total number of cached answers across all scopes. Cache
+// entries and in-flight lookups are shared only within a scope.
 type Pool struct {
 	lookup  Lookup
 	timeout time.Duration
@@ -75,14 +69,11 @@ func NewPool(lookup Lookup, timeout time.Duration, capacity int) (*Pool, error) 
 	return &Pool{lookup: lookup, timeout: timeout, cache: store}, nil
 }
 
-// Resolve returns a fresh answer or queries upstream on a miss. Concurrent
-// callers of one key share a bounded lookup and can cancel their waits separately.
-func (p *Pool) Resolve(ctx context.Context, tenant, sandbox, host string, family Family) (PoolResult, error) {
+// Resolve looks up a hostname within the supplied cache scope. Concurrent callers
+// with the same scope, hostname and family share a lookup and can cancel independently.
+func (p *Pool) Resolve(ctx context.Context, scope, host string, family Family) (PoolResult, error) {
 	if err := ctx.Err(); err != nil {
 		return PoolResult{}, err
-	}
-	if strings.TrimSpace(sandbox) == "" {
-		return PoolResult{}, ErrInvalidSandbox
 	}
 	if family > IPv6Only {
 		return PoolResult{}, ErrInvalidFamily
@@ -91,13 +82,13 @@ func (p *Pool) Resolve(ctx context.Context, tenant, sandbox, host string, family
 	if err != nil {
 		return PoolResult{}, err
 	}
-	key := poolKey{tenant: tenant, sandbox: sandbox, host: host, family: family}
+	key := poolKey{scope: scope, host: host, family: family}
 	if result, ok := p.cache.Get(key); ok {
 		result.Addresses = slices.Clone(result.Addresses)
 		return result, nil
 	}
-	// Quoted fields keep opaque identities unambiguous, including separators.
-	flightKey := fmt.Sprintf("%q/%q/%q/%d", tenant, sandbox, host, family)
+	// Quote the scope so its contents cannot be confused with key separators.
+	flightKey := fmt.Sprintf("%q/%q/%d", key.scope, key.host, key.family)
 	ready := p.flights.DoChan(flightKey, func() (any, error) {
 		if result, ok := p.cache.Get(key); ok {
 			return result, nil

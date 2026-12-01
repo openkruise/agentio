@@ -25,11 +25,11 @@ From the repository root, using `grpcurl`:
 
 ```sh
 grpcurl -plaintext -import-path . -proto api/dns/v1/dns.proto \
-  -d '{"sandbox":{"uid":"kruise:sandbox-123","tenantId":"team-a"},"hostname":"example.com","family":"IPV4_ONLY"}' \
+  -d '{"sandbox":{"uid":"kruise:sandbox-123"},"hostname":"example.com","family":"IPV4_ONLY"}' \
   127.0.0.1:8053 agentio.dns.v1.DNSService/Resolve
 ```
 
-`sandbox.uid` is required and case-sensitive. `tenantId` is optional; an empty value uses the default identity namespace. `family` can be `DUAL_STACK` (the default), `IPV4_ONLY`, or `IPV6_ONLY`.
+`sandbox.uid` is required and case-sensitive. The server uses it to select the cache scope. Each server instance should serve a single sandbox discovery scope, where sandbox UIDs are unique. `family` can be `DUAL_STACK` (the default), `IPV4_ONLY`, or `IPV6_ONLY`.
 
 Dual-stack queries run A and AAAA concurrently and return IPv4 addresses first. If one family fails while the other returns addresses, the RPC returns those addresses and an `error` with code `LOOKUP_FAILED`, the failed `family` and a diagnostic `message`. This also covers an NXDOMAIN reply that conflicts with a positive reply for the other family. Partial answers retain the successful answer's expiration and skip the cache so the next request can retry. When there are no usable addresses and a query fails, gRPC returns an error status.
 
@@ -49,13 +49,13 @@ An IPv4 answer with an IPv6 lookup failure looks like this.
 
 Upstreams are tried in order. Each attempt receives an equal share of the remaining lookup deadline across remaining upstreams. Its UDP query and any TCP fallback share that attempt's budget. A shorter enclosing deadline takes precedence.
 
-The service uses plaintext gRPC and trusts the supplied identity. Run it behind a trusted internal caller or an authenticated transport boundary. The tenant field isolates cache keys; it does not authenticate tenants or bind a sandbox to its caller.
+The service uses plaintext gRPC and trusts the supplied identity. Run it behind a trusted internal caller or an authenticated transport boundary.
 
 ## Pool behavior
 
-- Cache and in-flight query keys include tenant ID, sandbox UID, normalized hostname and address family. Changing any identity component starts an independent lookup, even when the hostname is identical.
+- Each sandbox UID has its own cache scope by default. Cached answers and in-flight lookups use the same key: the selected scope, normalized hostname and address family.
 - All sandboxes currently query the same configured upstreams. The service does not select upstreams or configure custom records per sandbox yet.
-- The pool is local to the process and uses a single bounded LRU, with a default capacity of 100,000 entries across all sandboxes. It does not reserve capacity per tenant. Restarting a replica clears its pool.
+- The pool is local to the process and uses a single bounded LRU, with a default capacity of 100,000 entries across all scopes. Restarting a replica clears its pool.
 - Hits retain the original expiration. Queries start on misses; there is no background refresh. Expired answers are never returned as a fallback after an upstream failure.
 - Positive TTLs include the minimum TTL of relevant CNAME and address records. Zero-TTL answers are returned without retention. Query time counts against TTL.
 - NXDOMAIN returns `error.code` set to `NAME_NOT_FOUND` and omits `error.family` because it applies to the name. NODATA returns no addresses and omits `error`. Both use upstream SOA TTLs for negative caching. An empty answer without an SOA skips the cache.

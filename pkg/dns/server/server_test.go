@@ -181,6 +181,7 @@ func TestGRPCToDNS(t *testing.T) {
 	}
 	for _, invalid := range []*dnsv1.ResolveRequest{
 		{},
+		{Sandbox: &dnsv1.SandboxIdentity{Uid: " "}, Hostname: "example.com"},
 		{Sandbox: request.Sandbox, Hostname: "example.com", Family: dnsv1.AddressFamily(256)},
 		{Sandbox: request.Sandbox, Hostname: "bad/name"},
 	} {

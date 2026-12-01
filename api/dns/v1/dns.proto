@@ -26,10 +26,11 @@ service DNSService {
 }
 
 message SandboxIdentity {
+  reserved 2;
+  reserved "tenant_id";
+
   // Stable, case-sensitive Sandbox.uid (for example kruise:instance-id).
   string uid = 1;
-  // Optional namespace for sandbox identities; empty selects the default tenant.
-  string tenant_id = 2;
 }
 
 enum AddressFamily {
@@ -39,6 +40,7 @@ enum AddressFamily {
 }
 
 message ResolveRequest {
+  // The server uses this identity to select the cache scope.
   SandboxIdentity sandbox = 1;
   // Exact ASCII DNS hostname. Case and a final dot are normalized.
   string hostname = 2;

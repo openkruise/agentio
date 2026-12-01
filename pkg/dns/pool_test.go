@@ -38,27 +38,26 @@ func TestPoolIsolationAndNormalization(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	first, err := pool.Resolve(ctx, "tenant-a", "kruise:a", "Example.COM.", IPv4Only)
+	first, err := pool.Resolve(ctx, "view-a", "Example.COM.", IPv4Only)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, query := range []poolKey{
-		{tenant: "tenant-a", sandbox: "kruise:a", host: "example.com", family: IPv4Only},
-		{tenant: "tenant-b", sandbox: "kruise:a", host: "example.com", family: IPv4Only},
-		{tenant: "tenant-a", sandbox: "kruise:b", host: "example.com", family: IPv4Only},
-		{tenant: "tenant-a", sandbox: "kruise:a", host: "other.example", family: IPv4Only},
-		{tenant: "tenant-a", sandbox: "kruise:a", host: "example.com", family: IPv6Only},
+		{scope: "view-a", host: "example.com", family: IPv4Only},
+		{scope: "view-b", host: "example.com", family: IPv4Only},
+		{scope: "view-a", host: "other.example", family: IPv4Only},
+		{scope: "view-a", host: "example.com", family: IPv6Only},
 	} {
-		result, err := pool.Resolve(ctx, query.tenant, query.sandbox, query.host, query.family)
+		result, err := pool.Resolve(ctx, query.scope, query.host, query.family)
 		if err != nil || len(result.Addresses) != 1 {
 			t.Fatalf("resolve %+v: %+v, %v", query, result, err)
 		}
 	}
-	if calls.Load() != 5 {
-		t.Fatalf("upstream calls = %d, want 5 independent keys", calls.Load())
+	if calls.Load() != 4 {
+		t.Fatalf("upstream calls = %d, want 4 independent keys", calls.Load())
 	}
 	first.Addresses[0] = netip.MustParseAddr("192.0.2.99")
-	got, err := pool.Resolve(ctx, "tenant-a", "kruise:a", "example.com", IPv4Only)
+	got, err := pool.Resolve(ctx, "view-a", "example.com", IPv4Only)
 	if err != nil || got.Addresses[0].String() != "192.0.2.1" || !got.ExpiresAt.Equal(first.ExpiresAt) {
 		t.Fatalf("cache ownership/deadline changed: %+v, %v", got, err)
 	}
@@ -90,7 +89,7 @@ func TestPoolTTLAndNegativeAnswers(t *testing.T) {
 				if i == 1 && tc.wait > 0 {
 					time.Sleep(tc.wait)
 				}
-				result, err := pool.Resolve(t.Context(), "", "a", "example.com", IPv4Only)
+				result, err := pool.Resolve(t.Context(), "a", "example.com", IPv4Only)
 				if err != nil || result.NameError != tc.answer.NameError {
 					t.Fatalf("resolve: %+v, %v", result, err)
 				}
@@ -102,13 +101,14 @@ func TestPoolTTLAndNegativeAnswers(t *testing.T) {
 	}
 }
 
-func TestPoolCoalescingAndCancellation(t *testing.T) {
+func TestPoolCoalescingByScopeAndCancellation(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	pool, err := NewPool(LookupFunc(func(ctx context.Context, _ string, _ Family) (LookupResult, error) {
-		if calls.Add(1) == 1 {
-			close(started)
+		if calls.Add(1) != 1 {
+			return LookupResult{TTL: time.Minute}, nil
 		}
+		close(started)
 		select {
 		case <-release:
 			return LookupResult{TTL: time.Minute}, nil
@@ -122,14 +122,18 @@ func TestPoolCoalescingAndCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		_, err := pool.Resolve(ctx, "", "a", "example.com", IPv4Only)
+		_, err := pool.Resolve(ctx, "a", "example.com", IPv4Only)
 		done <- err
 	}()
 	<-started
+	// Scope b must resolve while scope a's first lookup is still blocked.
+	if _, err := pool.Resolve(t.Context(), "b", "example.com", IPv4Only); err != nil {
+		t.Errorf("independent scope lookup: %v", err)
+	}
 	var workers sync.WaitGroup
 	for range 32 {
 		workers.Go(func() {
-			if _, err := pool.Resolve(t.Context(), "", "a", "example.com", IPv4Only); err != nil {
+			if _, err := pool.Resolve(t.Context(), "a", "example.com", IPv4Only); err != nil {
 				t.Errorf("shared lookup: %v", err)
 			}
 		})
@@ -140,8 +144,8 @@ func TestPoolCoalescingAndCancellation(t *testing.T) {
 	}
 	close(release)
 	workers.Wait()
-	if calls.Load() != 1 {
-		t.Fatalf("upstream calls = %d, want 1", calls.Load())
+	if calls.Load() != 2 {
+		t.Fatalf("upstream calls = %d, want one per scope", calls.Load())
 	}
 }
 
@@ -158,8 +162,8 @@ func TestPoolEvictionFailuresAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, sandbox := range []string{"a", "b", "a"} {
-		if _, err := pool.Resolve(t.Context(), "", sandbox, "example.com", IPv4Only); err != nil {
+	for _, scope := range []string{"a", "b", "a"} {
+		if _, err := pool.Resolve(t.Context(), scope, "example.com", IPv4Only); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -168,7 +172,7 @@ func TestPoolEvictionFailuresAndValidation(t *testing.T) {
 	}
 	fail = true
 	for range 2 {
-		if _, err := pool.Resolve(t.Context(), "", "c", "example.com", IPv4Only); err == nil {
+		if _, err := pool.Resolve(t.Context(), "c", "example.com", IPv4Only); err == nil {
 			t.Fatal("upstream error was swallowed")
 		}
 	}
@@ -176,11 +180,10 @@ func TestPoolEvictionFailuresAndValidation(t *testing.T) {
 		t.Fatal("upstream errors were cached")
 	}
 	for _, query := range []poolKey{
-		{sandbox: "", host: "example.com", family: IPv4Only},
-		{sandbox: "a", host: "*.example.com", family: IPv4Only},
-		{sandbox: "a", host: "example.com", family: Family(99)},
+		{scope: "a", host: "*.example.com", family: IPv4Only},
+		{scope: "a", host: "example.com", family: Family(99)},
 	} {
-		if _, err := pool.Resolve(t.Context(), query.tenant, query.sandbox, query.host, query.family); err == nil {
+		if _, err := pool.Resolve(t.Context(), query.scope, query.host, query.family); err == nil {
 			t.Fatalf("accepted invalid query: %+v", query)
 		}
 	}
@@ -197,7 +200,7 @@ func TestPoolLookupTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Resolve(t.Context(), "", "a", "example.com", IPv4Only); !errors.Is(
+	if _, err := pool.Resolve(t.Context(), "a", "example.com", IPv4Only); !errors.Is(
 		err,
 		context.DeadlineExceeded,
 	) {
