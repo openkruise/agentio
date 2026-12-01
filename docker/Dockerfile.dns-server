@@ -5,6 +5,7 @@ COPY go.mod go.sum ./
 COPY api/dns ./api/dns
 COPY pkg/cache ./pkg/cache
 COPY pkg/dns ./pkg/dns
+COPY pkg/log ./pkg/log
 COPY cmd/dns-server ./cmd/dns-server
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64

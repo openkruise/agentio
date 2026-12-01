@@ -3,6 +3,7 @@ FROM golang:${GO_VERSION} AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY api/dns ./api/dns
+COPY pkg/log ./pkg/log
 COPY bench/load ./bench/load
 COPY bench/dns ./bench/dns
 ARG TARGETOS=linux
