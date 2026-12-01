@@ -84,7 +84,8 @@ func TestQueryServersRetriesTruncatedResponseOverTCP(t *testing.T) {
 					t.Fatal("DNS server did not start")
 				}
 			}
-			result, err := queryServers(t.Context(), []string{tcp.Addr().String()}, time.Second, "example.com", mdns.TypeA)
+			transport := NewTransport([]string{tcp.Addr().String()}, time.Second)
+			result, err := transport.Lookup(t.Context(), "example.com", IPv4Only)
 			if truncateTCP {
 				if err == nil {
 					t.Fatal("accepted truncated TCP response")

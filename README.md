@@ -32,6 +32,8 @@ For a detailed comparison, see [Why not just Istio?](docs/concepts/why-not-just-
 
 Install Agentio, enroll a workload, and apply your first traffic policy with the [getting started guide](docs/getting-started.md).
 
+For standalone gRPC DNS resolution with sandbox-scoped caching, see [Sandbox DNS](docs/tasks/run-sandbox-dns.md).
+
 ## License & Attribution
 
 Agentio is licensed under the [Apache License 2.0](LICENSE). Copyright 2026 The Kruise Authors.

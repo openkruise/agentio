@@ -78,4 +78,7 @@ type Result struct {
 	Addresses []netip.Addr
 	ExpiresAt time.Time
 	Source    Source
+	// Family failures are populated for partial dual-stack answers, which are not cached.
+	IPv4Error string
+	IPv6Error string
 }

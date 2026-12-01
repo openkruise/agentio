@@ -31,6 +31,7 @@ proto_files=(
   api/security/v1/tcppolicy.proto
   api/config/v1/extensionprovider.proto
   api/config/v1/agentioconfig.proto
+  api/dns/v1/dns.proto
 )
 
 cd "$repo_root"
@@ -38,6 +39,7 @@ cd "$repo_root"
 # Pin the complete generator toolchain; never use protoc/plugins from PATH.
 protoc_version="36.0"
 protoc_gen_go_version="v1.36.11"
+protoc_gen_go_grpc_version="v1.5.1"
 case "$(uname -s)/$(uname -m)" in
   Linux/x86_64)
     protoc_platform="linux-x86_64"
@@ -76,6 +78,7 @@ fi
 unzip -q "$archive" -d "$temporary_dir/protoc"
 
 GOBIN="$temporary_dir/bin" go install "google.golang.org/protobuf/cmd/protoc-gen-go@${protoc_gen_go_version}"
+GOBIN="$temporary_dir/bin" go install "google.golang.org/grpc/cmd/protoc-gen-go-grpc@${protoc_gen_go_grpc_version}"
 
 istio_api="$(go mod download -json istio.io/api | sed -n 's/^[[:space:]]*"Dir": "\(.*\)",$/\1/p')"
 if [[ -z "$istio_api" ]]; then
@@ -95,3 +98,11 @@ fi
   --go_out=. \
   --go_opt=paths=source_relative \
   "${proto_files[@]}"
+
+"$temporary_dir/protoc/bin/protoc" \
+  -I. \
+  -I"$temporary_dir/protoc/include" \
+  --plugin="protoc-gen-go-grpc=$temporary_dir/bin/protoc-gen-go-grpc" \
+  --go-grpc_out=. \
+  --go-grpc_opt=paths=source_relative \
+  api/dns/v1/dns.proto
