@@ -69,6 +69,8 @@ The manager bundle omits the standalone `profile`, CNI, node ztunnel, admission 
 
 Static gateway mode works without injector configuration. Setting `agentio.agentiod.gatewayDeployer.enabled: true` enables Agentiod's gateway deployer and requires an externally managed gateway template ConfigMap; this bundle does not install one. Its default name is `agentio-sidecar-injector`; an existing ConfigMap with another name can be selected through `agentio.agentiod.env.AGENTIO_INJECTOR_CONFIGMAP_NAME`.
 
+When Agentio is enabled, the chart also installs a `ValidatingWebhookConfiguration` for the four policy kinds with `failurePolicy: Fail` and an empty `caBundle`. Agentiod patches the CA bundle from its workload root at startup and on CA rotation. Until that first patch lands, and whenever agentiod is unavailable, CREATE/UPDATE of these policy resources is rejected. This fail-closed window is expected during installation and control-plane rollouts: apply policy changes after `kubectl rollout status deployment/agentiod -n sandbox-system` succeeds, and run agentiod with multiple replicas to avoid blocking policy writes during downtime.
+
 Configure the sandbox-controller release separately when changing bootstrap settings in the manager:
 
 Set `agentio.sandbox.enabled: true` in **both** releases to enable Sandbox
