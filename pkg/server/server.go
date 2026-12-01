@@ -459,7 +459,7 @@ func (p *controlPlane) serve(
 	}
 	defer discoveryListener.Close()
 
-	healthServer := p.newMonitoringServer()
+	healthServer := p.newMonitoringServer(store)
 	defer shutdownHTTP(healthServer, 5*time.Second)
 	injectorServe, err := p.setupWebhooks(ctx, domainSigner)
 	if err != nil {
@@ -617,10 +617,17 @@ func (p *controlPlane) newDiscoveryServer(
 	)
 }
 
-func (p *controlPlane) newMonitoringServer() *http.Server {
+func (p *controlPlane) newMonitoringServer(store *xdsstore.Store) *http.Server {
 	var debugHandler http.Handler
 	if features.EnableDebugOnHTTP {
 		debugHandler = debug.NewHandler(debug.Sources{
+			Snapshot:      store.Snapshot,
+			SandboxSource: p.sources.Sandboxes.Registry,
+			SandboxesByName: krt.NewIndex(
+				p.sources.Sandboxes.Collection,
+				"debugSandboxesByName",
+				func(s model.Sandbox) []string { return []string{s.Namespace + "/" + s.Name} },
+			),
 			AgentioConfig:    p.sources.AgentioConfig,
 			TrafficPolicies:  p.sources.TrafficPolicies,
 			SecurityProfiles: p.sources.SecurityProfiles,
@@ -711,6 +718,7 @@ func newMonitoringHandler(ready func() bool, debugHandler http.Handler) http.Han
 	mux.Handle("/metrics", metrics.Default)
 	if debugHandler != nil {
 		mux.Handle(debug.Path, debugHandler)
+		mux.Handle(debug.SandboxPath, debugHandler)
 		mux.Handle(debug.LoggingPath, debugHandler)
 		mux.Handle(debug.LoggingPath+"/", debugHandler)
 	}

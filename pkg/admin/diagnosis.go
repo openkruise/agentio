@@ -1,0 +1,162 @@
+// Copyright 2026 The Kruise Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package admin
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+
+	agents "github.com/openkruise/agents-api/agents/v1alpha1"
+	"google.golang.org/protobuf/proto"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
+	extensions "github.com/openkruise/agentio/api/extensions/v1"
+	security "github.com/openkruise/agentio/api/security/v1"
+	"github.com/openkruise/agentio/pkg/diagnosis"
+	"github.com/openkruise/agentio/pkg/model"
+)
+
+type publishedPolicy struct {
+	diagnosis.Reference
+	Body json.RawMessage `json:"body,omitempty"`
+}
+
+func (s *Server) diagnose(r *http.Request) (any, error) {
+	ns, err := namespace(r)
+	if err != nil {
+		return nil, err
+	}
+	name := r.URL.Query().Get("name")
+	if err := validName(name); err != nil {
+		return nil, err
+	}
+	if r.Method == http.MethodPost {
+		r.Body = http.MaxBytesReader(nil, r.Body, 64<<10)
+		var flow simulationRequest
+		if err := decode(r, &flow); err != nil {
+			return nil, err
+		}
+		if flow.InspectionID == "" {
+			return nil, apierrors.NewBadRequest("inspectionID is required; open the Sandbox first")
+		}
+		view, ok := s.inspections.Get(flow.InspectionID)
+		if !ok || view.report.Namespace != ns || view.report.Name != name {
+			return nil, apierrors.NewGone("Snapshot unavailable. Refresh the Sandbox before simulating again.")
+		}
+		request, err := flow.httpRequest(r.Context())
+		if err != nil {
+			return nil, apierrors.NewBadRequest(err.Error())
+		}
+		return map[string]any{
+			"inspectionID":    view.report.InspectionID,
+			"replica":         view.report.Replica,
+			"snapshotVersion": view.report.SnapshotVersion,
+			"trace":           view.simulate(request),
+		}, nil
+	}
+	var snapshot diagnosis.Snapshot
+	path := diagnosis.SnapshotPath + "?" + url.Values{"namespace": {ns}, "name": {name}}.Encode()
+	if err := s.getDiagnostic(r.Context(), path, &snapshot); err != nil {
+		return nil, err
+	}
+	if snapshot.Namespace != ns || snapshot.Name != name || snapshot.Replica == "" || snapshot.State == "" {
+		return nil, fmt.Errorf("agentiod returned an unexpected Sandbox publication")
+	}
+	view, err := prepareInspection(snapshot)
+	if err != nil {
+		return nil, err
+	}
+	view.report.InspectionID = rand.Text()
+	s.inspections.Set(view.report.InspectionID, view)
+	return view.report, nil
+}
+
+func prepareInspection(snapshot diagnosis.Snapshot) (*inspection, error) {
+	view := &inspection{
+		report: sandboxReport{Sandbox: snapshot.Sandbox, Policies: make([]publishedPolicy, len(snapshot.Policies))},
+	}
+	profiles := make([]*security.SecurityProfile, len(snapshot.Policies))
+	for i, resource := range snapshot.Policies {
+		policy := &view.report.Policies[i]
+		policy.Reference = resource.Reference
+		if !policy.Available {
+			continue
+		}
+		var err error
+		switch {
+		case policy.Kind == "Sandbox" || strings.HasSuffix(policy.Kind, "SecurityProfile"):
+			profile := new(security.SecurityProfile)
+			if err = proto.Unmarshal(resource.Value, profile); err != nil {
+				return nil, err
+			}
+			if policy.Kind == "Sandbox" {
+				policy.UID = profile.Uid
+			} else if profile.Uid != policy.UID {
+				policy.Available = false
+				continue
+			}
+			profiles[i] = profile
+			policy.Body, err = profileBody(profile)
+		case policy.Kind == "TrafficPolicy" || policy.Kind == "GlobalTrafficPolicy" || policy.Kind == "AgentioConfig":
+			var message proto.Message = new(security.TrafficPolicy)
+			if policy.Kind == "AgentioConfig" {
+				message = new(extensions.EgressPolicies)
+			}
+			if err = proto.Unmarshal(resource.Value, message); err != nil {
+				return nil, err
+			}
+			policy.Body, err = diagnosis.MarshalRedactedProto(message)
+		default:
+			return nil, fmt.Errorf("unknown published resource kind %q", policy.Kind)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := view.prepareMatchers(profiles); err != nil {
+		return nil, err
+	}
+	return view, nil
+}
+
+func profileBody(src *security.SecurityProfile) (json.RawMessage, error) {
+	var policy model.HTTPPolicy
+	if err := json.Unmarshal(src.PolicyJson, &policy); err != nil {
+		return nil, err
+	}
+	spec := agents.SecurityProfileSpec{Rules: policy.Rules, Inputs: policy.Inputs, Audit: policy.Audit}
+	diagnosis.RedactSecurityProfile(&spec)
+	sni, err := diagnosis.MarshalRedactedProto(src.GetSniPolicy())
+	if err != nil {
+		return nil, err
+	}
+	tcp, err := diagnosis.MarshalRedactedProto(src.GetTcpPolicy())
+	if err != nil {
+		return nil, err
+	}
+	return diagnosis.MarshalRedactedJSON(
+		map[string]any{
+			"rules":     spec.Rules,
+			"inputs":    spec.Inputs,
+			"audit":     spec.Audit,
+			"sniPolicy": sni,
+			"tcpPolicy": tcp,
+		},
+	)
+}

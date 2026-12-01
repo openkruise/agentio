@@ -35,6 +35,10 @@ import (
 const Path = "/debug/configz"
 
 type Sources struct {
+	// Snapshot returns the same immutable publication served by ADS.
+	Snapshot         func() model.ResourceSet
+	SandboxSource    model.SourceReader
+	SandboxesByName  krt.Index[string, model.Sandbox]
 	AgentioConfig    krt.Collection[model.AgentioConfiguration]
 	TrafficPolicies  krt.Collection[model.TrafficPolicy]
 	SecurityProfiles krt.Collection[model.SecurityProfile]
@@ -116,13 +120,17 @@ func NewHandler(
 				http.Error(w, "authentication required", http.StatusUnauthorized)
 				return
 			}
-			if !authorizeConfigDebugIdentity(identity, rootNamespace) {
+			// Snapshot payloads contain original rule values for the admin matcher.
+			if !authorizeConfigDebugIdentity(identity, rootNamespace) ||
+				(r.URL.Path == SandboxPath && identity.Kubernetes.ServiceAccount != "agentio-admin") {
 				log.Warn("config debug access denied", "path", r.URL.Path, "remote", r.RemoteAddr, "class", "authorization_failed")
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}
 		}
 		switch {
+		case r.URL.Path == SandboxPath && sources.Snapshot != nil:
+			serveSandbox(w, r, sources, resourceCompiler)
 		case r.URL.Path == Path:
 			serveDump(w, r)
 		case r.URL.Path == LoggingPath || strings.HasPrefix(r.URL.Path, LoggingPath+"/"):

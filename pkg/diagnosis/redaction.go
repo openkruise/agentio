@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package debug
+package diagnosis
 
 import (
 	"bytes"
@@ -28,7 +28,8 @@ import (
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 )
 
-func redactConfigDebugSecurityProfile(spec *agentsv1alpha1.SecurityProfileSpec) {
+// RedactSecurityProfile removes inline input and header values from a display copy.
+func RedactSecurityProfile(spec *agentsv1alpha1.SecurityProfileSpec) {
 	for inputIndex := range spec.Inputs {
 		for key := range spec.Inputs[inputIndex].Inline {
 			spec.Inputs[inputIndex].Inline[key] = "[REDACTED]"
@@ -58,7 +59,8 @@ func redactConfigDebugAuditHeaders(actions []agentsv1alpha1.AuditAction) {
 	}
 }
 
-func marshalConfigDebugProto(message proto.Message) (json.RawMessage, error) {
+// MarshalRedactedProto formats a protobuf for display without changing its source.
+func MarshalRedactedProto(message proto.Message) (json.RawMessage, error) {
 	if message == nil {
 		return json.RawMessage(`{}`), nil
 	}
@@ -144,7 +146,8 @@ func redactConfigDebugProtoField(message protoreflect.Message, name protoreflect
 	}
 }
 
-func marshalConfigDebugJSON(value any) (json.RawMessage, error) {
+// MarshalRedactedJSON preserves the shape of configuration while masking sensitive fields.
+func MarshalRedactedJSON(value any) (json.RawMessage, error) {
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return nil, err

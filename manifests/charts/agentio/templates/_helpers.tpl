@@ -105,6 +105,11 @@
 {{- end -}}
 {{- end -}}
 
+{{- define "admin.selectorLabels" -}}
+app.kubernetes.io/name: agentio-admin
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
 {{- define "agentiod.name" -}}
 {{- default "agentiod" .Values.agentiod.nameOverride | trunc 63 | trimSuffix "-" -}}
 {{- end -}}

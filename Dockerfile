@@ -17,7 +17,7 @@ COPY . .
 ARG TARGETOS
 ARG TARGETARCH
 RUN --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} go build -trimpath -ldflags='-s -w' -o /out/agentiod ./cmd/agentiod
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} go build -trimpath -ldflags='-s -w' -o /out/ ./cmd/agentiod ./cmd/agentioctl
 
 ADD --checksum=sha256:427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285 https://curl.se/ca/cacert-2026-11-05.pem /tmp/
 RUN --mount=type=cache,target=/root/.cache/go-build \
@@ -34,6 +34,7 @@ FROM ${DISTROLESS_IMAGE} AS distroless
 FROM ${BASE_DISTRIBUTION:-debug}
 
 COPY --from=builder /out/agentiod /usr/local/bin/agentiod
+COPY --from=builder /out/agentioctl /usr/local/bin/agentioctl
 COPY --from=builder /out/cert-manager-package-debian.json /usr/local/share/agentio/trust-package/
 USER 1337:1337
 ENTRYPOINT ["/usr/local/bin/agentiod"]

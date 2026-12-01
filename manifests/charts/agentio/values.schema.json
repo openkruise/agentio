@@ -12,6 +12,15 @@
     "epe"
   ],
   "properties": {
+    "admin": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "passwordSecret": { "type": "string" },
+        "initialNamespace": { "type": "string", "minLength": 1 }
+      }
+    },
     "cni": {
       "type": "object",
       "properties": {
