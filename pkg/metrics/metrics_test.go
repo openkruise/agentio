@@ -316,16 +316,23 @@ func TestHistogramIsSafeUnderConcurrentObservation(t *testing.T) {
 	requireLine(t, body, fmt.Sprintf("agentio_xds_push_duration_seconds_count{} %d", goroutines*each))
 }
 
-// Sandbox query volume stays a single unlabelled series: per-Sandbox names must
-// never become label values.
-func TestSandboxQueriesTotalIsUnlabelled(t *testing.T) {
+func TestSandboxQueriesByMethod(t *testing.T) {
 	registry := NewRegistry()
-	registry.RecordSandboxQuery()
-	registry.RecordSandboxQuery()
+	registry.StartSandboxQuery(GetSandbox).Finish()
+	pending := registry.StartSandboxQuery(GetSandbox)
+	registry.StartSandboxQuery(GetSandboxPolicy).Finish()
 
 	body := scrape(t, registry)
 	requireLine(t, body, "# TYPE agentio_sandbox_queries_total counter")
-	requireLine(t, body, "agentio_sandbox_queries_total 2")
+	requireLine(t, body, `agentio_sandbox_queries_total{method="GetSandbox"} 2`)
+	requireLine(t, body, `agentio_sandbox_queries_total{method="GetSandboxPolicy"} 1`)
+	requireLine(t, body, `agentio_sandbox_query_duration_seconds_count{method="GetSandbox"} 1`)
+	requireLine(t, body, `agentio_sandbox_query_duration_seconds_bucket{method="GetSandboxPolicy",le="+Inf"} 1`)
+	if strings.Count(body, "# TYPE agentio_sandbox_query_duration_seconds histogram") != 1 {
+		t.Fatal("expected one histogram family for both methods")
+	}
+	pending.Finish()
+	requireLine(t, scrape(t, registry), `agentio_sandbox_query_duration_seconds_count{method="GetSandbox"} 2`)
 }
 
 func TestCALeaderAndOnDemandGauges(t *testing.T) {

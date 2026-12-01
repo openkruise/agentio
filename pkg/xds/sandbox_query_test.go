@@ -171,7 +171,7 @@ func TestSandboxQueryUnaryAdmission(t *testing.T) {
 		t.Fatal("unary overload reached authentication")
 	}
 	requireSandboxCounter(t, registry, "agentio_xds_request_rejections_total", 1)
-	requireSandboxCounter(t, registry, "agentio_sandbox_queries_total", 1)
+	requireSandboxCounter(t, registry, `agentio_sandbox_queries_total{method="GetSandbox"}`, 1)
 
 	// A canceled caller surfaces its own context error, not the pool limit.
 	ctx, cancel := context.WithCancel(t.Context())
@@ -193,7 +193,13 @@ func TestSandboxQueryUnaryAdmission(t *testing.T) {
 		t.Fatal("unary admission leaked its slot")
 	}
 	requireSandboxCounter(t, registry, "agentio_xds_request_rejections_total", 2)
-	requireSandboxCounter(t, registry, "agentio_sandbox_queries_total", 4)
+	if _, err := q.GetSandboxPolicy(t.Context(), &sandboxv1.GetSandboxPolicyRequest{}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("empty policy identifier = %v", err)
+	}
+	requireSandboxCounter(t, registry, `agentio_sandbox_queries_total{method="GetSandbox"}`, 4)
+	requireSandboxCounter(t, registry, `agentio_sandbox_query_duration_seconds_count{method="GetSandbox"}`, 4)
+	requireSandboxCounter(t, registry, `agentio_sandbox_queries_total{method="GetSandboxPolicy"}`, 1)
+	requireSandboxCounter(t, registry, `agentio_sandbox_query_duration_seconds_count{method="GetSandboxPolicy"}`, 1)
 }
 
 func requireSandboxCounter(t *testing.T, registry *metrics.Registry, name string, want uint64) {

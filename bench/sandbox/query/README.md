@@ -9,6 +9,8 @@ GOMAXPROCS=2 go test ./pkg/xdsclient -run '^$' -bench BenchmarkSandboxQueryColdW
 
 The first benchmark uses the production gRPC service over TLS, EPE's retention cache, and its asynchronous policy admission path. It verifies the number of unary calls. The second parks every caller before allowing the backend to reply, with either one name or 64 distinct names. Its unit of work is a whole wave.
 
+On agentiod, `agentio_sandbox_queries_total` counts incoming calls and `agentio_sandbox_query_duration_seconds` measures handler latency, including admission and authentication. Both use the `method` label with values `GetSandbox` and `GetSandboxPolicy`.
+
 ## Run against kind
 
 On the Linux build host for your kind cluster, build the fixture and the two driver binaries. The fixture uses a temporary Go module file for its PostgreSQL dependency. The production module files are untouched.

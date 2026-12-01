@@ -54,6 +54,7 @@ func (q *sandboxQuery) GetSandbox(
 	ctx context.Context,
 	req *sandboxv1.GetSandboxRequest,
 ) (*sandboxv1.GetSandboxResponse, error) {
+	defer metrics.Default.StartSandboxQuery(metrics.GetSandbox).Finish()
 	scope, release, err := q.beginQuery(ctx, req.GetName())
 	if err != nil {
 		return nil, err
@@ -74,6 +75,7 @@ func (q *sandboxQuery) GetSandboxPolicy(
 	ctx context.Context,
 	req *sandboxv1.GetSandboxPolicyRequest,
 ) (*sandboxv1.GetSandboxPolicyResponse, error) {
+	defer metrics.Default.StartSandboxQuery(metrics.GetSandboxPolicy).Finish()
 	scope, release, err := q.beginQuery(ctx, req.GetInstanceUid())
 	if err != nil {
 		return nil, err
@@ -103,7 +105,6 @@ func (q *sandboxQuery) GetSandboxPolicy(
 
 // beginQuery holds the unary admission slot until the caller finishes its lookup.
 func (q *sandboxQuery) beginQuery(ctx context.Context, key string) (model.ClientScope, func(), error) {
-	metrics.Default.RecordSandboxQuery()
 	if !q.server.ready() {
 		return model.ClientScope{}, nil, status.Error(codes.Unavailable, "server is not ready")
 	}
