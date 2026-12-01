@@ -69,12 +69,13 @@ Static gateway mode works without injector configuration. Setting `agentio.agent
 
 Configure the sandbox-controller release separately when changing bootstrap settings in the manager:
 
-Set `agentio.sandbox.enabled: true` in **both** releases to enable Sandbox
-support. It defaults to `false` in both bundles. The manager enables Kruise
-Sandbox discovery and managed EPE's Sandbox rules; the controller enables the
-traffic proxy's Sandbox Manager and registration volume. These are separate
-Helm releases, so a manager upgrade cannot update the controller's values.
-Recreate existing Sandbox Pods to pick up changed injection settings.
+`agentio.sandbox.enabled` defaults to `true` in both bundles, because Sandboxes
+are the integration's only workload source. The manager enables Kruise Sandbox
+discovery and managed EPE's Sandbox rules; the controller enables the traffic
+proxy's Sandbox Manager and registration volume. Keep the switch consistent
+across the two releases: they are separate Helm releases, so a manager upgrade
+cannot update the controller's values. Recreate existing Sandbox Pods to pick up
+changed injection settings.
 
 | sandbox-manager value | sandbox-controller value |
 | --- | --- |
