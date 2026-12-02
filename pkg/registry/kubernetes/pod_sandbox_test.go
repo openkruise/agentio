@@ -142,8 +142,10 @@ func TestRegistrySandboxInformerDisabled(t *testing.T) {
 	sandboxes := agentsv1alpha1.GroupVersion.WithResource("sandboxes")
 	client := &fakeKubeClient{Client: kube.NewFakeClient(), watcher: newFakeGatewayCRDWatcher(sandboxes)}
 	r, err := New(client, Options{
-		ClusterID: "test", TrustDomain: "cluster.local",
-		EnableKruise: true, SandboxInformerDisabled: true,
+		ClusterID:               "test",
+		TrustDomain:             "cluster.local",
+		EnableKruise:            true,
+		SandboxInformerDisabled: true,
 	}, ctx.Done())
 	if err != nil {
 		t.Fatal(err)

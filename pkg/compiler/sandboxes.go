@@ -60,25 +60,31 @@ func newCompiledSandboxes(
 ) krt.Collection[compiledSandbox] {
 	// Moving a Sandbox only changes its binding. Keep the compiled rule bodies
 	// across host changes.
-	policyInputs := krt.NewCollection(inputs.Sandboxes, func(_ krt.HandlerContext, sandbox model.Sandbox) *model.Sandbox {
-		sandbox.Attester = nil
-		return &sandbox
-	}, options("sandbox-policy-inputs")...)
+	policyInputs := krt.NewCollection(
+		inputs.Sandboxes,
+		func(_ krt.HandlerContext, sandbox model.Sandbox) *model.Sandbox {
+			sandbox.Attester = nil
+			return &sandbox
+		},
+		options("sandbox-policy-inputs")...)
 	clearFailureOnSourceDelete(policyInputs, failures, "SandboxPolicies")
-	policies := krt.NewCollection(policyInputs, func(ctx krt.HandlerContext, sandbox model.Sandbox) *sandboxPolicyCompilation {
-		result, err := compileSandbox(sandbox)
-		currentInput := func() bool {
-			current := policyInputs.GetKey(sandbox.UID)
-			return current != nil && current.Equals(sandbox)
-		}
-		if err != nil {
-			failures.recordIf("SandboxPolicies", sandbox.UID, err, currentInput)
-			ctx.DiscardResult()
-			return nil
-		}
-		failures.clearIf("SandboxPolicies", sandbox.UID, currentInput)
-		return &sandboxPolicyCompilation{input: sandbox, value: result}
-	}, options("compiled-sandbox-policies")...)
+	policies := krt.NewCollection(
+		policyInputs,
+		func(ctx krt.HandlerContext, sandbox model.Sandbox) *sandboxPolicyCompilation {
+			result, err := compileSandbox(sandbox)
+			currentInput := func() bool {
+				current := policyInputs.GetKey(sandbox.UID)
+				return current != nil && current.Equals(sandbox)
+			}
+			if err != nil {
+				failures.recordIf("SandboxPolicies", sandbox.UID, err, currentInput)
+				ctx.DiscardResult()
+				return nil
+			}
+			failures.clearIf("SandboxPolicies", sandbox.UID, currentInput)
+			return &sandboxPolicyCompilation{input: sandbox, value: result}
+		},
+		options("compiled-sandbox-policies")...)
 
 	return krt.NewCollection(inputs.Sandboxes, func(ctx krt.HandlerContext, sandbox model.Sandbox) *compiledSandbox {
 		policy := krt.FetchOne(ctx, policies, krt.FilterKey(sandbox.UID))
