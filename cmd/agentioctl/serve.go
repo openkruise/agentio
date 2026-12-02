@@ -70,11 +70,16 @@ func runService(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	base := "http://" + *service + ":15014"
+	system, err := os.ReadFile("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
+	if err != nil {
+		return fmt.Errorf("read control-plane namespace: %w", err)
+	}
 	app, err := admin.NewServer(
 		ctx,
 		cfg,
 		*cluster,
 		*namespace,
+		strings.TrimSpace(string(system)),
 		func(context.Context) (string, error) { return base, nil },
 		rt,
 	)

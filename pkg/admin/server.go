@@ -55,6 +55,7 @@ type Server struct {
 	inspections   *cache.Cache[string, *inspection]
 	diagnosticURL func(context.Context) (string, error)
 	diagnostics   http.Client
+	rootNamespace string
 	contextName   string
 	namespace     string
 }
@@ -63,7 +64,7 @@ type Server struct {
 func NewServer(
 	ctx context.Context,
 	config *rest.Config,
-	contextName, namespace string,
+	contextName, namespace, rootNamespace string,
 	diagnosticURL func(context.Context) (string, error),
 	diagnosticTransport http.RoundTripper,
 ) (*Server, error) {
@@ -94,8 +95,9 @@ func NewServer(
 			Timeout:       15 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		contextName: contextName,
-		namespace:   namespace,
+		rootNamespace: rootNamespace,
+		contextName:   contextName,
+		namespace:     namespace,
 	}, nil
 }
 
@@ -167,6 +169,7 @@ func (s *Server) handler(login *passwordLogin) http.Handler {
 	mux.HandleFunc("GET /api/sandboxes", serveAPI(s.listSandboxes))
 	mux.HandleFunc("GET /api/sandboxes/{name}", serveAPI(s.inlineSource))
 	mux.HandleFunc("GET /api/diagnosis", serveAPI(s.diagnose))
+	mux.HandleFunc("POST /api/preview", serveAPI(s.previewPolicy))
 	mux.HandleFunc("POST /api/diagnosis", serveAPI(s.diagnose))
 	mux.HandleFunc("GET /api/config", serveAPI(func(r *http.Request) (any, error) {
 		var data json.RawMessage

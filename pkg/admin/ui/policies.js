@@ -51,7 +51,7 @@ function controllerStatus(policy, expanded) {
   )
 }
 
-export function policyBrowser(session, render, loadNamespaces) {
+export function policyBrowser(session, render, loadNamespaces, copyDraft) {
   const expandedConditions = new Map()
   let type = session.resources.find((r) => r.kind === 'SecurityProfile')
   let ns = session.namespace, name = '', names = [], object, schema
@@ -145,7 +145,8 @@ export function policyBrowser(session, render, loadNamespaces) {
         void list()
       }),
       picker('policy-name', t('object'), names, name, (value) => { name = value; void open() }),
-      btn(t('refresh'), () => void list(true), { disabled: busy })
+      btn(t('refresh'), () => void list(true), { disabled: busy }),
+      btn(t('copyDraft'), () => copyDraft(type.kind, object), { disabled: busy || !object })
     )
     return [selector, h('div', { class: 'spread' },
       h('article', { class: 'reading' },

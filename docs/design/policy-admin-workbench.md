@@ -29,6 +29,12 @@ The dedicated ServiceAccount can list Pod and namespace metadata, get and list S
 2. Enter the method, URL and optional headers to simulate an HTTP request after TLS termination. The trace shows matched, skipped and conditional actions. The admin Pod prepares the production request matcher once when an inspection opens. Changing request inputs reuses that publication. **Refresh** reads the latest publication. The simulator sends no traffic to the destination or external callout providers.
 3. Select a trace step to see its published rule. Switch to the current source to compare it by rule name. **Policies** shows the stored spec and reconciled conditions for TrafficPolicy, SecurityProfile and their global variants. **JSON Schema** loads the installed resource's spec schema. **AgentioConfig** shows the sources observed by the selected control-plane replica. Configuration previews open in YAML. Use the format selector to view the same data as JSON.
 
+## Preview a policy draft
+
+Open **Policy preview** to paste a single policy manifest, or use **Copy to preview** in the policy browser. Click **Analyze impact** to validate the YAML against the installed CRD spec schema and Agentio’s static policy rules. Selecting a validation issue highlights its source line. External resource references are outside the static check.
+
+The preview uses the draft’s kind, namespace and name to look up the existing policy. A new identity shows matching Pods. For an existing identity, the preview compares the stored selector and draft selector against the same Pod metadata list and reports added, removed and retained Pods. Coverage is a label-based estimate at analysis time. Drafts stay in the browser and the analysis request; the workbench only reads Kubernetes.
+
 ## Run locally
 
 ```sh

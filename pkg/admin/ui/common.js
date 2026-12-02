@@ -46,11 +46,6 @@ export function input(value, onInput, attrs = {}) {
   node.value = value ?? ''
   return node
 }
-export function textarea(value, onInput, attrs = {}) {
-  const node = h('textarea', { spellcheck: 'false', oninput: (e) => onInput(e.target.value), ...attrs })
-  node.value = value
-  return node
-}
 export function details(title, content, open = false) {
   return h('details', { open }, h('summary', {}, title), content)
 }
@@ -79,8 +74,8 @@ export function formatPicker(render) {
     render()
   }, { class: 'source-format', 'aria-label': t('sourceFormat') })
 }
-export function code(value, highlight) {
-  const yaml = sourceFormat === 'YAML'
+export function code(value, highlight, format = sourceFormat) {
+  const yaml = format === 'YAML'
   // Keep invalid inline annotations readable as originally reported by the controller.
   const text = typeof value === 'string' ? value : yaml
     ? stringify(value, {

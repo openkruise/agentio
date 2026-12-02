@@ -48,26 +48,13 @@ func CompileTrafficPolicy(
 	source model.TrafficPolicy,
 	inputs TrafficPolicyInputs,
 ) (*CompiledTrafficPolicy, error) {
-	selector, err := metav1.LabelSelectorAsSelector(&source.Spec.Selector)
+	attachment, err := TrafficPolicyAttachment(source, inputs.RootNamespace)
 	if err != nil {
 		return nil, err
 	}
-	if source.Spec.Priority < 0 {
-		return nil, fmt.Errorf("traffic policy %s requires a nonnegative priority", source.ResourceName())
-	}
-	name := "namespaces/" + source.Namespace + "/trafficPolicies/" + source.Name
 	peerNamespace := source.Namespace
-	target := AttachmentTarget{Selector: source.Spec.Selector}
 	if source.Global {
-		name = "trafficPolicies/" + source.Name
 		peerNamespace = inputs.RootNamespace
-	}
-	switch {
-	case source.Global || (peerNamespace == inputs.RootNamespace && selector.Empty()):
-		// Keep selector-less root-namespace baselines mesh-wide in both APIs.
-		target.Global = true
-	default:
-		target.Namespaces = []string{source.Namespace}
 	}
 	result, err := CompileTrafficPolicyRules(ctx, model.TrafficPolicyRules{
 		Ingress: source.Spec.Ingress,
@@ -76,7 +63,43 @@ func CompileTrafficPolicy(
 	if err != nil {
 		return nil, err
 	}
-	attachment, err := NewPolicyAttachment(PolicyAttachment{
+	compiled := &CompiledTrafficPolicy{
+		CompiledPolicy: CompiledPolicy[*securityv1.TrafficPolicy]{
+			Name:       attachment.Name,
+			Policy:     result,
+			Attachment: &attachment,
+		},
+	}
+	return compiled, nil
+}
+
+// TrafficPolicyAttachment selects Pods without resolving rule peers.
+func TrafficPolicyAttachment(source model.TrafficPolicy, rootNamespace string) (PolicyAttachment, error) {
+	selector, err := metav1.LabelSelectorAsSelector(&source.Spec.Selector)
+	if err != nil {
+		return PolicyAttachment{}, err
+	}
+	if source.Spec.Priority < 0 {
+		return PolicyAttachment{}, fmt.Errorf(
+			"traffic policy %s requires a nonnegative priority",
+			source.ResourceName(),
+		)
+	}
+	name := "namespaces/" + source.Namespace + "/trafficPolicies/" + source.Name
+
+	target := AttachmentTarget{Selector: source.Spec.Selector}
+	if source.Global {
+		name = "trafficPolicies/" + source.Name
+
+	}
+	switch {
+	case source.Global || (source.Namespace == rootNamespace && selector.Empty()):
+		// Keep selector-less root-namespace baselines mesh-wide in both APIs.
+		target.Global = true
+	default:
+		target.Namespaces = []string{source.Namespace}
+	}
+	return NewPolicyAttachment(PolicyAttachment{
 		Kind:            PolicyKindTrafficPolicy,
 		Name:            name,
 		UID:             source.UID,
@@ -87,13 +110,6 @@ func CompileTrafficPolicy(
 		SourceNamespace: source.Namespace,
 		selector:        selector,
 	})
-	if err != nil {
-		return nil, err
-	}
-	compiled := &CompiledTrafficPolicy{
-		CompiledPolicy: CompiledPolicy[*securityv1.TrafficPolicy]{Name: name, Policy: result, Attachment: &attachment},
-	}
-	return compiled, nil
 }
 
 // CompileTrafficPolicyRules compiles rule bodies without resource identity or

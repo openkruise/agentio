@@ -91,7 +91,7 @@ func TestReadOnlyPolicyAPI(t *testing.T) {
 		}
 	}))
 	defer kube.Close()
-	s, err := NewServer(t.Context(), &rest.Config{Host: kube.URL}, "test", "demo", nil, nil)
+	s, err := NewServer(t.Context(), &rest.Config{Host: kube.URL}, "test", "demo", "agentio-system", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestPickerListsUseMetadataAndScope(t *testing.T) {
 		}
 	}))
 	defer kube.Close()
-	s, err := NewServer(t.Context(), &rest.Config{Host: kube.URL}, "test", "demo", nil, nil)
+	s, err := NewServer(t.Context(), &rest.Config{Host: kube.URL}, "test", "demo", "agentio-system", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

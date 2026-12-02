@@ -14,7 +14,7 @@ export function focusCurrentPage(container) {
 export function pageNavigation(active, changePage) {
   const menu = h('details', { class: 'page-menu' },
     h('summary', {}, t(active)),
-    h('div', { class: 'page-links' }, ['diagnosis', 'policies', 'config'].map((key) =>
+    h('div', { class: 'page-links' }, ['diagnosis', 'policies', 'preview', 'config'].map((key) =>
       btn(t(key), () => changePage(key), { 'aria-current': active === key ? 'page' : null })
     ))
   )

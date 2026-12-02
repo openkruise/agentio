@@ -15,9 +15,9 @@ import {
   pill,
   pretty,
   query,
-  t,
-  textarea
+  t
 } from './common.js'
+import { inlineRulesPanel } from './inline-rules.js'
 import { picker } from './picker.js'
 
 export function diagnosis(session, render, openPolicy, loadNamespaces) {
@@ -29,6 +29,8 @@ export function diagnosis(session, render, openPolicy, loadNamespaces) {
     listError,
     busy = false,
     version = 0
+  let evidenceOpen = false
+  const expandedRules = new Set()
   let sandboxUID = null,
     sandboxChoices,
     lookupName = ''
@@ -42,9 +44,9 @@ export function diagnosis(session, render, openPolicy, loadNamespaces) {
   let method = 'GET',
     url = '',
     destination = '',
-    headers = '',
     advanced = false,
     inputsChanged = false
+  const headerRows = []
   const changed = () => {
     if (report?.trace) {
       inputsChanged = true
@@ -94,15 +96,18 @@ export function diagnosis(session, render, openPolicy, loadNamespaces) {
     }
     if (ticket !== version) return
     busy = false
-    if (name) await inspect(false)
+    if (name) await inspect()
     else render()
   }
-  async function inspect(simulate, requestedSandbox) {
+  async function inspect(requestHeaders, requestedSandbox) {
+    const simulate = requestHeaders !== undefined
     const ticket = ++version
     busy = true
     error = undefined
     inputsChanged = false
     if (!simulate) {
+      evidenceOpen = false
+      expandedRules.clear()
       report = undefined
       choosePolicy(0)
     }
@@ -110,21 +115,13 @@ export function diagnosis(session, render, openPolicy, loadNamespaces) {
     try {
       let body
       if (simulate) {
-        const pairs = headers ? JSON.parse(headers) : {}
-        if (
-          !pairs ||
-          typeof pairs !== 'object' ||
-          Array.isArray(pairs) ||
-          Object.values(pairs).some((v) => typeof v !== 'string')
-        )
-          throw new Error(t('headers') + ' · {"name":"value"}')
         body = {
           inspectionID: report.inspectionID,
           sandboxUID: sandboxUID || undefined,
           method,
           url,
           destination,
-          headers: pairs
+          headers: requestHeaders
         }
       }
       const res = await api(
@@ -153,14 +150,11 @@ export function diagnosis(session, render, openPolicy, loadNamespaces) {
       const decisive =
         report.trace?.steps.find((s) => ['blocked', 'bypass', 'runtime'].includes(s.outcome)) ||
         report.trace?.steps.find((s) => s.outcome === 'matched')
-      choosePolicy(
-        decisive?.policy ??
-          Math.max(
-            0,
-            report.policies.findIndex((p) => p.kind.endsWith('SecurityProfile'))
-          ),
-        decisive?.rule || ''
-      )
+      if (simulate && decisive?.rule && report.policies[decisive.policy].kind === 'Sandbox') {
+        const position = report.policies[decisive.policy].body.rules.findIndex((r) => r.name === decisive.rule)
+        if (position >= 0) expandedRules.add(decisive.policy + '-' + position)
+      }
+      choosePolicy(decisive?.policy ?? scopeSourceIndex(), decisive?.rule || '')
     } catch (e) {
       if (ticket === version) {
         error = e
@@ -211,6 +205,7 @@ export function diagnosis(session, render, openPolicy, loadNamespaces) {
 
   function sourceCard() {
     const p = report?.policies[selected]
+    const sandboxIndex = report ? sandboxSourceIndex() : -1
     const head = h('div', { class: 'card-head' }, h('h2', {}, t('source')))
     if (!p)
       return h('aside', { class: 'card', id: 'rule-source' }, head, h('p', { class: 'empty' }, t('noSource')))
@@ -272,7 +267,23 @@ export function diagnosis(session, render, openPolicy, loadNamespaces) {
       'aside',
       { class: 'card', id: 'rule-source' },
       head,
-      h('div', { class: 'card-body' }, segments),
+      h(
+        'div',
+        { class: 'card-body actions' },
+        segments,
+        sandboxIndex >= 0 &&
+          (selected !== sandboxIndex || ruleName) &&
+          btn(
+            t('viewSandboxSource'),
+            () => {
+              if (selected === sandboxIndex) {
+                ruleName = fieldName = ''
+                render()
+              } else showSource(sandboxIndex)
+            },
+            { class: 'compact' }
+          )
+      ),
       h('div', { class: 'card-caption' }, [p.kind, p.namespace, p.name, ruleName].filter(Boolean).join(' / ')),
       loc && h('div', { class: 'card-body' }, note(loc), ruleCompare && note(ruleCompare)),
       ...notices(liveError),
@@ -384,14 +395,25 @@ export function diagnosis(session, render, openPolicy, loadNamespaces) {
       )
     )
   }
+  function sandboxSourceIndex() {
+    return report.policies.findIndex(
+      (p) => p.kind === 'Sandbox' && (!report.target || (sandboxUID && p.sandboxUID === sandboxUID))
+    )
+  }
+  function scopeSourceIndex() {
+    const sandbox = sandboxSourceIndex()
+    if (sandbox >= 0) return sandbox
+    const shared = report.policies.findIndex((p) => p.kind.endsWith('SecurityProfile'))
+    return shared >= 0 ? shared : report.policies.findIndex((p) => p.kind !== 'Sandbox')
+  }
   function pickScope(uid) {
     ++version
     busy = false
+    expandedRules.clear()
     sandboxUID = uid
     delete report.trace
     error = undefined
-    const index = report.policies.findIndex((p) => (uid ? p.sandboxUID === uid : !p.sandboxUID))
-    choosePolicy(index)
+    choosePolicy(scopeSourceIndex())
     render()
   }
   function scopeLabel(binding) {
@@ -399,7 +421,7 @@ export function diagnosis(session, render, openPolicy, loadNamespaces) {
   }
   function bindingsPanel() {
     const bindings = report?.sandboxes || []
-    if (!bindings.length) return null
+    if (!report || (!bindings.length && report.target)) return null
     const choices = [['', t('workloadOnly')], ...bindings.map((b) => [b.uid, scopeLabel(b)])]
     const selector =
       choices.length <= 4
@@ -411,37 +433,19 @@ export function diagnosis(session, render, openPolicy, loadNamespaces) {
             )
           )
         : picker('scope-picker', t('scopeSelect'), choices, sandboxUID, pickScope)
-    const entries = report.policies.flatMap((p, i) =>
-      p.sandboxUID && p.sandboxUID === sandboxUID ? [[p, i]] : []
+    const binding = bindings.find((b) => b.uid === sandboxUID)
+    const activeName = report.target ? binding && scopeLabel(binding) : report.name
+    const profiles = report.policies.flatMap((policy, index) =>
+      policy.kind === 'Sandbox' && (!report.target || policy.sandboxUID === sandboxUID) ? [{ policy, index }] : []
     )
     return h(
       'section',
-      { class: 'section stack' },
-      h('div', { class: 'heading-row' }, h('h2', {}, t('relatedSandboxes')), pill(String(bindings.length))),
-      selector,
-      sandboxUID &&
-        h(
-          'div',
-          { class: 'stack' },
-          h('h3', {}, t('inlineRules', { name: scopeLabel(bindings.find((b) => b.uid === sandboxUID)) })),
-          entries.length
-            ? entries.map(([p, i]) =>
-                h(
-                  'div',
-                  { class: 'rows' },
-                  p.body?.rules?.length
-                    ? p.body.rules.map((rule) =>
-                        btn(rule.name, () => showSource(i, rule.name), {
-                          class: 'row' + (selected === i && ruleName === rule.name ? ' current' : '')
-                        })
-                      )
-                    : policyRow(p, i)
-                )
-              )
-            : note(t('noInline'))
-        )
+      { class: 'section stack sandbox-inspection' },
+      bindings.length > 0 && h('div', { class: 'heading-row' }, h('h2', {}, t('relatedSandboxes')), selector),
+      activeName && inlineRulesPanel(activeName, profiles, report.trace, expandedRules, render)
     )
   }
+
   function policyRow(p, i) {
     return btn(
       [
@@ -461,6 +465,23 @@ export function diagnosis(session, render, openPolicy, loadNamespaces) {
   function publication() {
     if (!report) return null
     const entries = report.policies.flatMap((p, i) => (p.kind !== 'Sandbox' ? [[p, i]] : []))
+    const evidence = details(
+      t('evidence'),
+      h(
+        'div',
+        { class: 'stack' },
+        ...[
+          ['replica', report.replica],
+          ['snapshot', report.snapshotVersion],
+          ['workload', report.workloadUID],
+          ...(report.uid ? [['Sandbox UID', report.uid]] : [])
+        ].map(([k, v]) => h('div', { class: 'meta' }, t(k), h('code', {}, v || '—')))
+      ),
+      evidenceOpen
+    )
+    evidence.addEventListener('toggle', () => {
+      if (evidence.isConnected) evidenceOpen = evidence.open
+    })
     return h(
       'section',
       { class: 'section stack' },
@@ -472,19 +493,7 @@ export function diagnosis(session, render, openPolicy, loadNamespaces) {
             entries.map(([p, i]) => h('li', {}, policyRow(p, i)))
           )
         : note(t('noAttached')),
-      details(
-        t('evidence'),
-        h(
-          'div',
-          { class: 'stack' },
-          ...[
-            ['replica', report.replica],
-            ['snapshot', report.snapshotVersion],
-            ['workload', report.workloadUID],
-            ...(report.uid ? [['Sandbox UID', report.uid]] : [])
-          ].map(([k, v]) => h('div', { class: 'meta' }, t(k), h('code', {}, v || '—')))
-        )
-      ),
+      evidence,
       report.failures?.length > 0 &&
         h(
           'div',
@@ -495,10 +504,66 @@ export function diagnosis(session, render, openPolicy, loadNamespaces) {
         )
     )
   }
-  function requestForm() {
-    const run = () => {
-      if (report?.inspectionID && url && !busy) void inspect(true)
+  function headerEditor() {
+    const grid = h('div', { class: 'header-rows' })
+    const add = btn(
+      '+ ' + t('addHeader'),
+      () => {
+        headerRows.push({ name: '', value: '' })
+        drawRows()
+        grid.querySelectorAll('input[name="header-name"]')[headerRows.length - 1].focus()
+      },
+      { disabled: busy }
+    )
+    function drawRows() {
+      grid.replaceChildren()
+      if (!headerRows.length) return
+      grid.append(
+        h('span', { class: 'subtle' }, t('headerName')),
+        h('span', { class: 'subtle' }, t('headerValue')),
+        h('span')
+      )
+      headerRows.forEach((row, index) => {
+        const controls = ['name', 'value'].map((key) =>
+          input(
+            row[key],
+            (value) => {
+              row[key] = value
+              changed()
+            },
+            {
+              name: 'header-' + key,
+              disabled: busy,
+              spellcheck: 'false',
+              autocomplete: 'off',
+              'aria-label': t(key === 'name' ? 'headerName' : 'headerValue') + ' ' + (index + 1),
+              placeholder: key === 'name' ? 'content-type' : 'application/json'
+            }
+          )
+        )
+        const removeLabel = t('removeHeader', { n: index + 1 })
+        grid.append(
+          ...controls,
+          btn(
+            h('img', { src: '/trash.svg', alt: '', width: 16, height: 16 }),
+            () => {
+              headerRows.splice(index, 1)
+              changed()
+              drawRows()
+              const next =
+                grid.querySelectorAll('input[name="header-name"]')[Math.min(index, headerRows.length - 1)] || add
+              next.focus()
+            },
+            { class: 'header-remove', 'aria-label': removeLabel, title: removeLabel, disabled: busy }
+          )
+        )
+      })
     }
+    drawRows()
+    return h('fieldset', { class: 'header-editor' }, h('legend', {}, t('headers')), grid, add)
+  }
+
+  function requestForm() {
     const more = details(
       t('advanced'),
       h(
@@ -515,22 +580,12 @@ export function diagnosis(session, render, openPolicy, loadNamespaces) {
             { placeholder: '192.0.2.1:443', disabled: busy }
           )
         ),
-        field(
-          t('headers') + ' · JSON',
-          textarea(
-            headers,
-            (v) => {
-              headers = v
-              changed()
-            },
-            { placeholder: '{"content-type":"application/json"}', rows: 2, disabled: busy }
-          )
-        )
+        headerEditor()
       ),
       advanced
     )
     more.addEventListener('toggle', () => {
-      advanced = more.open
+      if (more.isConnected) advanced = more.open
     })
     return h(
       'form',
@@ -538,7 +593,22 @@ export function diagnosis(session, render, openPolicy, loadNamespaces) {
         class: 'section stack',
         onsubmit: (e) => {
           e.preventDefault()
-          run()
+          if (!report?.inspectionID || !url || busy) return
+          const headers = Object.create(null)
+          for (const [index, row] of headerRows.entries()) {
+            const name = row.name.trim().toLowerCase()
+            if (!name && !row.value) continue
+            if (!name || Object.hasOwn(headers, name)) {
+              more.open = true
+              const input = more.querySelectorAll('input[name="header-name"]')[index]
+              input.setCustomValidity(t(name ? 'duplicateHeader' : 'missingHeader'))
+              input.reportValidity()
+              input.setCustomValidity('')
+              return
+            }
+            headers[name] = row.value
+          }
+          void inspect(headers)
         }
       },
       h('h2', {}, t('request')),
@@ -620,7 +690,9 @@ export function diagnosis(session, render, openPolicy, loadNamespaces) {
   }
   async function locateSandbox(value) {
     const ticket = ++version
+    expandedRules.clear()
     lookupName = value
+    evidenceOpen = false
     name = ''
     busy = true
     error = report = undefined
@@ -631,11 +703,12 @@ export function diagnosis(session, render, openPolicy, loadNamespaces) {
       if (ticket !== version) return
       if (res.data.workloadName && res.data.workloadNamespace === ns && names.includes(res.data.workloadName)) {
         name = res.data.workloadName
-        await inspect(false, res.data.uid)
+        await inspect(undefined, res.data.uid)
       } else {
         name = ''
         sandboxUID = null
         report = res.data
+        choosePolicy(scopeSourceIndex())
       }
     } catch (e) {
       if (ticket === version) error = e
@@ -663,7 +736,7 @@ export function diagnosis(session, render, openPolicy, loadNamespaces) {
           name = value
           lookupName = ''
           sandboxUID = null
-          void inspect(false)
+          void inspect()
         }),
         btn(
           t('refresh'),
@@ -683,28 +756,20 @@ export function diagnosis(session, render, openPolicy, loadNamespaces) {
       !busy && !name && !report && !listError && note(t('noWorkloads')),
       h(
         'div',
-        { class: 'spread' },
+        {},
+        h('h1', {}, report?.name || name || t('initial')),
         h(
-          'article',
-          { class: 'reading' },
-          h(
-            'div',
-            {},
-            h('h1', {}, report?.name || name || t('initial')),
-            h(
-              'p',
-              { class: 'meta' },
-              report
-                ? [report.target === 'workload' ? 'Pod' : 'Sandbox', ns, labelFor('state', report.state)].join(
-                    ' · '
-                  )
-                : t('initialBody')
-            )
-          ),
-          publication(),
-          bindingsPanel(),
-          report && !report.target && report.policies.map((p, i) => p.kind === 'Sandbox' && policyRow(p, i))
-        ),
+          'p',
+          { class: 'meta' },
+          report
+            ? [report.target === 'workload' ? 'Pod' : 'Sandbox', ns, labelFor('state', report.state)].join(' · ')
+            : t('initialBody')
+        )
+      ),
+      h(
+        'div',
+        { class: 'spread' },
+        h('article', { class: 'reading' }, publication(), bindingsPanel()),
         report &&
           h('div', { class: 'reading diagnostic-detail' }, requestForm(), summary(), sourceCard(), traces())
       )

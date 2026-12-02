@@ -1,5 +1,6 @@
 import { api, btn, code, formatPicker, h, locale, locales, note, notices, select, setLocale, t } from './common.js'
 import { diagnosis } from './diagnosis.js'
+import { policyPreview } from './preview.js'
 import { policyBrowser } from './policies.js'
 import { loginPage } from './login.js'
 import { pageNavigation, focusCurrentPage } from './navigation.js'
@@ -12,7 +13,8 @@ const signingIn = location.pathname === '/login'
 let session,
   error,
   logoutError,
-  active = 'diagnosis',
+  active = new URLSearchParams(location.search).get('page') === 'preview' ? 'preview' : 'diagnosis',
+  preview,
   diag,
   policies,
   config,
@@ -25,6 +27,7 @@ function changePage(key) {
   const first = !visited.has(key)
   visited.add(key)
   if (first && key === 'policies') void policies.start()
+  if (first && key === 'diagnosis') void diag.start()
   if (first && key === 'config') void loadConfig()
   render()
 }
@@ -94,7 +97,7 @@ function renderHeader() {
     h(
       'div',
       { class: 'bar' },
-      h('span', { class: 'brand' }, h('img', { class: 'sign', src: '/mark.svg', alt: '' }), 'Agentio'),
+      h('span', { class: 'brand' }, h('span', { class: 'sign', 'aria-hidden': 'true' }), 'Agentio'),
       diag ? pageNavigation(active, changePage) : h('span', { class: 'brand-sub' }, t('workbench')),
       h(
         'div',
@@ -135,7 +138,7 @@ function render() {
       ? diag.page()
       : active === 'policies'
         ? policies.page()
-        : configPage()
+        : active === 'preview' ? preview.page() : configPage()
   main.replaceChildren(...[...notices(logoutError), content].flat())
   if (focusedPicker) document.getElementById(focusedPicker)?.focus({ preventScroll: true })
 }
@@ -153,16 +156,21 @@ async function start() {
     session = (await api('session')).data
     session.namespaces = [session.namespace]
     await loadNamespaces()
-    policies = policyBrowser(session, render, loadNamespaces)
+    preview = policyPreview(session, render, () => changePage('policies'))
+    policies = policyBrowser(session, render, loadNamespaces, (kind, object) => {
+      preview.copy(kind, object)
+      changePage('preview')
+    })
     diag = diagnosis(session, render, (kind, ns, name) => {
       active = 'policies'
       renderHeader()
       visited.add('policies')
       policies.fromSource(kind, ns, name)
     }, loadNamespaces)
-    visited.add('diagnosis')
+    visited.add(active)
     renderHeader()
-    await diag.start()
+    if (active === 'diagnosis') await diag.start()
+    else render()
   } catch (e) {
     error = e
     render()

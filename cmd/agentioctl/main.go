@@ -94,7 +94,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	app, err := admin.NewServer(ctx, cfg, current, namespace, connection, nil)
+	app, err := admin.NewServer(ctx, cfg, current, namespace, *system, connection, nil)
 	if err != nil {
 		return err
 	}

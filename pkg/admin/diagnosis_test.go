@@ -89,6 +89,7 @@ func TestPinnedDiagnosis(t *testing.T) {
 		&rest.Config{Host: upstream.URL},
 		"test",
 		"demo",
+		"agentio-system",
 		func(context.Context) (string, error) { return upstream.URL, nil },
 		nil,
 	)
@@ -253,6 +254,7 @@ func TestWorkloadScopeSharesOneInspection(t *testing.T) {
 		&rest.Config{Host: upstream.URL},
 		"test",
 		"demo",
+		"agentio-system",
 		func(context.Context) (string, error) { return upstream.URL, nil },
 		nil,
 	)
