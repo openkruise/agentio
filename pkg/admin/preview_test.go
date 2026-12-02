@@ -25,9 +25,11 @@ import (
 func TestDraftAttachmentScope(t *testing.T) {
 	s := Server{rootNamespace: "custom-system"}
 	for _, tc := range []struct {
-		kind, namespace string
-		selector        map[string]any
-		local, remote   bool
+		kind      string
+		namespace string
+		selector  map[string]any
+		local     bool
+		remote    bool
 	}{
 		{"TrafficPolicy", "custom-system", map[string]any{}, true, true},
 		{"TrafficPolicy", "custom-system", map[string]any{"matchLabels": map[string]any{"role": "worker"}}, true, false},
