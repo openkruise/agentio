@@ -17,6 +17,7 @@ package admin
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,8 +37,31 @@ func closeForTest(t *testing.T, closer io.Closer) {
 	}
 }
 
+func respondToForward(stream httpstream.Stream) (err error) {
+	defer func() { err = errors.Join(err, stream.Close()) }()
+	if stream.Headers().Get("port") != "15014" {
+		return fmt.Errorf("unexpected monitoring port %q", stream.Headers().Get("port"))
+	}
+	switch kind := stream.Headers().Get("streamType"); kind {
+	case "error":
+		return nil
+	case "data":
+		req, err := http.ReadRequest(bufio.NewReader(stream))
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(stream, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+			len(req.URL.Path), req.URL.Path)
+		return errors.Join(err, req.Body.Close())
+	default:
+		return fmt.Errorf("unexpected port-forward stream type %q", kind)
+	}
+}
+
 // Exercise the supported SPDY fallback and a real HTTP exchange over the local port.
 func TestAutomaticForward(t *testing.T) {
+	// One forwarded connection opens one data stream and one error stream.
+	streamResults := make(chan error, 2)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/namespaces/system/pods", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("labelSelector") != "app=agentiod" {
@@ -68,27 +92,7 @@ func TestAutomaticForward(t *testing.T) {
 				UpgradeResponse(w, r, func(stream httpstream.Stream, replied <-chan struct{}) error {
 					go func() {
 						<-replied
-						defer closeForTest(t, stream)
-						if stream.Headers().Get("streamType") != "data" {
-							return
-						}
-						if stream.Headers().Get("port") != "15014" {
-							t.Error("unexpected monitoring port")
-						}
-						req, err := http.ReadRequest(bufio.NewReader(stream))
-						if err != nil {
-							t.Error(err)
-							return
-						}
-						defer closeForTest(t, req.Body)
-						if _, err := fmt.Fprintf(
-							stream,
-							"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
-							len(req.URL.Path),
-							req.URL.Path,
-						); err != nil {
-							t.Error(err)
-						}
+						streamResults <- respondToForward(stream)
 					}()
 					return nil
 				})
@@ -122,6 +126,17 @@ func TestAutomaticForward(t *testing.T) {
 	data, err := io.ReadAll(resp.Body)
 	if err != nil || string(data) != "/debug/sandboxz" {
 		t.Fatalf("forwarded response %q, %v", data, err)
+	}
+	// Wait for both server-side closes before cancellation tears down the tunnel.
+	for range 2 {
+		select {
+		case err := <-streamResults:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
 	}
 	if again, err := connect(ctx); again != base || err != nil {
 		t.Fatalf("second request opened a different Pod connection: %s, %v", again, err)
