@@ -17,7 +17,8 @@ export function policyPreview(session, render, browse) {
       ]
     }
   }
-  let draft = stringify(example),
+  let original = stringify(example),
+    draft = original,
     report,
     error,
     busy = false,
@@ -229,13 +230,16 @@ export function policyPreview(session, render, browse) {
   return {
     page,
     copy(kind, obj) {
+      if (draft !== original && !window.confirm(t('replaceDraft'))) return false
       reset()
-      draft = stringify({
+      original = stringify({
         apiVersion: example.apiVersion,
         kind,
         metadata: { name: obj.name, ...(obj.namespace && { namespace: obj.namespace }) },
         spec: obj.spec
       })
+      draft = original
+      return true
     }
   }
 }

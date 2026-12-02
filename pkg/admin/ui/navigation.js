@@ -1,5 +1,6 @@
-import { btn, h, t } from './common.js'
+import { h, t } from './common.js'
 
+export const pages = ['diagnosis', 'policies', 'preview', 'config']
 const compact = matchMedia('(max-width: 840px)')
 
 function fit(menu) {
@@ -11,11 +12,18 @@ export function focusCurrentPage(container) {
   container.querySelector(compact.matches ? 'summary' : '[aria-current="page"]').focus({ preventScroll: true })
 }
 
-export function pageNavigation(active, changePage) {
+export function pageNavigation(active, hrefFor, changePage) {
   const menu = h('details', { class: 'page-menu' },
     h('summary', {}, t(active)),
-    h('div', { class: 'page-links' }, ['diagnosis', 'policies', 'preview', 'config'].map((key) =>
-      btn(t(key), () => changePage(key), { 'aria-current': active === key ? 'page' : null })
+    h('div', { class: 'page-links' }, pages.map((key) =>
+      h('a', {
+        href: hrefFor(key), 'aria-current': active === key ? 'page' : null,
+        onclick: (event) => {
+          if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+          event.preventDefault()
+          changePage(key)
+        }
+      }, t(key))
     ))
   )
   fit(menu)

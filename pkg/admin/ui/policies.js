@@ -51,9 +51,10 @@ function controllerStatus(policy, expanded) {
   )
 }
 
-export function policyBrowser(session, render, loadNamespaces, copyDraft) {
+export function policyBrowser(session, render, loadNamespaces, copyDraft, syncSelection) {
   const expandedConditions = new Map()
-  let type = session.resources.find((r) => r.kind === 'SecurityProfile')
+  const defaultType = session.resources.find((r) => r.kind === 'SecurityProfile')
+  let type = defaultType
   let ns = session.namespace, name = '', names = [], object, schema
   let listError, readError, schemaError, busy = false, schemaBusy = false, version = 0, view = 'spec'
 
@@ -76,7 +77,7 @@ export function policyBrowser(session, render, loadNamespaces, copyDraft) {
     }
   }
 
-  async function list(refresh = false, fromSource = false) {
+  async function list(refresh = false) {
     const ticket = ++version
     names = []
     object = readError = listError = undefined
@@ -85,25 +86,22 @@ export function policyBrowser(session, render, loadNamespaces, copyDraft) {
     try {
       if (refresh && type.namespaced) await loadNamespaces()
       if (ticket !== version) return
-      if (type.namespaced && !fromSource && !session.namespaceError && session.namespaces.length && !session.namespaces.includes(ns)) {
-        ns = session.namespaces[0]
-        name = ''
-      }
       const result = await api('policies/' + type.resource + query({ namespace: ns }))
       if (ticket !== version) return
       names = result.data
-      if (!fromSource && !names.includes(name)) name = names[0] || ''
+      if (!name) name = names[0] || ''
     } catch (e) {
       if (ticket === version) listError = e
     }
     if (ticket !== version) return
     busy = false
+    syncSelection()
     if (name) await open()
     else render()
   }
 
-  function chooseType(kind) {
-    type = session.resources.find((r) => r.resource === kind)
+  function chooseType(next) {
+    type = next
     schema = schemaError = undefined
     schemaBusy = false
     view = 'spec'
@@ -135,16 +133,22 @@ export function policyBrowser(session, render, loadNamespaces, copyDraft) {
   function page() {
     const selector = h('div', { class: 'toolbar' },
       picker('policy-kind', t('kind'), session.resources.map((r) => [r.resource, r.kind]), type.resource, (id) => {
-        chooseType(id)
+        chooseType(session.resources.find((r) => r.resource === id))
         name = ''
+        syncSelection(true)
         void list()
       }),
       type.namespaced && picker('policy-namespace', t('namespace'), session.namespaces, ns, (value) => {
         ns = value
         name = ''
+        syncSelection(true)
         void list()
       }),
-      picker('policy-name', t('object'), names, name, (value) => { name = value; void open() }),
+      picker('policy-name', t('object'), names, name, (value) => {
+        name = value
+        syncSelection(true)
+        void open()
+      }),
       btn(t('refresh'), () => void list(true), { disabled: busy }),
       btn(t('copyDraft'), () => copyDraft(type.kind, object), { disabled: busy || !object })
     )
@@ -171,10 +175,27 @@ export function policyBrowser(session, render, loadNamespaces, copyDraft) {
       )
     )]
   }
-  return { page, start: list, fromSource(kind, namespace, selection) {
-    chooseType(kind)
-    ns = namespace
-    name = selection
-    void list(false, true)
-  } }
+  return {
+    page,
+    selection() {
+      return { resource: type.resource, ...(type.namespaced && { namespace: ns }), ...(name && { name }) }
+    },
+    restore(params) {
+      const resource = params.get('resource')
+      const next = resource ? session.resources.find((r) => r.resource === resource) : defaultType
+      chooseType(next || defaultType)
+      ns = params.get('namespace') || session.namespace
+      name = next ? params.get('name') || '' : ''
+      if (!next) {
+        ++version
+        busy = false
+        object = readError = undefined
+        names = []
+        listError = new Error(t('unknownResource', { resource }))
+        render()
+        return
+      }
+      return list()
+    }
+  }
 }

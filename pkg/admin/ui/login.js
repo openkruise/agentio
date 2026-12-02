@@ -27,7 +27,7 @@ export function loginPage(render) {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body
       })
       if (response.ok) {
-        location.replace('/')
+        location.replace('/' + location.search + location.hash)
         return
       }
       errorKey = response.status === 401 ? 'invalidLogin' : 'loginUnavailable'

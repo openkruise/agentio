@@ -67,7 +67,7 @@ export function equal(a, b) {
     Object.keys(a).every((k) => Object.hasOwn(b, k) && equal(a[k], b[k]))
   )
 }
-let sourceFormat = 'YAML'
+export let sourceFormat = 'YAML'
 export function formatPicker(render) {
   return select(['YAML', 'JSON'].map((format) => [format, format]), sourceFormat, (format) => {
     sourceFormat = format
@@ -109,7 +109,7 @@ export async function api(path, body) {
         }
   )
   if (resp.status === 401 && resp.headers.get('WWW-Authenticate') === 'Session realm="Agentio"') {
-    location.replace('/login')
+    location.replace('/login' + location.search + location.hash)
     throw new Error(t('signIn'))
   }
   if (resp.status === 204) return {}

@@ -1,9 +1,10 @@
-import { api, btn, code, formatPicker, h, locale, locales, note, notices, select, setLocale, t } from './common.js'
+import { api, btn, h, locale, locales, note, notices, select, setLocale, t } from './common.js'
+import { configuration } from './config.js'
 import { diagnosis } from './diagnosis.js'
 import { policyPreview } from './preview.js'
 import { policyBrowser } from './policies.js'
 import { loginPage } from './login.js'
-import { pageNavigation, focusCurrentPage } from './navigation.js'
+import { pages, pageNavigation, focusCurrentPage } from './navigation.js'
 
 const root = document.querySelector('#app')
 const header = h('header')
@@ -13,96 +14,65 @@ const signingIn = location.pathname === '/login'
 let session,
   error,
   logoutError,
-  active = new URLSearchParams(location.search).get('page') === 'preview' ? 'preview' : 'diagnosis',
+  active = 'diagnosis',
   preview,
   diag,
   policies,
-  config,
-  configError,
-  configLoading = false
+  config
 const visited = new Set()
-function changePage(key) {
-  active = key
-  renderHeader()
-  const first = !visited.has(key)
-  visited.add(key)
-  if (first && key === 'policies') void policies.start()
-  if (first && key === 'diagnosis') void diag.start()
-  if (first && key === 'config') void loadConfig()
-  render()
+function view(key) {
+  if (key === 'diagnosis') return diag
+  if (key === 'policies') return policies
 }
-async function loadConfig() {
-  configLoading = true
-  configError = undefined
-  render()
-  try {
-    config = (await api('config')).data
-  } catch (e) {
-    configError = e
-  } finally {
-    configLoading = false
-    render()
+function pageURL(key, selection = view(key)?.selection()) {
+  return '/?' + new URLSearchParams({ page: key, ...selection })
+}
+function syncSelection(key, push) {
+  if (key !== active) return
+  const next = pageURL(key)
+  if (next !== location.pathname + location.search) {
+    if (push) history.pushState(null, '', next)
+    else history.replaceState(null, '', next + location.hash)
   }
+  header.querySelector('[aria-current=page]')?.setAttribute('href', next)
 }
-function configPage() {
-  return h(
-    'div',
-    { class: 'spread' },
-    h(
-      'article',
-      { class: 'reading' },
-      h(
-        'div',
-        {},
-        h('p', { class: 'eyebrow' }, t('readOnly')),
-        h('h1', {}, t('config')),
-        h('p', { class: 'lede' }, t('configIntro'))
-      ),
-      h(
-        'div',
-        { class: 'actions' },
-        btn(t('refresh'), () => void loadConfig(), { disabled: configLoading })
-      ),
-      ...notices(configError),
-      config?.failures?.map((f) =>
-        h('div', { class: 'notice problem' }, h('code', {}, f.key), h('p', {}, f.message))
-      )
-    ),
-    h(
-      'aside',
-      { class: 'card' },
-      h('div', { class: 'card-head' }, h('h2', {}, t('configObject')), config?.items?.length > 0 && formatPicker(render)),
-      configLoading && note(t('listing')),
-      config?.items?.map((item) =>
-        h(
-          'section',
-          {},
-          h(
-            'div',
-            { class: 'card-caption' },
-            [item.metadata.namespace, item.metadata.name].filter(Boolean).join('/')
-          ),
-          code(item.spec)
-        )
-      ),
-      config && !config.items?.length && h('div', { class: 'empty' }, t('noConfig'))
-    )
-  )
+function changePage(key, selection) {
+  const next = pageURL(key, selection)
+  if (next !== location.pathname + location.search) history.pushState(null, '', next)
+  openLocation()
+}
+function openLocation() {
+  const params = new URLSearchParams(location.search)
+  const key = params.get('page')
+  active = pages.includes(key) ? key : 'diagnosis'
+  const first = !visited.has(active)
+  visited.add(active)
+  renderHeader()
+  if (view(active) && (first || pageURL(active) !== location.pathname + location.search))
+    void view(active).restore(params)
+  else if (first && active === 'config') void config.load()
+  else render()
+}
+window.addEventListener('popstate', () => {
+  if (diag && pageURL(active) !== location.pathname + location.search) openLocation()
+})
+function renderPage(key) {
+  if (key === active) render()
 }
 function renderHeader() {
   const focusedNav = header.querySelector('.page-nav')?.contains(document.activeElement)
   document.documentElement.lang = locale
-  document.title = 'Agentio · ' + t('workbench')
+  document.title = 'Agentio · ' + t(diag ? active : 'workbench')
   header.replaceChildren(
     h(
       'div',
       { class: 'bar' },
       h('span', { class: 'brand' }, h('span', { class: 'sign', 'aria-hidden': 'true' }), 'Agentio'),
-      diag ? pageNavigation(active, changePage) : h('span', { class: 'brand-sub' }, t('workbench')),
+      diag ? pageNavigation(active, pageURL, changePage) : h('span', { class: 'brand-sub' }, t('workbench')),
       h(
         'div',
         { class: 'bar-right' },
-        session && h('span', { class: 'context', title: t('context') + ' · ' + session.context }, session.context),
+        session && h('span', { class: 'context', title: session.context }, t('context') + ' · ', h('code', {}, session.context)),
         session?.user && btn(t('signOut'), async () => {
           try {
             await api('logout', {})
@@ -138,7 +108,7 @@ function render() {
       ? diag.page()
       : active === 'policies'
         ? policies.page()
-        : active === 'preview' ? preview.page() : configPage()
+        : active === 'preview' ? preview.page() : config.page()
   main.replaceChildren(...[...notices(logoutError), content].flat())
   if (focusedPicker) document.getElementById(focusedPicker)?.focus({ preventScroll: true })
 }
@@ -156,21 +126,18 @@ async function start() {
     session = (await api('session')).data
     session.namespaces = [session.namespace]
     await loadNamespaces()
-    preview = policyPreview(session, render, () => changePage('policies'))
-    policies = policyBrowser(session, render, loadNamespaces, (kind, object) => {
-      preview.copy(kind, object)
-      changePage('preview')
-    })
-    diag = diagnosis(session, render, (kind, ns, name) => {
-      active = 'policies'
-      renderHeader()
-      visited.add('policies')
-      policies.fromSource(kind, ns, name)
-    }, loadNamespaces)
-    visited.add(active)
-    renderHeader()
-    if (active === 'diagnosis') await diag.start()
-    else render()
+    if (session.namespaces.length && !session.namespaces.includes(session.namespace)) {
+      session.namespace = session.namespaces[0]
+    }
+    config = configuration(() => renderPage('config'))
+    preview = policyPreview(session, () => renderPage('preview'), () => changePage('policies'))
+    policies = policyBrowser(session, () => renderPage('policies'), loadNamespaces, (kind, object) => {
+      if (preview.copy(kind, object)) changePage('preview')
+    }, (push) => syncSelection('policies', push))
+    diag = diagnosis(session, () => renderPage('diagnosis'), (kind, ns, name) => {
+      changePage('policies', { resource: kind, namespace: ns, name })
+    }, loadNamespaces, (push) => syncSelection('diagnosis', push))
+    openLocation()
   } catch (e) {
     error = e
     render()
