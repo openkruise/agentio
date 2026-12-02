@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"time"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/policy/securityprofile"
@@ -44,6 +45,7 @@ import (
 
 	"github.com/go-logr/logr"
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
+	"istio.io/istio/pkg/env"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -54,6 +56,17 @@ import (
 )
 
 var (
+	profileDebounceAfter = env.Register(
+		"AGENTIO_KRT_DEBOUNCE",
+		200*time.Millisecond,
+		"Quiet period before EPE publishes compiled Kubernetes profiles. Zero disables the window.",
+	).Get()
+	profileDebounceMax = env.Register(
+		"AGENTIO_KRT_DEBOUNCE_MAX",
+		time.Second,
+		"Maximum wait to publish compiled Kubernetes profiles during continuous updates in EPE.",
+	).Get()
+
 	securityProfileGVR = schema.GroupVersionResource{
 		Group:    "agents.kruise.io",
 		Version:  "v1alpha1",
@@ -145,7 +158,7 @@ func NewCollection(
 	prepared := krt.JoinCollection(collections, opts.WithName("PreparedProfiles")...)
 	profiles.Collection = inputCollection(prepared, configMaps,
 		append(opts.WithName("CompiledProfiles"),
-			krt.WithDebounce(features.KRTDebounceAfter, features.KRTDebounceMax))...)
+			krt.WithDebounce(profileDebounceAfter, profileDebounceMax))...)
 	return profiles
 }
 
