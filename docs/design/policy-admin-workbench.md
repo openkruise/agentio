@@ -17,7 +17,7 @@ kubectl -n agentio-system rollout status deployment/agentio-admin
 kubectl -n agentio-system port-forward service/agentio-admin 8080:8080
 ```
 
-Open `http://localhost:8080` and sign in. The Service is a ClusterIP. For shared browser access, terminate HTTPS at your ingress and forward the original scheme with `X-Forwarded-Proto: https`. Use `admin.initialNamespace` to choose which namespace appears on first load.
+Open `http://localhost:8080` and sign in. The Service is a ClusterIP. For shared browser access, terminate HTTPS at your ingress and forward the original scheme with `X-Forwarded-Proto: https`.
 
 The Pod mounts the password directory read-only. One trailing line ending in the file is optional. Login creates an eight-hour, HTTP-only session. Signing out revokes that browser's session. Updating the password in the Secret invalidates earlier sessions once kubelet projects the new value. Sessions are kept in memory in the single replica and expire on Pod restart. [Kubernetes Secret volumes](https://kubernetes.io/docs/concepts/configuration/secret/#using-secrets-as-files-from-a-pod)
 

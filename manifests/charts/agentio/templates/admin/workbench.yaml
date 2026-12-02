@@ -37,7 +37,6 @@ spec:
             - admin
             - {{ printf "--agentiod-service=%s" (include "agentiod.fullname" .) | quote }}
             - {{ printf "--cluster-name=%s" .Values.global.clusterId | quote }}
-            - {{ printf "--namespace=%s" .Values.admin.initialNamespace | quote }}
           ports:
             - name: http
               containerPort: 8080

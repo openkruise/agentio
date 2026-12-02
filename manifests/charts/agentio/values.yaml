@@ -19,7 +19,6 @@ global:
 admin:
   enabled: false
   passwordSecret: ""
-  initialNamespace: default
 
 agentiod:
   nameOverride: agentiod
