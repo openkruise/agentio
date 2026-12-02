@@ -34,6 +34,10 @@ func (s *Signer) Resign(v SignatureVersion, req *RequestSnapshot, t Triplet) (*R
 		return SignV1RPC(req, t)
 	case SignatureV1ROA:
 		return SignV1ROA(req, t)
+	case SignatureSLSV1:
+		return signSLSV1(req, t)
+	case SignatureSLSV4:
+		return signSLSV4(req, t)
 	case SignatureOSSV4:
 		region, err := extractOSSV4Region(req)
 		if err != nil {

@@ -173,16 +173,16 @@ func computeOSSV4SignatureAndHeaders(req *RequestSnapshot, t Triplet, p OSSV4Par
 		hex.EncodeToString(crHash[:]),
 	}, "\n")
 
-	signingKey := deriveOSSV4SigningKey(t.AccessKeySecret, dateStamp, p.Region)
+	signingKey := deriveV4SigningKey(t.AccessKeySecret, dateStamp, p.Region, ossV4Service)
 	mac := hmac.New(sha256.New, signingKey)
 	mac.Write([]byte(stringToSign))
 	return hex.EncodeToString(mac.Sum(nil)), additionalList, nil
 }
 
-func deriveOSSV4SigningKey(secret, dateStamp, region string) []byte {
+func deriveV4SigningKey(secret, dateStamp, region, service string) []byte {
 	kDate := hmacSHA256([]byte("aliyun_v4"+secret), []byte(dateStamp))
 	kRegion := hmacSHA256(kDate, []byte(region))
-	kService := hmacSHA256(kRegion, []byte(ossV4Service))
+	kService := hmacSHA256(kRegion, []byte(service))
 	return hmacSHA256(kService, []byte("aliyun_v4_request"))
 }
 
