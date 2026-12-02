@@ -1,6 +1,11 @@
 .PHONY: build build.agentiod build.epe build.porter test.porter lint.porter clean fmt format gen gen.crddocs gen.envdocs check.envdocs lint lint.golangci lint.logging racetest test test.epe test.integration.agentio.kube test.integration.agentio.product tidy
 
-build: build.agentiod build.epe build.porter build.gateway-agent build.proxy-init
+build: build.agentiod build.agentioctl build.epe build.porter build.gateway-agent build.proxy-init
+
+.PHONY: build.agentioctl
+build.agentioctl:
+	mkdir -p out
+	go build -trimpath -o out/agentioctl ./cmd/agentioctl
 
 .PHONY: build.proxy-init test.proxy-init test.integration.proxy-init
 build.proxy-init:

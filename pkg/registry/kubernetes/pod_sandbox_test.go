@@ -123,6 +123,9 @@ func TestRegistryPodSandboxesAndRuntimeOwnership(t *testing.T) {
 					return s != nil && s.Attester != nil &&
 						s.Attester.WorkloadUID == podsource.WorkloadUID("test", warm)
 				}, "runtime binding joins ordinary Pod Sandboxes")
+				if uid := r.SandboxUIDForName("demo", "pool"); uid != "kruise:assigned-sandbox" {
+					t.Fatalf("cached delivery UID for demo/pool = %q", uid)
+				}
 			}
 			want := 0
 			if kruiseEnabled {

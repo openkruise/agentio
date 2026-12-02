@@ -17,6 +17,7 @@ package debug
 import (
 	"fmt"
 
+	"github.com/openkruise/agentio/pkg/diagnosis"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
@@ -33,7 +34,7 @@ func configDebugTelemetry(telemetry model.Telemetry) (configDebugItem, error) {
 	for _, entry := range telemetry.AccessLogging {
 		logging = append(logging, configDebugLogging(entry))
 	}
-	spec, err := marshalConfigDebugJSON(configDebugTelemetrySpec{
+	spec, err := diagnosis.MarshalRedactedJSON(configDebugTelemetrySpec{
 		TargetGateways: append([]string(nil), telemetry.TargetGateways...),
 		Metrics:        metrics,
 		Tracing:        tracing,

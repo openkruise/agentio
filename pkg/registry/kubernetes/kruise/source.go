@@ -50,6 +50,24 @@ type Options struct {
 // Source holds explicitly defined Kruise Sandboxes.
 type Source struct {
 	Sandboxes *registry.Source[model.Sandbox]
+	objects   krt.Collection[*agentsv1alpha1.Sandbox]
+}
+
+// SandboxUIDForName returns the delivery UID only when the named object owns it.
+func (s Source) SandboxUIDForName(namespace, name string) string {
+	obj := s.objects.GetKey(namespace + "/" + name)
+	if obj == nil || !isPolicySubject(*obj) {
+		return ""
+	}
+	uid, found := sandboxUID(*obj)
+	if !found {
+		return ""
+	}
+	owner, found := s.Sandboxes.Registry.Lookup(model.ResourceKey{TypeURL: model.SandboxType, Name: uid})
+	if !found || owner.UID != string((*obj).UID) {
+		return ""
+	}
+	return uid
 }
 
 // NewSource constructs the optional, delayed-informer-backed Kruise source.
@@ -79,6 +97,7 @@ func NewSource(
 	podsByUID := newPodsByUID(pods)
 	sandboxSources := newSandboxSources(objects)
 	return Source{
+		objects: objects,
 		Sandboxes: &registry.Source[model.Sandbox]{
 			Collection: newSandboxes(sandboxGroups, pods, podsByUID, options.ClusterID,
 				derivedOptions("kruise-sandboxes")...),

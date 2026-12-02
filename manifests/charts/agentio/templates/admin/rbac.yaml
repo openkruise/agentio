@@ -1,0 +1,34 @@
+{{- if and .Values.admin .Values.admin.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agentio-admin
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentio-admin-{{ .Release.Namespace }}
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces", "pods"]
+    verbs: ["list"]
+  - apiGroups: ["agents.kruise.io"]
+    resources: ["sandboxes", "trafficpolicies", "securityprofiles", "globaltrafficpolicies", "globalsecurityprofiles"]
+    verbs: ["get", "list"]
+  - nonResourceURLs: ["/openapi/v3", "/openapi/v3/*"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: agentio-admin-{{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: agentio-admin-{{ .Release.Namespace }}
+subjects:
+  - kind: ServiceAccount
+    name: agentio-admin
+    namespace: {{ .Release.Namespace }}
+{{- end }}

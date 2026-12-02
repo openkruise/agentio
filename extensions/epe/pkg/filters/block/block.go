@@ -49,16 +49,21 @@ func New(rule filter.RuleConfig[Config]) filter.Filter {
 	return &Filter{cfg: rule.Cfg}
 }
 
-func (f *Filter) OnRequestHeaders(context.Context, *filter.Stream) (filter.Action, error) {
-	status := f.cfg.Status
-	if status == 0 {
-		status = defaultStatus
+// ReplyStatus is the effective status for both execution and policy inspection.
+func (c Config) ReplyStatus() int {
+	if c.Status == 0 {
+		return defaultStatus
 	}
+	return c.Status
+}
+
+// OnRequestHeaders stops processing and returns the configured block response.
+func (f *Filter) OnRequestHeaders(context.Context, *filter.Stream) (filter.Action, error) {
 	var body []byte
 	if f.cfg.HasBody {
 		body = []byte(f.cfg.Body)
 	}
-	return filter.Stop(filter.Reply{Status: status, Body: body}), nil
+	return filter.Stop(filter.Reply{Status: f.cfg.ReplyStatus(), Body: body}), nil
 }
 
 // Descriptor declares block to the framework.

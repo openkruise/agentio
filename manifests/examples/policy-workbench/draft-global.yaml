@@ -1,0 +1,18 @@
+apiVersion: agents.kruise.io/v1alpha1
+kind: GlobalSecurityProfile
+metadata:
+  name: report-global-preview
+spec:
+  priority: 30
+  selector:
+    matchLabels: {suite: report-lab}
+    matchExpressions:
+      - {key: role, operator: In, values: [reporter]}
+      - {key: team, operator: In, values: [blue, green]}
+  rules:
+    - name: lock-archived-export
+      match:
+        - domains: [reports.example.test]
+          methods: [DELETE]
+          paths: [{type: Prefix, value: /exports/archived/}]
+      actions: {block: {statusCode: 403}}

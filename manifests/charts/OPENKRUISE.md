@@ -69,6 +69,12 @@ The manager bundle omits the standalone `profile`, CNI, node ztunnel, admission 
 
 Static gateway mode works without injector configuration. Setting `agentio.agentiod.gatewayDeployer.enabled: true` enables Agentiod's gateway deployer and requires an externally managed gateway template ConfigMap; this bundle does not install one. Its default name is `agentio-sidecar-injector`; an existing ConfigMap with another name can be selected through `agentio.agentiod.env.AGENTIO_INJECTOR_CONFIGMAP_NAME`.
 
+Set `agentio.admin.enabled: true` to enable the policy workbench. Helm creates `<manager-release>-admin-password` in the Agentio namespace on first use. To supply an existing Secret from that namespace, set `agentio.admin.passwordSecret`. For a release named `sandbox-manager` using the default Agentio namespace, read the generated password for `admin` with the following command.
+
+```sh
+kubectl -n sandbox-system get secret sandbox-manager-admin-password -o jsonpath='{.data.password}' | base64 --decode
+```
+
 Configure the sandbox-controller release separately when changing bootstrap settings in the manager:
 
 Set `agentio.sandbox.enabled: true` in **both** releases to enable Sandbox

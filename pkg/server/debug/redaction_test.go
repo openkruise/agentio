@@ -21,24 +21,32 @@ import (
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
+	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 	"google.golang.org/protobuf/types/known/anypb"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
-
+	"github.com/openkruise/agentio/pkg/diagnosis"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
 func TestConfigDebugSerializationRedactsSensitiveValues(t *testing.T) {
-	tlsCertificate, err := marshalConfigDebugProto(&tlsv3.TlsCertificate{
-		CertificateChain: &corev3.DataSource{Specifier: &corev3.DataSource_InlineString{InlineString: "certificate-material"}},
-		PrivateKey:       &corev3.DataSource{Specifier: &corev3.DataSource_InlineBytes{InlineBytes: []byte("private-key-material")}},
-		Password:         &corev3.DataSource{Specifier: &corev3.DataSource_InlineString{InlineString: "private-key-password"}},
+	tlsCertificate, err := diagnosis.MarshalRedactedProto(&tlsv3.TlsCertificate{
+		CertificateChain: &corev3.DataSource{
+			Specifier: &corev3.DataSource_InlineString{InlineString: "certificate-material"},
+		},
+		PrivateKey: &corev3.DataSource{
+			Specifier: &corev3.DataSource_InlineBytes{InlineBytes: []byte("private-key-material")},
+		},
+		Password: &corev3.DataSource{
+			Specifier: &corev3.DataSource_InlineString{InlineString: "private-key-password"},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	header, err := marshalConfigDebugProto(&corev3.HeaderValue{Key: "x-backend-token", Value: "header-credential"})
+	header, err := diagnosis.MarshalRedactedProto(
+		&corev3.HeaderValue{Key: "x-backend-token", Value: "header-credential"},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +54,9 @@ func TestConfigDebugSerializationRedactsSensitiveValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	nestedHeader, err := marshalConfigDebugProto(&corev3.TypedExtensionConfig{Name: "header", TypedConfig: headerAny})
+	nestedHeader, err := diagnosis.MarshalRedactedProto(
+		&corev3.TypedExtensionConfig{Name: "header", TypedConfig: headerAny},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +64,9 @@ func TestConfigDebugSerializationRedactsSensitiveValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	nestedDataSource, err := marshalConfigDebugProto(&corev3.TypedExtensionConfig{Name: "data-source", TypedConfig: dataSourceAny})
+	nestedDataSource, err := diagnosis.MarshalRedactedProto(
+		&corev3.TypedExtensionConfig{Name: "data-source", TypedConfig: dataSourceAny},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +169,7 @@ func TestConfigDebugSecurityProfileRedactsAuditHeadersWithoutMutatingSource(t *t
 }
 
 func TestConfigDebugRedactionPreservesCredentialReferenceShape(t *testing.T) {
-	got, err := redactConfigDebugJSON([]byte(`{
+	got, err := diagnosis.MarshalRedactedJSON(json.RawMessage(`{
 		"credentialRef": {
 			"secret": {"name": "backend-credentials", "namespace": "demo"},
 			"credentialProvider": {"name": "vault"}

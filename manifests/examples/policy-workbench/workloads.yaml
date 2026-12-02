@@ -1,0 +1,47 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  namespace: policy-lab
+  name: report-runner
+  labels: {suite: report-lab, role: reporter, team: blue}
+spec:
+  automountServiceAccountToken: false
+  containers:
+    - name: report
+      image: registry.k8s.io/pause:3.10
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  namespace: policy-lab
+  name: report-canary
+  labels: {suite: report-lab, role: reporter, team: green}
+spec:
+  automountServiceAccountToken: false
+  containers:
+    - name: report
+      image: registry.k8s.io/pause:3.10
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  namespace: policy-lab
+  name: archive-worker
+  labels: {suite: report-lab, role: archive, team: blue}
+spec:
+  automountServiceAccountToken: false
+  containers:
+    - name: report
+      image: registry.k8s.io/pause:3.10
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  namespace: policy-lab-west
+  name: report-runner
+  labels: {suite: report-lab, role: reporter, team: green}
+spec:
+  automountServiceAccountToken: false
+  containers:
+    - name: report
+      image: registry.k8s.io/pause:3.10

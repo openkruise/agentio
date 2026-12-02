@@ -1,0 +1,19 @@
+apiVersion: agents.kruise.io/v1alpha1
+kind: TrafficPolicy
+metadata:
+  namespace: policy-lab
+  name: report-egress
+spec:
+  priority: 60
+  selector:
+    matchLabels: {suite: report-lab}
+    matchExpressions:
+      - {key: role, operator: In, values: [reporter]}
+  egress:
+    rules:
+      - action: allow
+        to: [{cidr: 192.0.2.0/33}]
+        ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 8443}]
+      - action: reject
+        to: [{cidr: 198.51.100.0/24}]
+        ports: [{protocol: TCP, port: 9000, endPort: 9010}]

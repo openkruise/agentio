@@ -41,7 +41,7 @@ func (g SandboxGenerator) Generate(ctx context.Context, request GenerationReques
 	if request.Full || request.Update.FullFor(request.TypeURL) {
 		selected := selectSandboxResources(request.Scope, request.Snapshot, request.TypeURL, request.Subscription)
 		for name, resource := range selected {
-			if !matchesSource(resource, g.Source) {
+			if !resource.MatchesSource(g.Source) {
 				delete(selected, name)
 			}
 		}
@@ -65,7 +65,7 @@ func (g SandboxGenerator) Generate(ctx context.Context, request GenerationReques
 				request.Scope,
 				request.Snapshot,
 				resource,
-			) && matchesSource(resource, g.Source)
+			) && resource.MatchesSource(g.Source)
 	}, nil, nil), nil
 }
 

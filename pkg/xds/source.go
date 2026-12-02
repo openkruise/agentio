@@ -22,16 +22,6 @@ import (
 	xdsstore "github.com/openkruise/agentio/pkg/xds/store"
 )
 
-// A previous complete result is usable during updates of the same source,
-// but must not be inherited by an object recreated under the same resource key.
-func matchesSource(resource model.Resource, source model.SourceReader) bool {
-	if source == nil {
-		return true
-	}
-	identity, found := source.Lookup(resource.Key)
-	return found && identity.UID == resource.Facts.SourceIdentity.UID
-}
-
 // Pending initial demands remain subscribed until publication or cancellation.
 // Do not wait in Generate: other keys and resource types share the same ADS
 // stream. Never suppress withdrawal of an already sent resource, since that
