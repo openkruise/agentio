@@ -19,16 +19,23 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"sigs.k8s.io/yaml"
 )
 
 func TestReadOnlyAdminDeployment(t *testing.T) {
 	const roleName = "agentio-admin-agentio-system"
-	if slices.Contains(objectNamesByKind(t, renderAgentio(t), "ClusterRole"), roleName) {
-		t.Fatal("default installation created the optional workbench role")
+	// Older releases upgraded with --reuse-values can have no admin section.
+	for _, args := range [][]string{nil, {"--set", "admin=null"}} {
+		disabled := renderAgentio(t, args...)
+		if slices.Contains(objectNamesByKind(t, disabled, "ClusterRole"), roleName) {
+			t.Fatal("disabled workbench created its role")
+		}
+		if slices.Contains(objectNamesByKind(t, disabled, "Secret"), "test-admin-password") {
+			t.Fatal("disabled workbench created a password")
+		}
 	}
-	requireRenderError(t, "admin.passwordSecret", "--set", "admin.enabled=true")
 	manifest := renderAgentio(
 		t,
 		"--set",
@@ -62,4 +69,27 @@ func TestReadOnlyAdminDeployment(t *testing.T) {
 		return
 	}
 	t.Fatal("workbench role was not rendered")
+}
+
+func TestAdminPasswordSecret(t *testing.T) {
+	const name = "test-admin-password"
+	generated := renderAgentio(t, "--set", "admin.enabled=true", "--show-only", "templates/admin/password-secret.yaml")
+	var secret corev1.Secret
+	if err := yaml.Unmarshal([]byte(generated), &secret); err != nil {
+		t.Fatal(err)
+	}
+	if secret.Name != name || secret.Namespace != "agentio-system" || len(secret.Data["password"]) != 32 ||
+		secret.Annotations["helm.sh/resource-policy"] != "keep" {
+		t.Fatal("expected a retained workbench Secret with a generated password")
+	}
+	workbench := renderAgentio(t, "--set", "admin.enabled=true", "--show-only", "templates/admin/workbench.yaml")
+	requireContains(t, workbench, `secretName: "test-admin-password"`)
+
+	external := renderAgentio(t, "--set", "admin.enabled=true,admin.passwordSecret=workbench-login")
+	requireContains(t, external, `secretName: "workbench-login"`)
+	for _, secretName := range objectNamesByKind(t, external, "Secret") {
+		if secretName == name || secretName == "workbench-login" {
+			t.Errorf("unexpected chart-managed Secret %q for an external password", secretName)
+		}
+	}
 }

@@ -14,7 +14,7 @@ The default `profile: sidecar` enables per-Pod ztunnel injection. Select the Alp
 
 Agentiod logging is configured with `agentiod.logging.level` (`debug`, `info`, `warn`, or `error`) and `agentiod.logging.format` (`text` or `json`).
 
-Enable the read-only policy workbench with `admin.enabled=true` and set `admin.passwordSecret` to a Secret in the release namespace containing the `password` key for the `admin` account. See the [deployment and login guide](../../../docs/design/policy-admin-workbench.md).
+Enable the read-only policy workbench with `admin.enabled=true`. Helm generates a password for `admin` on first use and prints the command to retrieve it. To supply your own password, set `admin.passwordSecret` to the name of an existing Secret with a `password` key. See the [deployment and login guide](../../../docs/design/policy-admin-workbench.md).
 
 Agentiod closes long-lived gRPC connections after `agentiod.keepalive.maxServerConnectionAge` (default `30m`) so clients periodically reconnect and re-authenticate. Set it to `0s` to disable periodic connection expiry.
 

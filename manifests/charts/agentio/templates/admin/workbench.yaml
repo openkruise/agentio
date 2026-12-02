@@ -1,4 +1,4 @@
-{{- if .Values.admin.enabled }}
+{{- if and .Values.admin .Values.admin.enabled }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -59,7 +59,7 @@ spec:
       volumes:
         - name: login
           secret:
-            secretName: {{ required "admin.passwordSecret must name an existing Secret with a password key" .Values.admin.passwordSecret | quote }}
+            secretName: {{ include "agentio.adminPasswordSecretName" . | quote }}
             defaultMode: 0440
             items:
               - key: password

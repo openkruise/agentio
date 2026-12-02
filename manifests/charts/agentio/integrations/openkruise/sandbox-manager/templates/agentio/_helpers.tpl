@@ -103,6 +103,10 @@ app.kubernetes.io/name: agentio-admin
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
+{{- define "agentio.adminPasswordSecretName" -}}
+{{- default (printf "%s-admin-password" .Release.Name) .Values.agentio.admin.passwordSecret -}}
+{{- end -}}
+
 {{- define "agentio.agentiod.name" -}}
 {{- default "agentiod" .Values.agentio.agentiod.nameOverride | trunc 63 | trimSuffix "-" -}}
 {{- end -}}

@@ -4,20 +4,23 @@ The workbench shows the policies published for a workload and its bound Sandboxe
 
 ## Deploy the shared workbench
 
-Use an agentiod image built from this revision or a release that includes `agentiod admin`. The chart runs this subcommand in the dedicated `agentio-admin` Deployment with its own ServiceAccount. This process serves the workbench while the control-plane Pods run `agentiod` and publish policy snapshots. Set `admin.enabled` and supply the name of an existing Secret in the release namespace. Store the password under the key `password`. The fixed username is `admin`.
+Use an agentiod image built from this revision or a release that includes `agentiod admin`. The chart runs this subcommand in the dedicated `agentio-admin` Deployment with its own ServiceAccount. This process serves the workbench while the control-plane Pods run `agentiod` and publish policy snapshots. The username is `admin`.
 
-For an existing Helm release named `agentio` in `agentio-system`, create the Secret from a local password file and enable the workbench.
+For an existing Helm release named `agentio` in `agentio-system`, enable the workbench and read the generated password.
 
 ```sh
-kubectl -n agentio-system create secret generic agentio-admin-login \
-  --from-file=password=/path/to/admin-password
 helm upgrade agentio ./manifests/charts/agentio -n agentio-system --reuse-values \
-  --set admin.enabled=true --set-string admin.passwordSecret=agentio-admin-login
+  --set admin.enabled=true
+kubectl -n agentio-system get secret agentio-admin-password -o jsonpath='{.data.password}' | base64 --decode
 kubectl -n agentio-system rollout status deployment/agentio-admin
 kubectl -n agentio-system port-forward service/agentio-admin 8080:8080
 ```
 
 Open `http://localhost:8080` and sign in. The Service is a ClusterIP. For shared browser access, terminate HTTPS at your ingress and forward the original scheme with `X-Forwarded-Proto: https`.
+
+Helm generates `<release-name>-admin-password` on first use. Upgrades and re-enabling the workbench reuse the live password. Helm retains the Secret on uninstall. The rendered Secret, including its password, is part of the Helm release history.
+
+To manage the password separately, create a Secret in the workbench namespace with a `password` key and set `admin.passwordSecret` to its name. Helm then stores only the reference. Use this option for repeated offline `helm template` runs, which generate a fresh password on each render.
 
 The Pod mounts the password directory read-only. One trailing line ending in the file is optional. Login creates an eight-hour, HTTP-only session. Signing out revokes that browser's session. Updating the password in the Secret invalidates earlier sessions once kubelet projects the new value. Sessions are kept in memory in the single replica and expire on Pod restart. [Kubernetes Secret volumes](https://kubernetes.io/docs/concepts/configuration/secret/#using-secrets-as-files-from-a-pod)
 
