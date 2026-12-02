@@ -291,7 +291,76 @@ fn benchmark_session_header(c: &mut Criterion) {
     group.finish();
 }
 
+fn benchmark_large_audit_fields(c: &mut Criterion) {
+    let system = serde_json::json!({
+        "model":"bench", "system":[{"type":"text","text":"short"},{"type":"text","text":"q".repeat(256 << 10)}],
+        "messages":[{"role":"user","content":"hi"}]
+    });
+    let mut group = c.benchmark_group("audit_field_retention");
+    for (name, protocol, direction, body, field, cap) in [
+        (
+            "claude_system",
+            Protocol::AnthropicMessages,
+            ParserDirection::Request(Default::default()),
+            system.to_string(),
+            "llm.systemInstructions",
+            ":128",
+        ),
+        (
+            "chat_response",
+            Protocol::OpenaiChatCompletions,
+            ParserDirection::Response(Default::default()),
+            workloads::json_response(),
+            "llm.response.messages",
+            ":8192",
+        ),
+    ] {
+        let replay = Replay {
+            protocol,
+            direction,
+            media: "application/json".parse().unwrap(),
+            chunks: body.as_bytes().chunks(16 << 10).collect(),
+        };
+        let request = matches!(direction, ParserDirection::Request(_));
+        let side = if request { "request" } else { "response" };
+        for (label, suffix, status) in [("clipped", cap, "truncated"), ("default", "", "complete")]
+        {
+            let audit = Audit::compile(BTreeMap::from([
+                ("value".into(), format!("%EVENT({field}){suffix}%")),
+                ("status".into(), format!("%CAPTURE_STATUS({side})%")),
+            ]))
+            .unwrap();
+            let template = if request {
+                audit.request
+            } else {
+                audit.response
+            }
+            .unwrap();
+            let run = || {
+                replay
+                    .capture(std::slice::from_ref(&template))
+                    .into_json_lines()
+                    .unwrap()
+            };
+            let row: Value = serde_json::from_slice(&run()).unwrap();
+            assert_eq!(row["status"], status);
+            if request {
+                let parts = row["value"].as_array().unwrap();
+                assert_eq!(parts[0]["content"], "short");
+                assert_eq!(parts.len(), if suffix.is_empty() { 2 } else { 1 });
+            } else {
+                let text = row["value"][0]["parts"][0]["content"].as_str().unwrap();
+                assert!(!text.is_empty());
+                assert_eq!(text.len() == 256 << 10, suffix.is_empty());
+            }
+            group.bench_function(format!("{name}/{label}"), |b| b.iter(run));
+        }
+    }
+    group.finish();
+}
+
 pub fn body_processing_benchmarks(c: &mut Criterion) {
+    benchmark_large_audit_fields(c);
     benchmark_session_header(c);
     let chat = Protocol::OpenaiChatCompletions;
     let request = ParserDirection::Request(Default::default());

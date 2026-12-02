@@ -139,7 +139,10 @@ impl ResponseMessages {
         self.insert(index, limit, |room| {
             let mut one = Messages::new(room + 2);
             one.push(message, Side::Response);
-            (one.items.pop(), one.clipped)
+            (
+                one.items.pop().map(|value| (value, one.bytes - 2)),
+                one.clipped,
+            )
         });
     }
 
@@ -147,7 +150,7 @@ impl ResponseMessages {
         self.blocks = true;
         self.insert(index, limit, |room| {
             match Part::new(block, false).fit(room) {
-                Some((part, _, clipped)) => (Some(part), clipped),
+                Some((part, bytes, clipped)) => (Some((part, bytes)), clipped),
                 None => (None, true),
             }
         });
@@ -157,7 +160,7 @@ impl ResponseMessages {
         &mut self,
         index: u32,
         limit: usize,
-        fit: impl FnOnce(usize) -> (Option<Value>, bool),
+        fit: impl FnOnce(usize) -> (Option<(Value, usize)>, bool),
     ) {
         if self.cut.is_some_and(|cut| index > cut) {
             return;
@@ -175,8 +178,7 @@ impl ResponseMessages {
         };
         let room = limit.saturating_sub(self.used + 2);
         let (value, clipped) = fit(room);
-        if let Some(value) = value {
-            let size = encoded_len(&value);
+        if let Some((value, size)) = value {
             self.entries.insert(index, (value, size));
             self.used += size + 1;
         }
@@ -349,8 +351,36 @@ impl Serialize for Parts<'_> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn format_parts(parts: &Value) -> Value {
     serde_json::to_value(Parts(parts.as_array().unwrap(), false)).unwrap()
+}
+
+pub(super) fn bounded_instruction_parts(blocks: &Value, limit: usize) -> (Option<Value>, bool) {
+    if limit < 2 {
+        return (None, true);
+    }
+    let mut parts = Vec::new();
+    let mut used = 2; // []
+    for block in blocks.as_array().unwrap() {
+        let part = Part::new(block, false);
+        let overhead = used + usize::from(!parts.is_empty());
+        let size = limit.checked_sub(overhead).and_then(|room| {
+            // Instruction blocks stay whole; their raw text is a lower bound on their JSON size.
+            if block["type"] == "text"
+                && block["text"].as_str().is_some_and(|text| text.len() > room)
+            {
+                return None;
+            }
+            json_bytes(&part, room)
+        });
+        let Some(bytes) = size else {
+            return ((!parts.is_empty()).then_some(Value::Array(parts)), true);
+        };
+        used = overhead + bytes;
+        parts.push(serde_json::to_value(part).unwrap());
+    }
+    (Some(Value::Array(parts)), false)
 }
 
 impl Serialize for Part<'_> {
@@ -544,4 +574,64 @@ fn restore_media(content: &[Value], parts: &mut [Value], room: &mut usize) -> bo
         }
     }
     clipped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::filters::audit::limit::bounded_value;
+    use serde_json::json;
+
+    #[test]
+    fn instructions_keep_the_same_whole_blocks_at_every_byte_limit() {
+        for blocks in [
+            json!([]),
+            json!([
+                {"type":"text","text":"水\n\"","cache_control":{"type":"ephemeral"}},
+                {"type":"text","text":"a\\b"},
+                {"type":"text","text":""}
+            ]),
+        ] {
+            let unbounded = format_parts(&blocks);
+            for limit in 0..=encoded_len(&unbounded) + 1 {
+                assert_eq!(
+                    bounded_instruction_parts(&blocks, limit),
+                    bounded_value(&unbounded, limit),
+                    "limit {limit}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn out_of_order_response_entries_track_their_emitted_json_size() {
+        let text = json!({"type":"text","text":"水\n\t\\".repeat(16)});
+        let refusal = json!({"type":"refusal","text":"no \"thanks\""});
+        for blocks in [false, true] {
+            for limit in 0..256 {
+                let mut response = ResponseMessages::default();
+                for (index, part) in [(1, &text), (0, &refusal)] {
+                    if blocks {
+                        response.block(index, part, limit);
+                    } else {
+                        response.message(
+                            index,
+                            &json!({"role":"assistant","content":[part]}),
+                            limit,
+                        );
+                    }
+                    let mut used = 0;
+                    for (value, size) in response.entries.values() {
+                        let bytes = serde_json::to_vec(value).unwrap().len();
+                        assert_eq!(*size, bytes);
+                        used += bytes + 1;
+                    }
+                    assert_eq!(response.used, used);
+                }
+                if let (Some(value), _) = response.finish(blocks, None, limit) {
+                    assert!(serde_json::to_vec(&value).unwrap().len() <= limit);
+                }
+            }
+        }
+    }
 }

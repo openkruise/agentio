@@ -799,6 +799,35 @@ mod tests {
     }
 
     #[test]
+    fn two_audits_keep_independent_system_instruction_prefixes() {
+        let long = "quote \"水\"\n".repeat(48);
+        let request = json!({"model":"claude", "messages":[], "system":[
+            {"type":"text","text":"first"}, {"type":"text","text":long}
+        ]});
+        let status = ("status", "%CAPTURE_STATUS(request)%");
+        let logs = protocol_records(
+            Format::Llm(Protocol::AnthropicMessages),
+            "application/json",
+            &request.to_string(),
+            ParserDirection::Request(Default::default()),
+            &[
+                &[("system", "%EVENT(llm.systemInstructions):64%"), status],
+                &[("system", "%EVENT(llm.systemInstructions)%"), status],
+            ],
+            "",
+        );
+        let first = json!({"type":"text","content":"first"});
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&logs[0]).unwrap(),
+            json!({"system":[first], "status":"truncated"})
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&logs[1]).unwrap(),
+            json!({"system":[first, {"type":"text","content":long}], "status":"complete"})
+        );
+    }
+
+    #[test]
     fn omitted_tool_results_preserve_the_last_question_and_omitted_system_is_absent() {
         let side = ParserDirection::Request(LlmParserLimits {
             max_content_size: 1024,

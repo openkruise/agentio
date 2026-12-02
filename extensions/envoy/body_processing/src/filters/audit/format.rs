@@ -42,8 +42,8 @@ pub(super) enum Field {
 }
 
 impl Field {
-    /// Messages have already been formatted and bounded while reading the borrowed
-    /// parser output. Move them into the row; other fields are limited here.
+    /// Messages and system instructions were bounded while reading parser events.
+    /// Move them into the row without measuring or cloning them again.
     pub(super) fn value(
         self,
         content: &mut Content,
@@ -92,7 +92,7 @@ impl Field {
             }
             Self::InputMessages => return doc.as_object_mut()?.remove("inputMessages"),
             Self::OutputMessages => return doc.as_object_mut()?.remove("outputMessages"),
-            Self::Instructions => doc.get("systemInstructions")?,
+            Self::Instructions => return doc.as_object_mut()?.remove("systemInstructions"),
             Self::Tools => {
                 let tools = doc.get_mut("tools")?;
                 for tool in tools

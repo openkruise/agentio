@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    limit::{array_size_with, bounded_value, string_prefix},
-    messages::{Messages, format_parts},
+    limit::{array_size_with, string_prefix},
+    messages::{Messages, bounded_instruction_parts},
 };
 use crate::chain::Side;
 use crate::parser::{
@@ -231,8 +231,7 @@ impl Projection {
                 Err(reason) => self.error = Some(*reason),
             },
             ItemEvent::System(system) if fields.instructions => {
-                let parts = format_parts(system);
-                let (value, shortened) = bounded_value(&parts, room);
+                let (value, shortened) = bounded_instruction_parts(system, room);
                 self.clipped |= clipped || shortened;
                 if let Some(value) = value {
                     self.view["systemInstructions"] = value;
