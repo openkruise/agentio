@@ -25,28 +25,11 @@ import (
 	"strings"
 )
 
-const (
-	slsV1AuthorizationPrefix = "LOG "
-	slsV1SecurityTokenHeader = "x-acs-security-token"
-)
-
-func slsV1ExtensionHeader(name string) bool {
-	return strings.HasPrefix(name, "x-log-") || strings.HasPrefix(name, "x-acs-")
-}
-
-// SLSV1UsesRequestHeader reports whether a lower-case inbound header contributes a signing value.
-func SLSV1UsesRequestHeader(name string) bool {
-	switch name {
-	case "content-md5", "content-type", "date":
-		return true
-	case slsV1SecurityTokenHeader:
-		return false // The STS triplet supplies the signed token.
-	default:
-		return slsV1ExtensionHeader(name)
-	}
-}
+const slsV1AuthorizationPrefix = "LOG "
 
 func signSLSV1(req *RequestSnapshot, t Triplet) (*ResignResult, error) {
+	const securityTokenHeader = "x-acs-security-token"
+
 	signed := *req
 	signed.Headers = lowerHeaderKeys(req.Headers)
 	if signed.Headers["x-log-signaturemethod"] != "hmac-sha1" {
@@ -56,6 +39,7 @@ func signSLSV1(req *RequestSnapshot, t Triplet) (*ResignResult, error) {
 	if date == "" {
 		return nil, errors.New("slsv1: missing Date header")
 	}
+
 	// SLS uses x-log-date in the Date line and excludes it from the signed header block.
 	if logDate := signed.Headers["x-log-date"]; logDate != "" {
 		date = logDate
@@ -85,8 +69,10 @@ func signSLSV1(req *RequestSnapshot, t Triplet) (*ResignResult, error) {
 		resource += "?" + query.String()
 	}
 
-	signed.Headers[slsV1SecurityTokenHeader] = t.SecurityToken
-	headers, _ := canonicalHeaders(&signed, slsV1ExtensionHeader)
+	signed.Headers[securityTokenHeader] = t.SecurityToken
+	headers, _ := canonicalHeaders(&signed, func(name string) bool {
+		return strings.HasPrefix(name, "x-log-") || strings.HasPrefix(name, "x-acs-")
+	})
 	// The SDK computes Content-MD5 over the request body that Envoy forwards.
 	stringToSign := strings.Join([]string{
 		req.Method,
@@ -101,6 +87,6 @@ func signSLSV1(req *RequestSnapshot, t Triplet) (*ResignResult, error) {
 
 	return &ResignResult{SetHeaders: []HeaderKV{
 		{Name: "Authorization", Value: slsV1AuthorizationPrefix + t.AccessKeyID + ":" + signature},
-		{Name: slsV1SecurityTokenHeader, Value: t.SecurityToken},
+		{Name: securityTokenHeader, Value: t.SecurityToken},
 	}}, nil
 }
