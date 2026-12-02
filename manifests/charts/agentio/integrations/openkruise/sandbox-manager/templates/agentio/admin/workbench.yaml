@@ -35,10 +35,8 @@ spec:
         - name: workbench
           image: {{ include "agentio.agentiod.image" . | quote }}
           imagePullPolicy: {{ .Values.agentio.global.imagePullPolicy }}
-          command: ["/usr/local/bin/agentioctl"]
           args:
             - admin
-            - serve
             - {{ printf "--agentiod-service=%s" (include "agentio.agentiod.fullname" .) | quote }}
             - {{ printf "--cluster-name=%s" .Values.agentio.global.clusterId | quote }}
             - {{ printf "--namespace=%s" .Values.agentio.admin.initialNamespace | quote }}

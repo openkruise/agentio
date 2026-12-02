@@ -35,7 +35,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 || os.Args[1] != "admin" {
-		fmt.Fprintln(os.Stderr, "Usage: agentioctl admin [serve] [flags]")
+		fmt.Fprintln(os.Stderr, "Usage: agentioctl admin [flags]")
 		os.Exit(2)
 	}
 	if err := run(os.Args[2:]); err != nil {
@@ -48,9 +48,6 @@ func main() {
 }
 
 func run(args []string) error {
-	if len(args) > 0 && args[0] == "serve" {
-		return runService(args[1:])
-	}
 	flags := flag.NewFlagSet("agentioctl admin", flag.ContinueOnError)
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	var overrides clientcmd.ConfigOverrides

@@ -21,6 +21,13 @@ import (
 	"testing"
 )
 
+func TestAdminSubcommandUsesWorkbenchFlags(t *testing.T) {
+	err := run(context.Background(), []string{"admin", "--agentiod-service=invalid/name"})
+	if err == nil || !strings.Contains(err.Error(), "invalid agentiod Service name") {
+		t.Fatalf("expected workbench service validation, got %v", err)
+	}
+}
+
 func TestRunRejectsPlaintextDiscoveryPort(t *testing.T) {
 	err := run(context.Background(), []string{"--discovery-address=:15010"})
 	if err == nil {

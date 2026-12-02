@@ -19,11 +19,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -33,10 +32,10 @@ import (
 	"github.com/openkruise/agentio/pkg/admin"
 )
 
-// runService uses the Pod's Kubernetes identity and a separate audience-bound
+// runAdmin uses the Pod's Kubernetes identity and a separate audience-bound
 // token for agentiod. Browser credentials stay inside the workbench.
-func runService(args []string) error {
-	flags := flag.NewFlagSet("agentioctl admin serve", flag.ContinueOnError)
+func runAdmin(ctx context.Context, args []string) error {
+	flags := flag.NewFlagSet("agentiod admin", flag.ContinueOnError)
 	listen := flags.String("listen", ":8080", "HTTP listen address")
 	password := flags.String("password-file", "/var/run/agentio-admin/password", "Mounted admin password")
 	service := flags.String("agentiod-service", "agentiod", "Agentiod Service in the workbench namespace")
@@ -67,8 +66,6 @@ func runService(args []string) error {
 	if err != nil {
 		return fmt.Errorf("load agentiod token: %w", err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	base := "http://" + *service + ":15014"
 	system, err := os.ReadFile("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
 	if err != nil {
@@ -91,7 +88,12 @@ func runService(args []string) error {
 		return fmt.Errorf("load admin password: %w", err)
 	}
 	server := &http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
-	go closeOnCancel(ctx, server)
+	stop := context.AfterFunc(ctx, func() {
+		if err := server.Close(); err != nil {
+			slog.ErrorContext(ctx, "close workbench HTTP server", "error", err)
+		}
+	})
+	defer stop()
 	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

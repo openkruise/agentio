@@ -4,7 +4,7 @@ The workbench shows the policies published for a workload and its bound Sandboxe
 
 ## Deploy the shared workbench
 
-Use an agentiod image built from this revision or a release that includes `agentioctl admin serve`. The main Agentio chart reuses that image for the workbench. Set `admin.enabled` and supply the name of an existing Secret in the release namespace. Store the password under the key `password`. The fixed username is `admin`.
+Use an agentiod image built from this revision or a release that includes `agentiod admin`. The chart runs this subcommand in the dedicated `agentio-admin` Deployment with its own ServiceAccount. This process serves the workbench while the control-plane Pods run `agentiod` and publish policy snapshots. Set `admin.enabled` and supply the name of an existing Secret in the release namespace. Store the password under the key `password`. The fixed username is `admin`.
 
 For an existing Helm release named `agentio` in `agentio-system`, create the Secret from a local password file and enable the workbench.
 
@@ -59,7 +59,7 @@ jq -n --arg id "$inspection_id" \
 
 For a Pod inspection, the GET response includes the bound Sandbox identities in `data.sandboxes`. Omit `sandboxUID` in the POST body for workload-only evaluation or send one of those UIDs to include its inline rules. Both scopes use the same inspection ID. Omitting `target=workload` on the GET and POST preserves direct Sandbox inspection by name.
 
-The admin backend fetches the scoped publication from the agentiod monitoring endpoint `GET /debug/sandboxz/snapshot`. This internal response contains the original xDS resources needed for matching. Remote requests require the workbench ServiceAccount in the control-plane namespace. The local CLI uses the trusted loopback port-forward. The workbench sends a redacted publication report to the browser and returns the trace and its publication identifiers for each simulation. Deploy the admin and agentiod binaries from the same revision.
+The admin backend fetches the scoped publication from the agentiod monitoring endpoint `GET /debug/sandboxz/snapshot`. This internal response contains the original xDS resources needed for matching. Remote requests require the workbench ServiceAccount in the control-plane namespace. The local CLI uses the trusted loopback port-forward. The workbench sends a redacted publication report to the browser and returns the trace and its publication identifiers for each simulation. Use the same agentiod image version for both Deployments.
 
 ## Extending the workbench
 

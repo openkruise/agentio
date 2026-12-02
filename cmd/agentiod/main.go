@@ -16,7 +16,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -34,7 +36,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := run(ctx, os.Args[1:]); err != nil {
+	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
 		slog.Error("agentiod failed", "error", err)
 		os.Exit(1)
 	}
@@ -42,6 +44,9 @@ func main() {
 
 // Flags cover process wiring only; behavioural options are environment variables (see -print-env).
 func run(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "admin" {
+		return runAdmin(ctx, args[1:])
+	}
 	options, printEnv, err := parseFlags(args)
 	if err != nil {
 		return err
@@ -68,6 +73,10 @@ func parseFlags(args []string) (server.Options, envdoc.Flags, error) {
 	printEnv := envdoc.Flags{}
 
 	flags := flag.NewFlagSet("agentiod", flag.ContinueOnError)
+	flags.Usage = func() {
+		fmt.Fprintln(flags.Output(), "Usage: agentiod [flags] | agentiod admin [flags]")
+		flags.PrintDefaults()
+	}
 	flags.StringVar(&options.DiscoveryAddress, "discovery-address", options.DiscoveryAddress,
 		"TLS xDS listen address")
 	flags.StringVar(&options.MonitoringAddress, "monitoring-address", options.MonitoringAddress,
@@ -85,6 +94,9 @@ func parseFlags(args []string) (server.Options, envdoc.Flags, error) {
 	printEnv.Bind(flags)
 	if err := flags.Parse(args); err != nil {
 		return server.Options{}, envdoc.Flags{}, err
+	}
+	if flags.NArg() != 0 {
+		return server.Options{}, envdoc.Flags{}, fmt.Errorf("unexpected arguments %v", flags.Args())
 	}
 	if err := printEnv.Validate(); err != nil {
 		return server.Options{}, envdoc.Flags{}, err
