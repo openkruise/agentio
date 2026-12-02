@@ -471,8 +471,6 @@ func newTestRegistryWithOptions(
 	options.ClusterID = "test"
 	options.TrustDomain = "cluster.local"
 	options.RootNamespace = "agentio-system"
-	options.DebounceAfter = time.Millisecond
-	options.DebounceMax = 5 * time.Millisecond
 	r, err := New(client, options, ctx.Done())
 	if err != nil {
 		t.Fatalf("new registry: %v", err)
