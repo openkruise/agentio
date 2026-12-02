@@ -157,6 +157,13 @@ func (s *Server) handler(login *passwordLogin) http.Handler {
 	mux.HandleFunc("GET /api/namespaces", serveAPI(func(r *http.Request) (any, error) {
 		return s.names(r.Context(), schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}, "")
 	}))
+	mux.HandleFunc("GET /api/workloads", serveAPI(func(r *http.Request) (any, error) {
+		ns, err := namespace(r)
+		if err != nil {
+			return nil, err
+		}
+		return s.names(r.Context(), schema.GroupVersionResource{Version: "v1", Resource: "pods"}, ns)
+	}))
 	mux.HandleFunc("GET /api/sandboxes", serveAPI(s.listSandboxes))
 	mux.HandleFunc("GET /api/sandboxes/{name}", serveAPI(s.inlineSource))
 	mux.HandleFunc("GET /api/diagnosis", serveAPI(s.diagnose))

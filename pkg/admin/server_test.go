@@ -121,6 +121,7 @@ func TestReadOnlyPolicyAPI(t *testing.T) {
 func TestPickerListsUseMetadataAndScope(t *testing.T) {
 	const group = "/apis/agents.kruise.io/v1alpha1"
 	paths := map[string]string{
+		"/api/workloads?namespace=demo":                       "/api/v1/namespaces/demo/pods",
 		"/api/namespaces":                                     "/api/v1/namespaces",
 		"/api/sandboxes?namespace=demo":                       group + "/namespaces/demo/sandboxes",
 		"/api/policies/securityprofiles?namespace=demo":       group + "/namespaces/demo/securityprofiles",

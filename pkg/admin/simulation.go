@@ -39,6 +39,7 @@ import (
 )
 
 type simulationRequest struct {
+	SandboxUID   string            `json:"sandboxUID,omitempty"`
 	InspectionID string            `json:"inspectionID"`
 	Method       string            `json:"method"`
 	URL          string            `json:"url"`
@@ -99,7 +100,6 @@ var inspectionFilters = sync.OnceValues(wiring.BuildValidationFilters)
 
 // Compile once when the admin opens a publication. The resulting rules are read-only.
 func (p *inspection) prepareMatchers(raw []*security.SecurityProfile) error {
-	p.initial = httpTrace{Outcome: p.report.State, Steps: []traceStep{}}
 	if p.report.State != "published" {
 		return nil
 	}
@@ -109,28 +109,28 @@ func (p *inspection) prepareMatchers(raw []*security.SecurityProfile) error {
 	}
 	p.filters = regs
 	p.profiles = make([]*securityprofile.Profile, len(raw))
-	p.initial.Outcome = "noProfiles"
+	p.issues = make([]string, len(raw))
 	for i, ref := range p.report.Policies {
 		if ref.Kind != "Sandbox" && !strings.HasSuffix(ref.Kind, "SecurityProfile") {
 			continue
 		}
 		if !ref.Available {
-			p.initial.Outcome = "missingReference"
+			p.issues[i] = "missingReference"
 		} else {
 			uid := ""
 			if ref.Kind == "Sandbox" {
-				uid = p.report.UID
+				uid = ref.SandboxUID
+				if uid == "" {
+					uid = p.report.UID
+				}
 			}
 			profile, err := securityprofile.FromXDS(raw[i], uid, regs)
 			if err == nil {
 				p.profiles[i] = profile
-				p.initial.Outcome = "destinationAuthorization"
 				continue
 			}
-			p.initial.Outcome = "invalidPublishedProfile"
+			p.issues[i] = "invalidPublishedProfile"
 		}
-		p.initial.Steps = append(p.initial.Steps, traceStep{Policy: i, Outcome: p.initial.Outcome})
-		return nil
 	}
 	return nil
 }
@@ -139,7 +139,7 @@ type inspection struct {
 	report   sandboxReport
 	profiles []*securityprofile.Profile
 	filters  []filter.Registration
-	initial  httpTrace
+	issues   []string
 }
 
 type sandboxReport struct {
@@ -148,14 +148,36 @@ type sandboxReport struct {
 	Policies     []publishedPolicy `json:"policies"`
 }
 
+func (p *inspection) initialTrace(sandboxUID string) httpTrace {
+	trace := httpTrace{Outcome: p.report.State, Steps: []traceStep{}}
+	if trace.Outcome != "published" {
+		return trace
+	}
+	trace.Outcome = "noProfiles"
+	for i, profile := range p.profiles {
+		if scope := p.report.Policies[i].SandboxUID; scope != "" && scope != sandboxUID {
+			continue
+		}
+		if issue := p.issues[i]; issue != "" {
+			trace.Outcome = issue
+			trace.Steps = append(trace.Steps, traceStep{Policy: i, Outcome: issue})
+			return trace
+		}
+		if profile != nil {
+			trace.Outcome = "destinationAuthorization"
+		}
+	}
+	return trace
+}
+
 // Simulate against the pinned publication without running filters or calling providers.
-func (p *inspection) simulate(req httpreq.HTTPRequest) httpTrace {
-	trace := p.initial
+func (p *inspection) simulate(req httpreq.HTTPRequest, sandboxUID string) httpTrace {
+	trace := p.initialTrace(sandboxUID)
 	if trace.Outcome != "destinationAuthorization" {
 		return trace
 	}
 	for i, profile := range p.profiles {
-		if profile == nil {
+		if scope := p.report.Policies[i].SandboxUID; profile == nil || (scope != "" && scope != sandboxUID) {
 			continue
 		}
 		for j, rule := range profile.Rules {

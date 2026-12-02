@@ -621,6 +621,7 @@ func (p *controlPlane) newMonitoringServer(store *xdsstore.Store) *http.Server {
 	var debugHandler http.Handler
 	if features.EnableDebugOnHTTP {
 		debugHandler = debug.NewHandler(debug.Sources{
+			ClusterID:     p.options.ClusterID,
 			Snapshot:      store.Snapshot,
 			SandboxSource: p.sources.Sandboxes.Registry,
 			SandboxesByName: krt.NewIndex(

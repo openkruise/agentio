@@ -200,7 +200,7 @@ func TestSimulationDoesNotExecuteCallout(t *testing.T) {
 	if err != nil || req.Port != 8443 {
 		t.Fatalf("request: %+v %v", req, err)
 	}
-	trace := view.simulate(req)
+	trace := view.simulate(req, "")
 	if trace.Outcome != "runtime" || len(trace.Steps) != 2 || trace.Steps[1].Outcome != "conditional" ||
 		trace.Status != 0 {
 		t.Fatalf("runtime trace %+v", trace)
@@ -209,7 +209,101 @@ func TestSimulationDoesNotExecuteCallout(t *testing.T) {
 	view, err = prepareInspection(
 		diagnosis.Snapshot{Sandbox: diagnosis.Sandbox{State: "published"}, Policies: []diagnosis.Resource{input}},
 	)
-	if err != nil || view.report.Policies[0].Available || view.simulate(req).Outcome != "missingReference" {
+	if err != nil || view.report.Policies[0].Available || view.simulate(req, "").Outcome != "missingReference" {
 		t.Fatal("different policy UID was accepted")
+	}
+}
+
+func TestWorkloadScopeSharesOneInspection(t *testing.T) {
+	var reads atomic.Int32
+	shared := snapshotResource(t, "SecurityProfile", "shared", "global", `{"rules":[]}`)
+	snap := diagnosis.Snapshot{
+		Sandbox: diagnosis.Sandbox{
+			Target:          "workload",
+			Name:            "runner",
+			Namespace:       "demo",
+			State:           "published",
+			Replica:         "agentiod",
+			SnapshotVersion: "v1",
+		},
+		Policies: []diagnosis.Resource{shared},
+	}
+	for i, id := range []string{"sb-a", "sb-b"} {
+		snap.Sandboxes = append(snap.Sandboxes, diagnosis.Binding{Namespace: "demo", Name: id, UID: id})
+		rule := fmt.Sprintf(
+			`{"rules":[{"name":"block","match":[{"domains":["api.example.com"]}],"actions":{"block":{"statusCode":%d}}}]}`,
+			403+i,
+		)
+		item := snapshotResource(t, "Sandbox", id, "source-"+id, rule)
+		item.SandboxUID = id
+		snap.Policies = append(snap.Policies, item)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		if r.URL.Query().Get("target") != "workload" {
+			t.Error("missing workload target")
+		}
+		if err := json.NewEncoder(w).Encode(snap); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer upstream.Close()
+	server, err := NewServer(
+		t.Context(),
+		&rest.Config{Host: upstream.URL},
+		"test",
+		"demo",
+		func(context.Context) (string, error) { return upstream.URL, nil },
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := server.Handler()
+	path := "http://localhost/api/diagnosis?namespace=demo&name=runner&target=workload"
+	open := httptest.NewRecorder()
+	handler.ServeHTTP(open, httptest.NewRequest("GET", path, nil))
+	var report struct{ Data sandboxReport }
+	if err := json.Unmarshal(
+		open.Body.Bytes(),
+		&report,
+	); err != nil || open.Code != 200 ||
+		len(report.Data.Sandboxes) != 2 {
+		t.Fatalf("open: %s", open.Body.String())
+	}
+	for _, tc := range []struct {
+		uid     string
+		outcome string
+		status  int
+	}{{"", "destinationAuthorization", 0}, {"sb-a", "blocked", 403}, {"sb-b", "blocked", 404}, {"other", "", 0}} {
+		body := fmt.Sprintf(
+			`{"inspectionID":%q,"sandboxUID":%q,"url":"https://api.example.com/path","method":"GET"}`,
+			report.Data.InspectionID,
+			tc.uid,
+		)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest("POST", path, strings.NewReader(body)))
+		if tc.uid == "other" {
+			if response.Code != 400 {
+				t.Fatalf("foreign sandbox: %d", response.Code)
+			}
+			continue
+		}
+		var result struct{ Data struct{ Trace httpTrace } }
+		if err := json.Unmarshal(
+			response.Body.Bytes(),
+			&result,
+		); err != nil || response.Code != 200 || result.Data.Trace.Outcome != tc.outcome ||
+			result.Data.Trace.Status != tc.status {
+			t.Fatalf("scope %q: %s", tc.uid, response.Body.String())
+		}
+		for _, step := range result.Data.Trace.Steps {
+			if uid := report.Data.Policies[step.Policy].SandboxUID; uid != "" && uid != tc.uid {
+				t.Fatalf("scope %s leaked into %s", uid, tc.uid)
+			}
+		}
+	}
+	if reads.Load() != 1 {
+		t.Fatalf("got %d upstream reads", reads.Load())
 	}
 }

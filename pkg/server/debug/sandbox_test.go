@@ -15,6 +15,7 @@
 package debug
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -101,6 +102,37 @@ func TestPublishedSandboxSnapshot(t *testing.T) {
 	snap, err := model.NewResourceSet(append(entries, w))
 	if err != nil {
 		t.Fatal(err)
+	}
+	for count := 0; count <= 2; count++ {
+		resources := []model.Resource{w, entries[1]}
+		for i := 0; i < count; i++ {
+			named := proto.CloneOf(sb)
+			named.Uid = fmt.Sprintf("sandbox-%d", i)
+			other := entries[0]
+			other.Key.Name = named.Uid
+			other.Value = wrap(named)
+			other.Aliases = []string{"demo/" + named.Uid}
+			resources = append(resources, other)
+		}
+		publication, err := model.NewResourceSet(resources)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pod, err := inspectPod(publication, nil, "demo", "runner", "pod-uid")
+		if err != nil || pod.State != "published" || len(pod.Sandboxes) != count || len(pod.Policies) != count+1 ||
+			pod.Policies[0].SandboxUID != "" {
+			t.Fatalf("workload with %d bindings: %+v, %v", count, pod, err)
+		}
+		for i, binding := range pod.Sandboxes {
+			if binding.Namespace != "demo" || binding.Name != binding.UID ||
+				pod.Policies[i+1].SandboxUID != binding.UID {
+				t.Fatalf("invalid inline policy ownership: %+v", pod)
+			}
+		}
+		recreated, err := inspectPod(publication, testSource("replacement"), "demo", "runner", "pod-uid")
+		if err != nil || len(recreated.Sandboxes) != 0 || len(recreated.Policies) != 1 {
+			t.Fatalf("obsolete binding in %+v: %v", recreated, err)
+		}
 	}
 	report, err := inspectSandbox(snap, testSource(inline.Uid), "demo", "sb")
 	if err != nil || report.State != "published" || len(report.Policies) != 2 ||

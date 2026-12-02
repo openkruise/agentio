@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	agents "github.com/openkruise/agents-api/agents/v1alpha1"
@@ -46,36 +47,24 @@ func (s *Server) diagnose(r *http.Request) (any, error) {
 	if err := validName(name); err != nil {
 		return nil, err
 	}
+	target := r.URL.Query().Get("target")
+	if target != "" && target != "workload" {
+		return nil, apierrors.NewBadRequest("unknown diagnosis target")
+	}
 	if r.Method == http.MethodPost {
-		r.Body = http.MaxBytesReader(nil, r.Body, 64<<10)
-		var flow simulationRequest
-		if err := decode(r, &flow); err != nil {
-			return nil, err
-		}
-		if flow.InspectionID == "" {
-			return nil, apierrors.NewBadRequest("inspectionID is required; open the Sandbox first")
-		}
-		view, ok := s.inspections.Get(flow.InspectionID)
-		if !ok || view.report.Namespace != ns || view.report.Name != name {
-			return nil, apierrors.NewGone("Snapshot unavailable. Refresh the Sandbox before simulating again.")
-		}
-		request, err := flow.httpRequest(r.Context())
-		if err != nil {
-			return nil, apierrors.NewBadRequest(err.Error())
-		}
-		return map[string]any{
-			"inspectionID":    view.report.InspectionID,
-			"replica":         view.report.Replica,
-			"snapshotVersion": view.report.SnapshotVersion,
-			"trace":           view.simulate(request),
-		}, nil
+		return s.simulateRequest(r, ns, name, target)
 	}
 	var snapshot diagnosis.Snapshot
-	path := diagnosis.SnapshotPath + "?" + url.Values{"namespace": {ns}, "name": {name}}.Encode()
+	params := url.Values{"namespace": {ns}, "name": {name}}
+	if target != "" {
+		params.Set("target", target)
+	}
+	path := diagnosis.SnapshotPath + "?" + params.Encode()
 	if err := s.getDiagnostic(r.Context(), path, &snapshot); err != nil {
 		return nil, err
 	}
-	if snapshot.Namespace != ns || snapshot.Name != name || snapshot.Replica == "" || snapshot.State == "" {
+	if snapshot.Target != target || snapshot.Namespace != ns || snapshot.Name != name || snapshot.Replica == "" ||
+		snapshot.State == "" {
 		return nil, fmt.Errorf("agentiod returned an unexpected Sandbox publication")
 	}
 	view, err := prepareInspection(snapshot)
@@ -85,6 +74,39 @@ func (s *Server) diagnose(r *http.Request) (any, error) {
 	view.report.InspectionID = rand.Text()
 	s.inspections.Set(view.report.InspectionID, view)
 	return view.report, nil
+}
+
+func (s *Server) simulateRequest(r *http.Request, ns, name, target string) (any, error) {
+	r.Body = http.MaxBytesReader(nil, r.Body, 64<<10)
+	var flow simulationRequest
+	if err := decode(r, &flow); err != nil {
+		return nil, err
+	}
+	if flow.InspectionID == "" {
+		return nil, apierrors.NewBadRequest("inspectionID is required; open an inspection first")
+	}
+	view, ok := s.inspections.Get(flow.InspectionID)
+	if !ok || view.report.Namespace != ns || view.report.Name != name || view.report.Target != target {
+		return nil, apierrors.NewGone("Snapshot unavailable. Refresh the inspection before simulating again.")
+	}
+	if flow.SandboxUID != "" &&
+		!slices.ContainsFunc(
+			view.report.Sandboxes,
+			func(b diagnosis.Binding) bool { return b.UID == flow.SandboxUID },
+		) {
+		return nil, apierrors.NewBadRequest("Sandbox is not bound to this workload in this inspection")
+	}
+	request, err := flow.httpRequest(r.Context())
+	if err != nil {
+		return nil, apierrors.NewBadRequest(err.Error())
+	}
+	return map[string]any{
+		"inspectionID":    view.report.InspectionID,
+		"replica":         view.report.Replica,
+		"snapshotVersion": view.report.SnapshotVersion,
+		"sandboxUID":      flow.SandboxUID,
+		"trace":           view.simulate(request, flow.SandboxUID),
+	}, nil
 }
 
 func prepareInspection(snapshot diagnosis.Snapshot) (*inspection, error) {

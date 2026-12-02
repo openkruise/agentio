@@ -32,7 +32,7 @@ For a detailed comparison, see [Why not just Istio?](docs/concepts/why-not-just-
 
 Install Agentio, enroll a workload, and apply your first traffic policy with the [getting started guide](docs/getting-started.md).
 
-Inspect the policies published for a Sandbox and trace an HTTP request using the [read-only policy workbench](docs/design/policy-admin-workbench.md).
+Inspect the policies published for a Pod and its bound Sandboxes and trace an HTTP request using the [read-only policy workbench](docs/design/policy-admin-workbench.md).
 
 ## License & Attribution
 

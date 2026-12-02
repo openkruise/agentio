@@ -29,6 +29,7 @@ import (
 	"github.com/openkruise/agentio/pkg/compiler"
 	"github.com/openkruise/agentio/pkg/diagnosis"
 	"github.com/openkruise/agentio/pkg/model"
+	podsource "github.com/openkruise/agentio/pkg/registry/kubernetes/pod"
 )
 
 // SandboxPath serves the published resources for one Sandbox.
@@ -45,7 +46,23 @@ func serveSandbox(w http.ResponseWriter, r *http.Request, sources Sources, c *co
 		http.Error(w, "namespace and name are required", http.StatusBadRequest)
 		return
 	}
-	snapshot, err := inspectSandbox(sources.Snapshot(), sources.SandboxSource, ns, name)
+	var snapshot diagnosis.Snapshot
+	var err error
+	switch r.URL.Query().Get("target") {
+	case "":
+		snapshot, err = inspectSandbox(sources.Snapshot(), sources.SandboxSource, ns, name)
+	case "workload":
+		snapshot, err = inspectPod(
+			sources.Snapshot(),
+			sources.SandboxSource,
+			ns,
+			name,
+			podsource.WorkloadUIDForName(sources.ClusterID, ns, name),
+		)
+	default:
+		http.Error(w, "unknown diagnosis target", http.StatusBadRequest)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -55,7 +72,7 @@ func serveSandbox(w http.ResponseWriter, r *http.Request, sources Sources, c *co
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if snapshot.UID == "" && sources.SandboxesByName != nil {
+	if snapshot.Target == "" && snapshot.UID == "" && sources.SandboxesByName != nil {
 		if matches := sources.SandboxesByName.Lookup(ns + "/" + name); len(matches) == 1 {
 			snapshot.UID = matches[0].UID
 		}
@@ -102,54 +119,112 @@ func inspectSandbox(
 	report.State = "unbound"
 	if report.WorkloadUID != "" {
 		report.State = "workloadUnavailable"
-		if item, ok := snapshot.Get(model.ResourceKey{TypeURL: model.AddressType, Name: report.WorkloadUID}); ok {
-			encoded, err := item.Generate(model.ClientScope{Class: model.ClientEPE}, model.AddressType)
-			if err != nil {
-				return report, err
-			}
-			var address workload.Address
-			if err := encoded.Value.UnmarshalTo(&address); err != nil {
-				return report, err
-			}
-			if address.GetWorkload() != nil {
-				report.State = "published"
-				for _, extension := range address.GetWorkload().Extensions {
-					switch conf := extension.GetConfig(); {
-					case conf.MessageIs(&extensions.PolicyReference{}):
-						var refs extensions.PolicyReference
-						if err := conf.UnmarshalTo(&refs); err != nil {
-							return report, err
-						}
-						for _, ref := range refs.Resources {
-							p, err := readPolicyRef(snapshot, refs.TypeUrl, ref)
-							if err != nil {
-								return report, err
-							}
-							report.Policies = append(report.Policies, p)
-						}
-					case conf.MessageIs(&extensions.EgressPolicies{}):
-						report.Policies = append(report.Policies, diagnosis.Resource{
-							Reference: diagnosis.Reference{
-								Kind:      "AgentioConfig",
-								Name:      "egressPolicies",
-								Available: true,
-							},
-							Value: conf.Value,
-						})
-					}
+		if err := readWorkload(snapshot, &report); err != nil {
+			return report, err
+		}
+	}
+	appendInline(&report, &sb, diagnosis.Binding{Namespace: namespace, Name: name})
+	return report, nil
+}
+
+func inspectPod(
+	snapshot model.ResourceSet,
+	source model.SourceReader,
+	namespace, name, uid string,
+) (diagnosis.Snapshot, error) {
+	report := diagnosis.Snapshot{
+		Sandbox: diagnosis.Sandbox{
+			Target:          "workload",
+			Namespace:       namespace,
+			Name:            name,
+			WorkloadUID:     uid,
+			SnapshotVersion: snapshot.Version(),
+			State:           "unpublished",
+		},
+		Policies: []diagnosis.Resource{},
+	}
+	if err := readWorkload(snapshot, &report); err != nil {
+		return report, err
+	}
+	for _, item := range snapshot.ListSandboxesByAttester(uid) {
+		if !item.MatchesSource(source) {
+			continue
+		}
+		var sb sandboxv1.Sandbox
+		if err := item.Value.UnmarshalTo(&sb); err != nil {
+			return report, err
+		}
+		binding := diagnosis.Binding{UID: sb.Uid, Name: sb.Uid}
+		if len(item.Aliases) > 0 {
+			binding.Namespace, binding.Name, _ = strings.Cut(item.Aliases[0], "/")
+		}
+		report.Sandboxes = append(report.Sandboxes, binding)
+		appendInline(&report, &sb, binding)
+	}
+	return report, nil
+}
+
+func readWorkload(snapshot model.ResourceSet, report *diagnosis.Snapshot) error {
+	item, ok := snapshot.Get(model.ResourceKey{TypeURL: model.AddressType, Name: report.WorkloadUID})
+	if !ok {
+		return nil
+	}
+	encoded, err := item.Generate(model.ClientScope{Class: model.ClientEPE}, model.AddressType)
+	if err != nil {
+		return err
+	}
+	var address workload.Address
+	if err := encoded.Value.UnmarshalTo(&address); err != nil {
+		return err
+	}
+	if address.GetWorkload() != nil {
+		report.State = "published"
+		report.WorkloadName = address.GetWorkload().Name
+		report.WorkloadNamespace = address.GetWorkload().Namespace
+		for _, extension := range address.GetWorkload().Extensions {
+			switch conf := extension.GetConfig(); {
+			case conf.MessageIs(&extensions.PolicyReference{}):
+				var refs extensions.PolicyReference
+				if err := conf.UnmarshalTo(&refs); err != nil {
+					return err
 				}
+				for _, ref := range refs.Resources {
+					p, err := readPolicyRef(snapshot, refs.TypeUrl, ref)
+					if err != nil {
+						return err
+					}
+					report.Policies = append(report.Policies, p)
+				}
+			case conf.MessageIs(&extensions.EgressPolicies{}):
+				report.Policies = append(report.Policies, diagnosis.Resource{
+					Reference: diagnosis.Reference{
+						Kind:      "AgentioConfig",
+						Name:      "egressPolicies",
+						Available: true,
+					},
+					Value: conf.Value,
+				})
 			}
 		}
 	}
+	return nil
+}
+
+func appendInline(report *diagnosis.Snapshot, sb *sandboxv1.Sandbox, binding diagnosis.Binding) {
 	for _, ext := range sb.Extensions {
 		if ext.MessageIs(&security.SecurityProfile{}) {
 			report.Policies = append(report.Policies, diagnosis.Resource{
-				Reference: diagnosis.Reference{Kind: "Sandbox", Namespace: namespace, Name: name, Available: true},
-				Value:     ext.Value,
+				Reference: diagnosis.Reference{
+					Kind:       "Sandbox",
+					Namespace:  binding.Namespace,
+					Name:       binding.Name,
+					SandboxUID: binding.UID,
+					Available:  true,
+				},
+				Value: ext.Value,
 			})
 		}
 	}
-	return report, nil
 }
 
 func readPolicyRef(
@@ -185,12 +260,26 @@ func readPolicyRef(
 	p.Available = true
 	return p, nil
 }
+
 func sandboxFailureKeys(snapshot diagnosis.Snapshot) []string {
 	keys := []string{"AgentioConfig/configuration"}
-	for _, kind := range []string{"Sandbox", "SandboxPolicies", "SandboxResource"} {
-		keys = append(keys, kind+"/"+snapshot.UID)
+	sandboxKeys := func(uid string) {
+		for _, kind := range []string{"Sandbox", "SandboxPolicies", "SandboxResource"} {
+			keys = append(keys, kind+"/"+uid)
+		}
 	}
-	keys = append(keys, "Workload/"+snapshot.WorkloadUID, "WorkloadPolicies/"+snapshot.WorkloadUID)
+	if snapshot.UID != "" {
+		sandboxKeys(snapshot.UID)
+	}
+	for _, sb := range snapshot.Sandboxes {
+		sandboxKeys(sb.UID)
+	}
+	keys = append(
+		keys,
+		"WDSWorkload/"+snapshot.WorkloadUID,
+		"Workload/"+snapshot.WorkloadUID,
+		"WorkloadPolicies/"+snapshot.WorkloadUID,
+	)
 	for _, p := range snapshot.Policies {
 		kind := strings.TrimPrefix(p.Kind, "Global")
 		if kind != "TrafficPolicy" && kind != "SecurityProfile" {

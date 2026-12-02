@@ -195,3 +195,10 @@ summary::marker { color: var(--muted); font-size: .8em; }
   .compact-nav > summary, .page-links button { min-height: 44px; }
   input, select, textarea { font-size: 16px; }
 }
+
+.scope-tabs { flex-wrap: wrap; }
+.scope-tabs button[aria-pressed=true] { background: var(--clay); color: white; }
+.scope-label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .5rem; color: var(--muted); }
+.scope-label code { color: var(--ink); }
+.diagnostic-detail .section:first-child { border-top: 0; padding-top: 0; }
+.trace-result { border-left: 3px solid var(--clay); }

@@ -11,7 +11,7 @@ metadata:
   name: agentio-admin-{{ .Release.Namespace }}
 rules:
   - apiGroups: [""]
-    resources: ["namespaces"]
+    resources: ["namespaces", "pods"]
     verbs: ["list"]
   - apiGroups: ["agents.kruise.io"]
     resources: ["sandboxes", "trafficpolicies", "securityprofiles", "globaltrafficpolicies", "globalsecurityprofiles"]

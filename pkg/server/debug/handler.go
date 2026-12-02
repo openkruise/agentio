@@ -36,6 +36,7 @@ const Path = "/debug/configz"
 
 type Sources struct {
 	// Snapshot returns the same immutable publication served by ADS.
+	ClusterID        string
 	Snapshot         func() model.ResourceSet
 	SandboxSource    model.SourceReader
 	SandboxesByName  krt.Index[string, model.Sandbox]
@@ -84,7 +85,17 @@ func NewHandler(
 		}
 		response, err := configDebugSnapshotAt(time.Now(), sources, resourceCompiler, filter)
 		if err != nil {
-			log.Error("config debug request failed", "path", r.URL.Path, "remote", r.RemoteAddr, "class", "snapshot_failed", "error", err)
+			log.Error(
+				"config debug request failed",
+				"path",
+				r.URL.Path,
+				"remote",
+				r.RemoteAddr,
+				"class",
+				"snapshot_failed",
+				"error",
+				err,
+			)
 			http.Error(w, "failed to build configuration snapshot", http.StatusInternalServerError)
 			return
 		}
@@ -95,7 +106,17 @@ func NewHandler(
 			encoded, err = json.Marshal(response)
 		}
 		if err != nil {
-			log.Error("config debug request failed", "path", r.URL.Path, "remote", r.RemoteAddr, "class", "encoding_failed", "error", err)
+			log.Error(
+				"config debug request failed",
+				"path",
+				r.URL.Path,
+				"remote",
+				r.RemoteAddr,
+				"class",
+				"encoding_failed",
+				"error",
+				err,
+			)
 			http.Error(w, "failed to encode configuration snapshot", http.StatusInternalServerError)
 			return
 		}
@@ -116,14 +137,30 @@ func NewHandler(
 		if !isLoopbackRemoteAddr(r.RemoteAddr) {
 			identity, err := authenticateConfigDebugRequest(r, authenticator)
 			if err != nil {
-				log.Warn("config debug access denied", "path", r.URL.Path, "remote", r.RemoteAddr, "class", "authentication_failed")
+				log.Warn(
+					"config debug access denied",
+					"path",
+					r.URL.Path,
+					"remote",
+					r.RemoteAddr,
+					"class",
+					"authentication_failed",
+				)
 				http.Error(w, "authentication required", http.StatusUnauthorized)
 				return
 			}
 			// Snapshot payloads contain original rule values for the admin matcher.
 			if !authorizeConfigDebugIdentity(identity, rootNamespace) ||
 				(r.URL.Path == SandboxPath && identity.Kubernetes.ServiceAccount != "agentio-admin") {
-				log.Warn("config debug access denied", "path", r.URL.Path, "remote", r.RemoteAddr, "class", "authorization_failed")
+				log.Warn(
+					"config debug access denied",
+					"path",
+					r.URL.Path,
+					"remote",
+					r.RemoteAddr,
+					"class",
+					"authorization_failed",
+				)
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}

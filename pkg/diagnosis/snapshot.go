@@ -20,14 +20,25 @@ const SnapshotPath = "/debug/sandboxz/snapshot"
 
 // Sandbox identifies the selected publication, its source, and the bound workload.
 type Sandbox struct {
-	Replica         string    `json:"replica"`
-	SnapshotVersion string    `json:"snapshotVersion"`
-	State           string    `json:"state"`
-	Namespace       string    `json:"namespace"`
-	Name            string    `json:"name"`
-	UID             string    `json:"uid,omitempty"`
-	WorkloadUID     string    `json:"workloadUID,omitempty"`
-	Failures        []Failure `json:"failures,omitempty"`
+	Target            string    `json:"target,omitempty"`
+	WorkloadName      string    `json:"workloadName,omitempty"`
+	WorkloadNamespace string    `json:"workloadNamespace,omitempty"`
+	Sandboxes         []Binding `json:"sandboxes,omitempty"`
+	Replica           string    `json:"replica"`
+	SnapshotVersion   string    `json:"snapshotVersion"`
+	State             string    `json:"state"`
+	Namespace         string    `json:"namespace"`
+	Name              string    `json:"name"`
+	UID               string    `json:"uid,omitempty"`
+	WorkloadUID       string    `json:"workloadUID,omitempty"`
+	Failures          []Failure `json:"failures,omitempty"`
+}
+
+// Binding identifies one Sandbox hosted by the selected workload in this publication.
+type Binding struct {
+	UID       string `json:"uid"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
 }
 
 // Failure records a compiler error associated with the Sandbox or a referenced policy.
@@ -38,11 +49,12 @@ type Failure struct {
 
 // Reference identifies a policy and indicates whether its published configuration is available.
 type Reference struct {
-	Kind      string `json:"kind"`
-	Namespace string `json:"namespace,omitempty"`
-	Name      string `json:"name"`
-	UID       string `json:"uid,omitempty"`
-	Available bool   `json:"available"`
+	SandboxUID string `json:"sandboxUID,omitempty"`
+	Kind       string `json:"kind"`
+	Namespace  string `json:"namespace,omitempty"`
+	Name       string `json:"name"`
+	UID        string `json:"uid,omitempty"`
+	Available  bool   `json:"available"`
 }
 
 // Resource pairs a policy reference with its serialized xDS protobuf.

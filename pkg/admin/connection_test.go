@@ -93,7 +93,7 @@ func TestAutomaticForward(t *testing.T) {
 					return nil
 				})
 			if conn != nil {
-				defer closeForTest(t, conn)
+				// The client closes the upgraded connection when the forward stops.
 				<-conn.CloseChan()
 			}
 		},
