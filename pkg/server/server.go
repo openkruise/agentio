@@ -617,24 +617,41 @@ func (p *controlPlane) newDiscoveryServer(
 	)
 }
 
+// Custom sources may join or replace Kruise. Resolve their names from the effective
+// collection on a diagnostic miss, keeping its normal update path free of debug indexes.
+func (p *controlPlane) diagnosticSandboxUID(namespace, name string) string {
+	if p.sources.Sandboxes == p.registry.Sandboxes {
+		if p.registry.SandboxUIDForName == nil {
+			return ""
+		}
+		return p.registry.SandboxUIDForName(namespace, name)
+	}
+	var uid string
+	for _, sb := range p.sources.Sandboxes.List() {
+		if sb.Namespace == namespace && sb.Name == name {
+			if uid != "" {
+				return ""
+			}
+			uid = sb.UID
+		}
+	}
+	return uid
+}
+
 func (p *controlPlane) newMonitoringServer(store *xdsstore.Store) *http.Server {
 	var debugHandler http.Handler
 	if features.EnableDebugOnHTTP {
 		debugHandler = debug.NewHandler(debug.Sources{
-			ClusterID:     p.options.ClusterID,
-			Snapshot:      store.Snapshot,
-			SandboxSource: p.sources.Sandboxes.Registry,
-			SandboxesByName: krt.NewIndex(
-				p.sources.Sandboxes.Collection,
-				"debugSandboxesByName",
-				func(s model.Sandbox) []string { return []string{s.Namespace + "/" + s.Name} },
-			),
-			AgentioConfig:    p.sources.AgentioConfig,
-			TrafficPolicies:  p.sources.TrafficPolicies,
-			SecurityProfiles: p.sources.SecurityProfiles,
-			Gateways:         p.sources.Gateways,
-			GatewayPatches:   p.sources.GatewayPatches,
-			Telemetry:        p.sources.Telemetry,
+			ClusterID:         p.options.ClusterID,
+			Snapshot:          store.Snapshot,
+			SandboxSource:     p.sources.Sandboxes.Registry,
+			SandboxUIDForName: p.diagnosticSandboxUID,
+			AgentioConfig:     p.sources.AgentioConfig,
+			TrafficPolicies:   p.sources.TrafficPolicies,
+			SecurityProfiles:  p.sources.SecurityProfiles,
+			Gateways:          p.sources.Gateways,
+			GatewayPatches:    p.sources.GatewayPatches,
+			Telemetry:         p.sources.Telemetry,
 		}, p.compiler, p.authenticator, p.options.RootNamespace)
 	}
 	return &http.Server{

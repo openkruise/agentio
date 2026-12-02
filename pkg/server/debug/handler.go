@@ -36,16 +36,16 @@ const Path = "/debug/configz"
 
 type Sources struct {
 	// Snapshot returns the same immutable publication served by ADS.
-	ClusterID        string
-	Snapshot         func() model.ResourceSet
-	SandboxSource    model.SourceReader
-	SandboxesByName  krt.Index[string, model.Sandbox]
-	AgentioConfig    krt.Collection[model.AgentioConfiguration]
-	TrafficPolicies  krt.Collection[model.TrafficPolicy]
-	SecurityProfiles krt.Collection[model.SecurityProfile]
-	Gateways         krt.Collection[model.Gateway]
-	GatewayPatches   krt.Collection[model.GatewayPatch]
-	Telemetry        krt.Collection[model.Telemetry]
+	ClusterID         string
+	Snapshot          func() model.ResourceSet
+	SandboxSource     model.SourceReader
+	SandboxUIDForName func(namespace, name string) string
+	AgentioConfig     krt.Collection[model.AgentioConfiguration]
+	TrafficPolicies   krt.Collection[model.TrafficPolicy]
+	SecurityProfiles  krt.Collection[model.SecurityProfile]
+	Gateways          krt.Collection[model.Gateway]
+	GatewayPatches    krt.Collection[model.GatewayPatch]
+	Telemetry         krt.Collection[model.Telemetry]
 }
 
 var supportedConfigDebugKinds = map[string]struct{}{

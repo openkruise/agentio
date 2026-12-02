@@ -72,10 +72,8 @@ func serveSandbox(w http.ResponseWriter, r *http.Request, sources Sources, c *co
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if snapshot.Target == "" && snapshot.UID == "" && sources.SandboxesByName != nil {
-		if matches := sources.SandboxesByName.Lookup(ns + "/" + name); len(matches) == 1 {
-			snapshot.UID = matches[0].UID
-		}
+	if snapshot.Target == "" && snapshot.UID == "" && sources.SandboxUIDForName != nil {
+		snapshot.UID = sources.SandboxUIDForName(ns, name)
 	}
 	snapshot.Failures = configDebugFailures(c.FailuresFor(sandboxFailureKeys(snapshot)))
 	w.Header().Set("Content-Type", "application/json")

@@ -15,6 +15,7 @@
 package debug
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -209,5 +210,27 @@ func TestSandboxSnapshotAccess(t *testing.T) {
 		if w.Code != tc.want {
 			t.Errorf("%s %s: got %d %s", tc.account, tc.method, w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestUnpublishedSandboxUsesSourceUIDForFailureKeys(t *testing.T) {
+	fixture := newConfigDebugFixture(t, nil, true)
+	sources := fixture.sources
+	sources.Snapshot = func() model.ResourceSet { return model.ResourceSet{} }
+	sources.SandboxUIDForName = func(ns, name string) string {
+		if ns != "demo" || name != "sb" {
+			t.Fatalf("unexpected Sandbox lookup: %s/%s", ns, name)
+		}
+		return "kruise:delivery"
+	}
+	h := NewHandler(sources, fixture.compiler, nil, "agentio-system")
+	w := serveDebugRequest(h, http.MethodGet, SandboxPath+"?namespace=demo&name=sb", "127.0.0.1:41000", nil)
+	var report diagnosis.Snapshot
+	if err := json.Unmarshal(w.Body.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || report.State != "unpublished" ||
+		!slices.Contains(sandboxFailureKeys(report), "Sandbox/kruise:delivery") {
+		t.Fatalf("unexpected response: %d %+v", w.Code, report)
 	}
 }
