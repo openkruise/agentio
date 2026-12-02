@@ -42,16 +42,33 @@ func (s compiledSandbox) Equals(other compiledSandbox) bool {
 		proto.Equal(s.Payload, other.Payload) && proto.Equal(s.SNIPolicy, other.SNIPolicy)
 }
 
+type sandboxPolicyCompilation struct {
+	input model.Sandbox
+	value *compiledSandbox
+}
+
+func (p sandboxPolicyCompilation) ResourceName() string { return p.input.UID }
+
+func (p sandboxPolicyCompilation) Equals(other sandboxPolicyCompilation) bool {
+	return p.input.Equals(other.input)
+}
+
 func newCompiledSandboxes(
 	inputs Inputs,
 	failures *failureRecorder,
 	options collectionOptions,
 ) krt.Collection[compiledSandbox] {
-	clearFailureOnSourceDelete(inputs.Sandboxes, failures, "SandboxPolicies")
-	return krt.NewCollection(inputs.Sandboxes, func(ctx krt.HandlerContext, sandbox model.Sandbox) *compiledSandbox {
+	// Moving a Sandbox only changes its binding. Keep the compiled rule bodies
+	// across host changes.
+	policyInputs := krt.NewCollection(inputs.Sandboxes, func(_ krt.HandlerContext, sandbox model.Sandbox) *model.Sandbox {
+		sandbox.Attester = nil
+		return &sandbox
+	}, options("sandbox-policy-inputs")...)
+	clearFailureOnSourceDelete(policyInputs, failures, "SandboxPolicies")
+	policies := krt.NewCollection(policyInputs, func(ctx krt.HandlerContext, sandbox model.Sandbox) *sandboxPolicyCompilation {
 		result, err := compileSandbox(sandbox)
 		currentInput := func() bool {
-			current := inputs.Sandboxes.GetKey(sandbox.UID)
+			current := policyInputs.GetKey(sandbox.UID)
 			return current != nil && current.Equals(sandbox)
 		}
 		if err != nil {
@@ -60,7 +77,25 @@ func newCompiledSandboxes(
 			return nil
 		}
 		failures.clearIf("SandboxPolicies", sandbox.UID, currentInput)
-		return result
+		return &sandboxPolicyCompilation{input: sandbox, value: result}
+	}, options("compiled-sandbox-policies")...)
+
+	return krt.NewCollection(inputs.Sandboxes, func(ctx krt.HandlerContext, sandbox model.Sandbox) *compiledSandbox {
+		policy := krt.FetchOne(ctx, policies, krt.FilterKey(sandbox.UID))
+		attester := sandbox.Attester
+		sandbox.Attester = nil
+		if policy == nil || !policy.input.Equals(sandbox) {
+			// Keep the previous complete ADS result while the new input is pending
+			// or invalid. Publication checks its original host and instance.
+			ctx.DiscardResult()
+			return nil
+		}
+		result := *policy.value
+		result.Payload = &sandboxv1.Sandbox{Uid: sandbox.UID, Extensions: policy.value.Payload.Extensions}
+		if attester != nil {
+			result.Payload.Attester = &sandboxv1.Sandbox_Attester{WorkloadUid: attester.WorkloadUID}
+		}
+		return &result
 	}, options("compiled-sandboxes")...)
 }
 
