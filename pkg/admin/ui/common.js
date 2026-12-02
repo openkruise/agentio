@@ -3,8 +3,8 @@ import zh from './locales/zh-CN.js'
 import { stringify } from './vendor/yaml-stringify.js'
 
 export const locales = { en: { name: 'English', messages: en }, 'zh-CN': { name: '简体中文', messages: zh } }
-const preferred = localStorage.getItem('agentio.locale') || navigator.language
-export let locale = Object.keys(locales).find((key) => key.split('-')[0] === preferred.split('-')[0]) || 'en'
+const preferred = localStorage.getItem('agentio.locale')
+export let locale = Object.hasOwn(locales, preferred) ? preferred : 'en'
 export function setLocale(key) {
   locale = key
   localStorage.setItem('agentio.locale', key)

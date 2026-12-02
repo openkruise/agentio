@@ -1,6 +1,6 @@
 # Read-only policy workbench
 
-The workbench shows the policies published for a workload and its bound Sandboxes, simulates HTTP requests against that snapshot, and displays current policy specs, controller conditions and JSON Schemas. The interface supports English and 简体中文.
+The workbench shows the policies published for a workload and its bound Sandboxes, simulates HTTP requests against that snapshot, and displays current policy specs, controller conditions and JSON Schemas. The interface opens in English. The language selector offers English and 简体中文 and remembers the selection in the browser.
 
 ## Deploy the shared workbench
 
