@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
+	agentsfake "github.com/openkruise/agents-api/client/clientset/versioned/fake"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -133,6 +134,31 @@ func TestRegistryPodSandboxesAndRuntimeOwnership(t *testing.T) {
 			}
 
 		})
+	}
+}
+
+func TestRegistrySandboxInformerDisabled(t *testing.T) {
+	ctx := t.Context()
+	sandboxes := agentsv1alpha1.GroupVersion.WithResource("sandboxes")
+	client := &fakeKubeClient{Client: kube.NewFakeClient(), watcher: newFakeGatewayCRDWatcher(sandboxes)}
+	r, err := New(client, Options{
+		ClusterID:               "test",
+		TrustDomain:             "cluster.local",
+		EnableKruise:            true,
+		SandboxInformerDisabled: true,
+	}, ctx.Done())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Run(ctx.Done())
+	testutil.Eventually(t, r.HasSynced, "registry synchronized")
+	for _, action := range client.AgentsAPI().(*agentsfake.Clientset).Actions() {
+		if action.GetResource() == sandboxes {
+			t.Fatalf("disabled Sandbox informer issued a %s request", action.GetVerb())
+		}
+	}
+	if got := r.Sandboxes.List(); len(got) != 0 {
+		t.Fatalf("Sandbox informer disabled but resources appeared: %+v", got)
 	}
 }
 
