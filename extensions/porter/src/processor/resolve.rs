@@ -150,11 +150,7 @@ impl Resolver<'_> {
                 sandbox_lookup = Cow::Owned(format!("{}/{}", source.namespace, source.name));
                 sandbox = match self
                     .client
-                    .pin(
-                        ResourceKind::Sandbox,
-                        &sandbox_lookup,
-                        Some(request_deadline),
-                    )
+                    .pin_sandbox(&sandbox_lookup, Some(request_deadline))
                     .await
                 {
                     Ok(resource) => Some(resource),
@@ -162,17 +158,20 @@ impl Resolver<'_> {
                     Err(error) => return Err(error.into()),
                 };
             }
-            if let Some(resource) = &sandbox {
-                let View::Sandbox(value) = resource.value.as_ref() else {
-                    unreachable!("typed Sandbox watch")
-                };
-                if (!sandbox_id.is_empty() && value.uid != sandbox_id)
-                    || value.workload_uid != source.uid
+            let sandbox = if let Some(resource) = sandbox {
+                let (uid, workload_uid, host_instance) = resource.identifiers();
+                if (!sandbox_id.is_empty() && uid != sandbox_id)
+                    || workload_uid.is_empty()
+                    || workload_uid != source.uid
+                    || (!host_instance.is_empty() && instance != Some(host_instance))
                 {
                     debug!(reason = "sandbox_binding_mismatch", "request denied");
                     return Err(ResolveError::Denied);
                 }
-            }
+                Some(resource.with_policy().await?)
+            } else {
+                None
+            };
             let references = if connection_policy {
                 source
                     .profiles
@@ -186,40 +185,16 @@ impl Resolver<'_> {
             } else {
                 let names: Vec<_> = references.iter().map(|r| r.name.clone()).collect();
                 let profiles = dependencies.resolve(&names).await;
-                let mut keys = vec![(ResourceKind::Workload, lookup)];
-                let watch_sandbox = !sandbox_lookup.is_empty();
-                if watch_sandbox {
-                    keys.push((ResourceKind::Sandbox, sandbox_lookup.as_ref()));
-                }
-                let profile_offset = keys.len();
-                keys.extend(
-                    names
-                        .iter()
-                        .map(|name| (ResourceKind::SecurityProfile, name.as_str())),
-                );
-                let captured = self.client.capture(&keys)?;
-                if !captured[0]
-                    .as_ref()
-                    .is_some_and(|after| Arc::ptr_eq(&workload.value, after))
-                {
+                // A replacement Workload may have withdrawn a reference that just failed.
+                if !self.client.request_is_current(
+                    (lookup, &workload),
+                    (&sandbox_lookup, sandbox.as_ref()),
+                    &names,
+                    profiles.as_deref().ok(),
+                )? {
                     continue;
                 }
-                if watch_sandbox {
-                    match (&sandbox, &captured[1]) {
-                        (Some(before), Some(after)) if Arc::ptr_eq(&before.value, after) => {}
-                        (None, None) => {}
-                        _ => continue,
-                    }
-                }
-                let profiles = profiles?;
-                if profiles.iter().enumerate().any(|(i, before)| {
-                    !captured[profile_offset + i]
-                        .as_ref()
-                        .is_some_and(|after| Arc::ptr_eq(before, after))
-                }) {
-                    continue;
-                }
-                profiles
+                profiles?
             };
             for (reference, profile) in references.iter().zip(&profiles) {
                 let View::SecurityProfile(profile) = profile.as_ref() else {

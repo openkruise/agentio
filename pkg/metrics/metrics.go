@@ -63,6 +63,16 @@ const (
 	xdsPushFailureStageCount
 )
 
+// SandboxQueryMethod identifies a unary Sandbox RPC for the method label.
+type SandboxQueryMethod uint8
+
+const (
+	GetSandbox SandboxQueryMethod = iota
+	GetSandboxPolicy
+)
+
+var sandboxQueryMethods = [...]string{"GetSandbox", "GetSandboxPolicy"}
+
 var (
 	xdsPushFailureStageLabels = [...]string{"generate", "validate", "send"}
 	resourceTypeLabels        = buildResourceTypeLabels()
@@ -112,6 +122,7 @@ type Registry struct {
 	xdsStaleNonces    atomic.Uint64
 	xdsPushes         atomic.Uint64
 	xdsRequestRejects atomic.Uint64
+	sandboxQueries    [len(sandboxQueryMethods)]atomic.Uint64
 	xdsDeniedResource atomic.Uint64
 	caLeader          atomic.Int64
 	onDemandCerts     atomic.Int64
@@ -120,17 +131,18 @@ type Registry struct {
 	krtSlowTransforms atomic.Uint64
 	pushFailures      [xdsPushFailureStageCount]map[string]*atomic.Uint64
 
-	compileDuration     *histogram
-	publishDuration     *histogram
-	pushDuration        *histogram
-	pushSize            *histogram
-	pushBytes           *histogram
-	queueDuration       *histogram
-	convergenceDuration *histogram
-	legacyPushDuration  *histogram
-	legacyPushBytes     *histogram
-	legacyQueueDuration *histogram
-	legacyConvergence   *histogram
+	compileDuration      *histogram
+	sandboxQueryDuration [len(sandboxQueryMethods)]*histogram
+	publishDuration      *histogram
+	pushDuration         *histogram
+	pushSize             *histogram
+	pushBytes            *histogram
+	queueDuration        *histogram
+	convergenceDuration  *histogram
+	legacyPushDuration   *histogram
+	legacyPushBytes      *histogram
+	legacyQueueDuration  *histogram
+	legacyConvergence    *histogram
 
 	mu                 sync.RWMutex
 	resourcesByType    map[string]int64
@@ -143,7 +155,7 @@ type Registry struct {
 var Default = NewRegistry()
 
 func NewRegistry() *Registry {
-	return &Registry{
+	r := &Registry{
 		compileDuration: newHistogram(
 			"agentio_compile_duration_seconds", "Time spent on one snapshot publication attempt.", latencyBuckets),
 		publishDuration: newHistogram(
@@ -172,6 +184,11 @@ func NewRegistry() *Registry {
 		persistentClasses:    sets.New[string](),
 		connectionsByVersion: map[string]int64{},
 	}
+	for i := range r.sandboxQueryDuration {
+		r.sandboxQueryDuration[i] = newHistogram("agentio_sandbox_query_duration_seconds",
+			"Time spent handling a Sandbox unary RPC, including admission and authentication.", sandboxQueryLatencyBuckets)
+	}
+	return r
 }
 
 // RecordCompile times a snapshot assembly and records its resource count on success.
@@ -341,6 +358,19 @@ func (r *Registry) RecordKRTTransform(slow bool) {
 // labels, so reconnect storms cannot grow metric cardinality.
 func (r *Registry) RecordXDSRequestRejection() { r.xdsRequestRejects.Add(1) }
 
+type sandboxQueryTimer struct {
+	started  time.Time
+	duration *histogram
+}
+
+// StartSandboxQuery counts the RPC on entry. Defer Finish to time all return paths.
+func (r *Registry) StartSandboxQuery(method SandboxQueryMethod) sandboxQueryTimer {
+	r.sandboxQueries[method].Add(1)
+	return sandboxQueryTimer{started: time.Now(), duration: r.sandboxQueryDuration[method]}
+}
+
+func (t sandboxQueryTimer) Finish() { t.duration.observe(time.Since(t.started).Seconds()) }
+
 // RecordXDSDeniedResource counts resources omitted from a response because the
 // subscribing client may not have them.
 func (r *Registry) RecordXDSDeniedResource() { r.xdsDeniedResource.Add(1) }
@@ -375,7 +405,7 @@ func (r *Registry) ServeHTTP(response http.ResponseWriter, _ *http.Request) {
 		{"agentio_xds_acks_total", "Received ACKs matching the latest response for the stream and resource type.", "counter", r.xdsACKs.Load()},
 		{"agentio_xds_stale_nonces_total", "ACK/NACK requests whose nonempty nonce does not match the latest response for the stream and resource type.", "counter", r.xdsStaleNonces.Load()},
 		{"agentio_xds_nacks_total", "Total xDS NACKs.", "counter", r.xdsNACKs.Load()},
-		{"agentio_xds_request_rejections_total", "New xDS streams rejected by request admission.", "counter", r.xdsRequestRejects.Load()},
+		{"agentio_xds_request_rejections_total", "xDS streams and unary queries rejected by admission.", "counter", r.xdsRequestRejects.Load()},
 		{"agentio_xds_denied_resources_total", "Resources omitted from responses because the client may not receive them.", "counter", r.xdsDeniedResource.Load()},
 		{"agentio_ca_leader", "Whether this replica owns the CA rotation lease.", "gauge", r.caLeader.Load()},
 		{"agentio_on_demand_certificates", "Certificates in the on-demand SDS cache.", "gauge", r.onDemandCerts.Load()},
@@ -400,6 +430,14 @@ func (r *Registry) ServeHTTP(response http.ResponseWriter, _ *http.Request) {
 	writeLabelled(response, "agentio_xds_connections_by_version",
 		"Active Delta ADS connections, by client-reported data-plane version.", "version", connectionsByVersion)
 	r.writeXDSPushFailures(response)
+	fmt.Fprintln(response, "# HELP agentio_sandbox_queries_total Sandbox unary RPCs received by method.\n# TYPE agentio_sandbox_queries_total counter")
+	for i, method := range sandboxQueryMethods {
+		fmt.Fprintf(response, "agentio_sandbox_queries_total{method=%q} %d\n", method, r.sandboxQueries[i].Load())
+	}
+	r.sandboxQueryDuration[0].writeHeader(response)
+	for i, method := range sandboxQueryMethods {
+		r.sandboxQueryDuration[i].writeSamples(response, fmt.Sprintf("method=%q,", method))
+	}
 
 	r.compileDuration.write(response, "")
 	r.publishDuration.write(response, "")

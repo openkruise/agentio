@@ -340,6 +340,127 @@ async fn workload_update_while_waiting_for_sandbox_rebuilds_snapshot() {
 }
 
 #[tokio::test]
+async fn workload_reference_withdrawn_during_sandbox_rpc() {
+    let query = super::query_tests::QueryFixture::new().await;
+    let p = Processor {
+        client: query.client(),
+        timeout: Duration::from_secs(4),
+        ..processor()
+    };
+    query.put(SANDBOX, inline_sandbox(UID));
+    seed_workload(&p.client, Some(policy(Some(TcpAction::Allow))));
+
+    let mut pending = Box::pin(p.handle(request(SANDBOX)));
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    seed(
+        &p.client,
+        ResourceKind::Workload,
+        UID,
+        &["/192.0.2.10"],
+        referenced_workload(&[]),
+    );
+
+    assert_policies(pending.await.unwrap(), &[Some(TcpAction::Deny)]);
+    assert_eq!((query.binding_calls(), query.policy_calls()), (2, 1));
+}
+
+#[tokio::test]
+async fn sandbox_connect_checks_the_live_host_before_loading_policy() {
+    let query = super::query_tests::QueryFixture::new().await;
+    let p = Processor {
+        client: query.client(),
+        timeout: Duration::from_secs(4),
+        ..processor()
+    };
+    query.set_ttl(Duration::ZERO);
+    seed_workload(&p.client, Some(policy(None)));
+    for (lookup, requested) in [("ns/pod", ""), (SANDBOX, SANDBOX)] {
+        query.put(lookup, inline_sandbox(UID));
+        assert_policies(
+            p.handle(request(requested)).await.unwrap(),
+            &[None, Some(TcpAction::Deny)],
+        );
+        let before = query.policy_calls();
+        for host in ["other-workload", ""] {
+            query.put(lookup, inline_sandbox(host));
+            assert!(!is_allowed(p.handle(request(requested)).await.unwrap()));
+        }
+        assert_eq!(query.policy_calls(), before, "rejected host fetched policy");
+    }
+    query.clear();
+    assert_policies(p.handle(request("")).await.unwrap(), &[None]);
+    assert!(!is_allowed(p.handle(request(SANDBOX)).await.unwrap()));
+    query.put("ns/pod", inline_sandbox(UID));
+    for code in [tonic::Code::NotFound, tonic::Code::FailedPrecondition] {
+        query.set_policy_error(Some(code));
+        assert_eq!(
+            p.handle(request("")).await.unwrap_err().code(),
+            tonic::Code::Unavailable
+        );
+    }
+    assert_eq!(query.binding_calls(), 10);
+}
+
+#[tokio::test]
+async fn sandbox_connect_requires_the_bound_workload_instance() {
+    use crate::wire::agentio::sandbox::{GetSandboxResponse, SandboxBinding};
+
+    let query = super::query_tests::QueryFixture::new().await;
+    let mut p = Processor {
+        client: query.client(),
+        authenticator: Arc::new(RuntimeIdentity {
+            delay: Duration::ZERO,
+            failure: None,
+        }),
+        timeout: Duration::from_secs(4),
+        ..processor()
+    };
+    seed(
+        &p.client,
+        ResourceKind::Workload,
+        UID,
+        &["runtime-instance", "/192.0.2.10"],
+        referenced_workload(&[]),
+    );
+    let id = "runtime-sandbox";
+    query.put(
+        id,
+        Sandbox {
+            uid: id.into(),
+            ..inline_sandbox(UID)
+        },
+    );
+    let bind = |host_instance: &str| {
+        query.put_raw(
+            id,
+            GetSandboxResponse {
+                binding: Some(SandboxBinding {
+                    uid: id.into(),
+                    instance_uid: format!("instance-{id}"),
+                    workload_uid: UID.into(),
+                    workload_instance: host_instance.into(),
+                    ..Default::default()
+                }),
+            },
+            None,
+        );
+    };
+    bind("replacement-instance");
+    assert!(!is_allowed(p.handle(request(id)).await.unwrap()));
+    assert_eq!(query.policy_calls(), 0);
+    bind("runtime-instance");
+    assert!(is_allowed(p.handle(request(id)).await.unwrap()));
+    bind("replacement-instance");
+    assert!(!is_allowed(p.handle(request(id)).await.unwrap()));
+    assert_eq!(query.policy_calls(), 1);
+
+    // The native IP/principal path has no authenticated instance evidence.
+    p.authenticator = Arc::new(crate::identity::Native);
+    bind("runtime-instance");
+    assert!(!is_allowed(p.handle(request(id)).await.unwrap()));
+}
+
+#[tokio::test]
 async fn agentgateway_keeps_identity_only_contract() {
     let mut p = processor();
     p.gateway = Gateway::Agentgateway;

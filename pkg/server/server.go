@@ -33,6 +33,7 @@ import (
 	securityapi "istio.io/api/security/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 
+	sandboxv1 "github.com/openkruise/agentio/api/sandbox/v1"
 	"github.com/openkruise/agentio/pkg/clienttrust"
 	"github.com/openkruise/agentio/pkg/compiler"
 	resolverdns "github.com/openkruise/agentio/pkg/dns/controller"
@@ -62,6 +63,9 @@ func Run(shutdownCtx context.Context, options Options, opts ...Option) error {
 	}
 	if err := features.Validate(); err != nil {
 		return err
+	}
+	if composition.sandboxLookup != nil && !features.SandboxMode {
+		return errors.New("WithQueryOnlySandboxSource requires SandboxMode to be enabled")
 	}
 	ztunnelAccount, err := trustedNodeServiceAccount(options.RootNamespace, features.ZTunnelAccount)
 	if err != nil {
@@ -187,7 +191,7 @@ func newControlPlane(
 	ztunnelAccount string,
 	started time.Time,
 ) (*controlPlane, error) {
-	kubeClient, registry, err := newKubernetesRegistry(ctx, options, ztunnelAccount)
+	kubeClient, registry, err := newKubernetesRegistry(ctx, options, ztunnelAccount, composition.sandboxLookup != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -261,6 +265,7 @@ func newKubernetesRegistry(
 	ctx context.Context,
 	options Options,
 	ztunnelAccount string,
+	sandboxQueryOnly bool,
 ) (kube.Client, *kubernetesregistry.Registry, error) {
 	config, err := kube.LoadConfig(options.Kubeconfig)
 	if err != nil {
@@ -275,12 +280,13 @@ func newKubernetesRegistry(
 		IncludeResources: features.IncludeResources,
 	})
 	registry, err := kubernetesregistry.New(kubeClient, kubernetesregistry.Options{
-		EnableKruise:          features.SandboxMode,
-		ClusterID:             options.ClusterID,
-		TrustDomain:           options.TrustDomain,
-		RootNamespace:         options.RootNamespace,
-		ZTunnelServiceAccount: ztunnelAccount,
-		ScopedSecrets:         features.ScopedSecrets,
+		EnableKruise:            features.SandboxMode,
+		SandboxInformerDisabled: sandboxQueryOnly,
+		ClusterID:               options.ClusterID,
+		TrustDomain:             options.TrustDomain,
+		RootNamespace:           options.RootNamespace,
+		ZTunnelServiceAccount:   ztunnelAccount,
+		ScopedSecrets:           features.ScopedSecrets,
 		AgentioConfigMaps: &kubernetesregistry.AgentioConfigMapOptions{
 			BaseName:    features.AgentioConfigMapName,
 			PrimaryName: features.PrimaryAgentioConfigMapName,
@@ -370,7 +376,7 @@ func (p *controlPlane) newResourceCompiler(
 ) (*compiler.Compiler, error) {
 	options, registry, sources := p.options, p.registry, p.sources
 	return compiler.New(compiler.Inputs{
-		SandboxMode:                features.SandboxMode,
+		SandboxMode:                features.SandboxMode && p.composition.sandboxLookup == nil,
 		ClusterID:                  options.ClusterID,
 		RootNamespace:              options.RootNamespace,
 		Sandboxes:                  sources.Sandboxes.Collection,
@@ -434,7 +440,8 @@ func (p *controlPlane) serve(
 	if err != nil {
 		return err
 	}
-	discoveryServer, err := p.newDiscoveryServer(store, onDemandIssuer)
+	podScopes := p.registry.PodScopeResolver(p.sources.Workloads)
+	discoveryServer, err := p.newDiscoveryServer(store, onDemandIssuer, xds.KubernetesScopeFunc(podScopes))
 	if err != nil {
 		return err
 	}
@@ -452,6 +459,13 @@ func (p *controlPlane) serve(
 	)
 	discoveryv3.RegisterAggregatedDiscoveryServiceServer(grpcServer, discoveryServer)
 	securityapi.RegisterIstioCertificateServiceServer(grpcServer, p.authority)
+	if lookup := p.composition.sandboxLookup; lookup != nil {
+		resolveScope := p.composition.sandboxQueryScope(func(peer model.PeerIdentity) (model.ClientScope, error) {
+			return podScopes.ResolveScope(peer, peer.Kubernetes.NodeName)
+		})
+		query := discoveryServer.SandboxQuery(resolveScope, lookup, p.options.SandboxQueryTTL)
+		sandboxv1.RegisterSandboxQueryServiceServer(grpcServer, query)
+	}
 
 	discoveryListener, err := net.Listen("tcp", p.options.DiscoveryAddress)
 	if err != nil {
@@ -577,9 +591,10 @@ func (p *controlPlane) newDomainSigner(ctx context.Context) (mitm.DomainSignerSo
 func (p *controlPlane) newDiscoveryServer(
 	store *xdsstore.Store,
 	onDemandIssuer *mitm.OnDemandIssuer,
+	kubernetesScope xds.ScopeFunc,
 ) (*xds.Server, error) {
 	scopeFuncs, err := mergeScopeFuncs(xds.ScopeFuncs{
-		model.AttestationKubernetes: xds.KubernetesScopeFunc(p.registry.PodScopeResolver(p.sources.Workloads)),
+		model.AttestationKubernetes: kubernetesScope,
 	}, p.composition.scopeFuncs)
 	if err != nil {
 		return nil, err

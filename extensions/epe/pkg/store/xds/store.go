@@ -56,12 +56,13 @@ type Source interface {
 
 // Store exposes native xDS resources through EPE's resource interface.
 type Store struct {
-	source    Source
-	cache     *demandcache.Cache[*xdsclient.Resource]
-	mu        sync.Mutex
-	cached    xdsclient.Snapshot
-	batch     store.Batch
-	published xdsclient.Snapshot
+	sandboxRPC *SandboxQuery
+	source     Source
+	cache      *demandcache.Cache[*xdsclient.Resource]
+	mu         sync.Mutex
+	cached     xdsclient.Snapshot
+	batch      store.Batch
+	published  xdsclient.Snapshot
 }
 
 var _ store.Store = (*Store)(nil)

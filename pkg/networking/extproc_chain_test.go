@@ -113,6 +113,9 @@ func TestAdditionalExtProcChain(t *testing.T) {
 							if len(cfg.GetMetadataOptions().GetReceivingNamespaces().GetUntyped()) != 0 {
 								t.Fatal("additional processor can write EPE route metadata")
 							}
+							if slices.Contains(cfg.GetRequestAttributes(), model.AttributeWorkloadInstance) {
+								t.Fatal("additional processor received an unrequested workload instance")
+							}
 							if cfg.GetProcessingMode().GetRequestBodyMode() != extprocv3.ProcessingMode_NONE ||
 								cfg.GetProcessingMode().GetResponseBodyMode() != extprocv3.ProcessingMode_NONE {
 								t.Fatal("body must be opt-in")

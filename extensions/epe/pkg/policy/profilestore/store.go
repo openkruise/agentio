@@ -89,6 +89,9 @@ type profileKey struct {
 }
 
 func keyFor(m securityprofile.Meta) profileKey {
+	if m.SandboxPolicyKey != "" {
+		return profileKey{match: m.Match, name: "sandbox-policy/" + m.SandboxPolicyKey}
+	}
 	return profileKey{match: m.Match, namespace: m.Namespace, name: m.Name}
 }
 

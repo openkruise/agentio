@@ -23,10 +23,11 @@ type Subject struct {
 	Sandbox  *Sandbox
 }
 
-// Workload describes the host workload. UID is its discovery resource
-// name, not a Kubernetes object UID; metadata supports the local policy backend.
+// Workload describes the host workload. UID is its discovery resource name.
+// Instance is the immutable WDS alias the gateway authenticated at CONNECT.
 type Workload struct {
 	UID       string
+	Instance  string
 	Namespace string
 	Name      string
 	IP        string

@@ -171,13 +171,10 @@ func TestWorkloadStateTLSRelay(t *testing.T) {
 	for _, state := range config.OnNewConnection {
 		states[state.GetObjectKey()] = state
 	}
-	if states["agentio.workload.instance"] != nil {
-		t.Fatal("unused workload instance must not be relayed")
-	}
 	for _, key := range []string{
 		model.FilterStateSandboxID, "sandbox.token", "agentio.sandbox.metadata",
 		model.FilterStateWorkloadName, model.FilterStateWorkloadNamespace,
-		model.FilterStateWorkloadUID,
+		model.FilterStateWorkloadUID, model.FilterStateWorkloadInstance,
 	} {
 		state := states[key]
 		factory := "envoy.hashable_string"

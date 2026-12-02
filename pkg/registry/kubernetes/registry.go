@@ -39,11 +39,16 @@ const defaultClusterDomain = "cluster.local"
 
 type Options struct {
 	// EnableKruise enables discovery of Kruise Agents Sandbox resources.
-	EnableKruise          bool
-	ClusterID             string
-	TrustDomain           string
-	RootNamespace         string
-	ZTunnelServiceAccount string
+	EnableKruise bool
+	// SandboxInformerDisabled suppresses the Kruise Sandbox informer while
+	// leaving EnableKruise identity semantics (RoleSandboxAttester) intact. An
+	// external Sandbox source then serves queries against an empty static
+	// collection instead of a watched full-state snapshot.
+	SandboxInformerDisabled bool
+	ClusterID               string
+	TrustDomain             string
+	RootNamespace           string
+	ZTunnelServiceAccount   string
 	// ScopedSecrets limits the shared Secret cache to RootNamespace.
 	// False watches Secrets in all namespaces.
 	ScopedSecrets bool
@@ -187,7 +192,7 @@ func New(
 	// Ordinary Pods are Workloads only. Runtime integration adds real Sandboxes.
 	r.Sandboxes = registry.NewSource(krt.NewStaticCollection[model.Sandbox](nil, nil, derivedOptions("sandboxes")...))
 	r.SecurityProfiles = newSecurityProfileModels(securityProfileObjects, globalSecurityObjects, derivedOptions)
-	if options.EnableKruise {
+	if options.EnableKruise && !options.SandboxInformerDisabled {
 		sandboxSource := kruise.NewSource(kubeClient, pods, kruise.Options{
 			ClusterID:   options.ClusterID,
 			TrustDomain: options.TrustDomain,

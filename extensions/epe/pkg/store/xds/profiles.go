@@ -39,8 +39,9 @@ import (
 )
 
 type sandboxProfiles struct {
-	value   *sandboxv1.Sandbox
-	profile *securityprofile.Profile
+	uid         string
+	workloadUID string
+	profile     *securityprofile.Profile
 }
 
 // ProfileSource publishes accepted xDS candidates into the common collection.
@@ -118,7 +119,8 @@ func (s *ProfileSource) changed(name string, sandbox bool, current *xdsclient.Re
 	previous := s.names[key]
 	if previous != "" && (profile == nil || previous != profile.ResourceName()) {
 		installed := s.profiles.GetKey(previous)
-		if installed != nil && (!sandbox || installed.Meta.SandboxUID == name) {
+		if installed != nil &&
+			(!sandbox || installed.Meta.SandboxUID == name || installed.Meta.SandboxPolicyKey == name) {
 			s.profiles.DeleteObject(previous)
 		}
 		delete(s.names, key)
@@ -173,11 +175,20 @@ func (s *ProfileSource) Watches(regs []filter.Registration) []xdsclient.Watch {
 }
 
 func decodeSandboxProfiles(value *anypb.Any, regs []filter.Registration) (*sandboxProfiles, error) {
-	result := &sandboxProfiles{value: &sandboxv1.Sandbox{}}
-	if err := value.UnmarshalTo(result.value); err != nil {
+	var sandbox sandboxv1.Sandbox
+	if err := value.UnmarshalTo(&sandbox); err != nil {
 		return nil, err
 	}
-	for _, extension := range result.value.Extensions {
+	return compileSandboxProfiles(sandbox.Uid, sandbox.GetAttester().GetWorkloadUid(), sandbox.Extensions, regs)
+}
+
+func compileSandboxProfiles(
+	uid, host string,
+	extensions []*anypb.Any,
+	regs []filter.Registration,
+) (*sandboxProfiles, error) {
+	result := &sandboxProfiles{uid: uid, workloadUID: host}
+	for _, extension := range extensions {
 		switch extension.GetTypeUrl() {
 		case model.SecurityProfileType:
 			payload := &securityv1.SecurityProfile{}
@@ -185,9 +196,9 @@ func decodeSandboxProfiles(value *anypb.Any, regs []filter.Registration) (*sandb
 				return nil, err
 			}
 			if result.profile != nil {
-				return nil, fmt.Errorf("duplicate profile in Sandbox %q", result.value.Uid)
+				return nil, fmt.Errorf("duplicate profile in Sandbox %q", uid)
 			}
-			compiled, err := securityprofile.FromXDS(payload, result.value.Uid, regs)
+			compiled, err := securityprofile.FromXDS(payload, uid, regs)
 			if err != nil {
 				return nil, err
 			}
@@ -225,6 +236,17 @@ func (s *Store) AcquireProfileReferences(
 	} else if features.SandboxMode && subj.Workload.Namespace != "" && subj.Workload.Name != "" {
 		sandboxName = subj.Workload.Namespace + "/" + subj.Workload.Name
 	}
+	if s.sandboxRPC != nil && sandboxName != "" {
+		return s.acquireRPCProfiles(ctx, subj, sandboxName)
+	}
+	return s.acquireADSProfiles(ctx, subj, sandboxName)
+}
+
+func (s *Store) acquireADSProfiles(
+	ctx context.Context,
+	subj subject.Subject,
+	sandboxName string,
+) (_ []*securityprofile.Meta, release func(), err error) {
 	shared := subj.Workload.SecurityProfileReferences
 	if sandboxName == "" && len(shared) == 0 {
 		return nil, func() {}, nil
@@ -285,10 +307,10 @@ func (s *Store) AcquireProfileReferences(
 		}
 		if key.Type == store.Sandbox {
 			sandbox := resource.Value.(*sandboxProfiles)
-			if subj.Sandbox != nil && sandbox.value.Uid != key.Name {
+			if subj.Sandbox != nil && sandbox.uid != key.Name {
 				return nil, nil, fmt.Errorf("Sandbox resource name does not match its body")
 			}
-			keys[i].Name = sandbox.value.Uid
+			keys[i].Name = sandbox.uid
 		}
 	}
 	if len(keys) == 0 {
@@ -361,10 +383,10 @@ func appendProfileReference(
 ) ([]*securityprofile.Meta, error) {
 	if key.Type == store.Sandbox {
 		sandbox := value.Value.(*sandboxProfiles)
-		if sandbox.value.Uid != key.Name {
+		if sandbox.uid != key.Name {
 			return nil, fmt.Errorf("Sandbox resource name does not match its body")
 		}
-		if workloadUID == "" || sandbox.value.GetAttester().GetWorkloadUid() != workloadUID {
+		if workloadUID == "" || sandbox.workloadUID != workloadUID {
 			return nil, fmt.Errorf("Sandbox %q is not hosted by workload %q", key.Name, workloadUID)
 		}
 		if sandbox.profile != nil {

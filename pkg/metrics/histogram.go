@@ -58,11 +58,16 @@ func (h *histogram) observe(value float64) {
 }
 
 func (h *histogram) write(writer io.Writer, labels string) {
-	h.writeAs(writer, h.name, h.help, labels)
+	h.writeHeader(writer)
+	h.writeSamples(writer, labels)
 }
 
-func (h *histogram) writeAs(writer io.Writer, name, help, labels string) {
-	fmt.Fprintf(writer, "# HELP %s %s\n# TYPE %s histogram\n", name, help, name)
+func (h *histogram) writeHeader(writer io.Writer) {
+	fmt.Fprintf(writer, "# HELP %s %s\n# TYPE %s histogram\n", h.name, h.help, h.name)
+}
+
+func (h *histogram) writeSamples(writer io.Writer, labels string) {
+	name := h.name
 	for index, bound := range h.bounds {
 		fmt.Fprintf(writer, "%s_bucket{%sle=\"%s\"} %d\n",
 			name, labels, strconv.FormatFloat(bound, 'g', -1, 64), h.counts[index].Load())
@@ -85,6 +90,9 @@ func trimTrailingComma(labels string) string {
 var latencyBuckets = []float64{
 	0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30,
 }
+
+// Include sub-millisecond buckets for indexed binding reads and cached policies.
+var sandboxQueryLatencyBuckets = []float64{0.00001, 0.00005, 0.0001, 0.00025, 0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 
 // Legacy pilot_* boundaries match Agentio exactly so mixed-version histogram
 // aggregation remains mathematically valid during rolling upgrades.

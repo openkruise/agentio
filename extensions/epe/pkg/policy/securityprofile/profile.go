@@ -359,6 +359,8 @@ type Meta struct {
 	SourceIdentity model.SourceIdentity
 	// SandboxUID identifies the execution unit, independently of the source object.
 	SandboxUID string
+	// SandboxPolicyKey pins an RPC policy instance and revision through asynchronous input publication.
+	SandboxPolicyKey string `json:"-"`
 	// Namespace is empty for cluster-scoped GlobalSecurityProfile objects.
 	Namespace         string
 	CreationTimestamp metav1.Time
@@ -448,6 +450,9 @@ type Profile struct {
 // SecurityProfile in the same namespace can share a name, and without the
 // prefix one would silently replace the other in a joined collection.
 func (sp Profile) ResourceName() string {
+	if sp.Meta.SandboxPolicyKey != "" {
+		return "sandbox-policy/" + sp.Meta.SandboxPolicyKey
+	}
 	name := sp.Meta.Name
 	if sp.Meta.Namespace != "" {
 		name = sp.Meta.Namespace + "/" + sp.Meta.Name

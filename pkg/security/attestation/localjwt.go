@@ -24,6 +24,7 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+	lru "github.com/hashicorp/golang-lru/v2"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/rest"
 
@@ -34,6 +35,7 @@ import (
 const (
 	localJWTRefreshInterval = 5 * time.Second
 	localJWTRequestTimeout  = 5 * time.Second
+	localJWTCacheEntries    = 4096
 )
 
 // LocalJWTAuthenticator verifies Pod-bound credentials against the configured cluster.
@@ -48,10 +50,16 @@ type LocalJWTAuthenticator struct {
 	now         func() time.Time
 
 	mu          sync.RWMutex
-	keys        jose.JSONWebKeySet
-	generation  uint64
-	validUntil  time.Time
+	keys        *localJWTKeySet
 	nextRefresh time.Time
+}
+
+// Each key set owns the claims verified with it. An in-flight verification
+// using old keys can only populate the old cache after a rotation.
+type localJWTKeySet struct {
+	jwks       jose.JSONWebKeySet
+	validUntil time.Time
+	verified   *lru.Cache[string, localJWTClaims]
 }
 
 var _ Authenticator = (*LocalJWTAuthenticator)(nil)
@@ -105,44 +113,46 @@ func NewLocalJWTAuthenticator(
 		keyLifetime: keyLifetime,
 		now:         time.Now,
 	}
-	if _, err := a.refreshKeys(ctx, 0); err != nil {
+	if _, err := a.refreshKeys(ctx, nil); err != nil {
 		return nil, err
 	}
 	return a, nil
 }
 
-func (a *LocalJWTAuthenticator) refreshKeys(ctx context.Context, generation uint64) (jose.JSONWebKeySet, error) {
+func (a *LocalJWTAuthenticator) refreshKeys(ctx context.Context, previous *localJWTKeySet) (*localJWTKeySet, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.now()
-	if a.generation != generation && now.Before(a.validUntil) {
+	if a.keys != previous && now.Before(a.keys.validUntil) {
 		return a.keys, nil
 	}
 	if now.Before(a.nextRefresh) {
-		return jose.JSONWebKeySet{}, fmt.Errorf("Kubernetes signing key refresh is rate limited")
+		return nil, fmt.Errorf("Kubernetes signing key refresh is rate limited")
 	}
 	a.nextRefresh = now.Add(localJWTRefreshInterval)
 	// Keep key discovery on the trusted Kubernetes connection, including with an external issuer URL.
 	data, err := a.client.Get().AbsPath("/openid/v1/jwks").Timeout(localJWTRequestTimeout).DoRaw(ctx)
 	if err != nil {
-		return jose.JSONWebKeySet{}, fmt.Errorf("load Kubernetes signing keys: %w", err)
+		return nil, fmt.Errorf("load Kubernetes signing keys: %w", err)
 	}
 	var keys jose.JSONWebKeySet
 	if err := json.Unmarshal(data, &keys); err != nil {
-		return jose.JSONWebKeySet{}, fmt.Errorf("decode Kubernetes signing keys: %w", err)
+		return nil, fmt.Errorf("decode Kubernetes signing keys: %w", err)
 	}
 	if len(keys.Keys) == 0 {
-		return jose.JSONWebKeySet{}, fmt.Errorf("Kubernetes signing key set is empty")
+		return nil, fmt.Errorf("Kubernetes signing key set is empty")
 	}
 	for _, key := range keys.Keys {
 		if !key.Valid() || !key.IsPublic() || (key.Use != "" && key.Use != "sig") {
-			return jose.JSONWebKeySet{}, fmt.Errorf("Kubernetes signing key set contains an invalid verification key")
+			return nil, fmt.Errorf("Kubernetes signing key set contains an invalid verification key")
 		}
 	}
-	a.keys = keys
-	a.generation++
-	a.validUntil = a.now().Add(a.keyLifetime)
-	return keys, nil
+	verified, err := lru.New[string, localJWTClaims](localJWTCacheEntries)
+	if err != nil {
+		return nil, err
+	}
+	a.keys = &localJWTKeySet{jwks: keys, validUntil: a.now().Add(a.keyLifetime), verified: verified}
+	return a.keys, nil
 }
 
 // Authenticate verifies the token locally and requires active Pod and ServiceAccount bindings.
@@ -183,6 +193,20 @@ func (a *LocalJWTAuthenticator) Authenticate(ctx context.Context) (model.PeerIde
 }
 
 func (a *LocalJWTAuthenticator) verifyToken(ctx context.Context, raw string) (localJWTClaims, error) {
+	a.mu.RLock()
+	keys, nextRefresh := a.keys, a.nextRefresh
+	a.mu.RUnlock()
+	now := a.now()
+	digest := cacheKey(raw)
+	keysFresh := now.Before(keys.validUntil)
+	if keysFresh {
+		if claims, ok := keys.verified.Get(digest); ok {
+			if err := a.validateTokenClaims(claims, now); err != nil {
+				return localJWTClaims{}, err
+			}
+			return claims, nil
+		}
+	}
 	token, err := jwt.ParseSigned(
 		raw,
 		[]jose.SignatureAlgorithm{jose.RS256, jose.RS384, jose.RS512, jose.ES256, jose.ES384, jose.ES512},
@@ -190,32 +214,22 @@ func (a *LocalJWTAuthenticator) verifyToken(ctx context.Context, raw string) (lo
 	if err != nil {
 		return localJWTClaims{}, fmt.Errorf("parse Kubernetes JWT: %w", err)
 	}
-	a.mu.RLock()
-	keys, generation, validUntil, nextRefresh := a.keys, a.generation, a.validUntil, a.nextRefresh
-	a.mu.RUnlock()
-	now := a.now()
 	var claims localJWTClaims
-	if now.Before(validUntil) {
-		err = token.Claims(keys, &claims)
+	if keysFresh {
+		err = token.Claims(keys.jwks, &claims)
 	}
-	if !now.Before(validUntil) || (err != nil && !now.Before(nextRefresh)) {
-		keys, err = a.refreshKeys(ctx, generation)
+	if !keysFresh || (err != nil && !now.Before(nextRefresh)) {
+		keys, err = a.refreshKeys(ctx, keys)
 		if err != nil {
 			return localJWTClaims{}, err
 		}
-		err = token.Claims(keys, &claims)
+		err = token.Claims(keys.jwks, &claims)
 	}
 	if err != nil {
 		return localJWTClaims{}, fmt.Errorf("verify Kubernetes JWT: %w", err)
 	}
-	if claims.Expiry == nil || !a.now().Before(claims.Expiry.Time()) {
-		return localJWTClaims{}, fmt.Errorf("Kubernetes JWT requires a future expiry")
-	}
-	if err := claims.ValidateWithLeeway(
-		jwt.Expected{Issuer: a.issuer, AnyAudience: jwt.Audience{a.audience}, Time: a.now()},
-		0,
-	); err != nil {
-		return localJWTClaims{}, fmt.Errorf("validate Kubernetes JWT: %w", err)
+	if err := a.validateTokenClaims(claims, a.now()); err != nil {
+		return localJWTClaims{}, err
 	}
 	k := claims.Kubernetes
 	if k.Namespace == "" || k.ServiceAccount.Name == "" || k.ServiceAccount.UID == "" || k.Pod.Name == "" ||
@@ -223,5 +237,18 @@ func (a *LocalJWTAuthenticator) verifyToken(ctx context.Context, raw string) (lo
 		claims.Subject != "system:serviceaccount:"+k.Namespace+":"+k.ServiceAccount.Name {
 		return localJWTClaims{}, fmt.Errorf("Kubernetes JWT requires a consistent Pod-bound service account identity")
 	}
+	keys.verified.Add(digest, claims)
 	return claims, nil
+}
+
+func (a *LocalJWTAuthenticator) validateTokenClaims(claims localJWTClaims, now time.Time) error {
+	if claims.Expiry == nil || !now.Before(claims.Expiry.Time()) {
+		return fmt.Errorf("Kubernetes JWT requires a future expiry")
+	}
+	if err := claims.ValidateWithLeeway(
+		jwt.Expected{Issuer: a.issuer, AnyAudience: jwt.Audience{a.audience}, Time: now}, 0,
+	); err != nil {
+		return fmt.Errorf("validate Kubernetes JWT: %w", err)
+	}
+	return nil
 }

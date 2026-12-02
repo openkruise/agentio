@@ -581,26 +581,28 @@ func TestExtractWorkloadIdentityPrecedence(t *testing.T) {
 
 func TestExtractPolicyIdentitiesFromCapturedContext(t *testing.T) {
 	headers := makeHTTPHeaders(map[string]string{
-		":method":                "GET",
-		":authority":             "api.example.com",
-		":path":                  "/",
-		"x-agentio-workload-uid": "forged-workload",
-		"x-agentio-sandbox-id":   "forged-sandbox",
+		":method":                     "GET",
+		":authority":                  "api.example.com",
+		":path":                       "/",
+		"x-agentio-workload-uid":      "forged-workload",
+		"x-agentio-workload-instance": "forged-instance",
+		"x-agentio-sandbox-id":        "forged-sandbox",
 	})
 	for _, captured := range []bool{false, true} {
 		fields := map[string]any{FilterStateWorkloadNamespace: "ns", FilterStateWorkloadName: "pod"}
 		if captured {
 			fields[FilterStateWorkloadUID] = "native:workload"
+			fields[FilterStateWorkloadInstance] = "workload/runtime/pod-1"
 			fields[FilterStateSandboxID] = "kruise:sandbox"
 		}
 		caller, _ := Extract(context.Background(), headers, makeAttrs(t, fields))
 		subject := caller.Subject
 		if captured {
-			if subject.Workload.UID != "native:workload" ||
+			if subject.Workload.UID != "native:workload" || subject.Workload.Instance != "workload/runtime/pod-1" ||
 				subject.Sandbox == nil || subject.Sandbox.UID != "kruise:sandbox" {
 				t.Fatalf("captured identities lost: %+v", subject)
 			}
-		} else if subject.Workload.UID != "" || subject.Sandbox != nil {
+		} else if subject.Workload.UID != "" || subject.Workload.Instance != "" || subject.Sandbox != nil {
 			t.Fatalf("application headers supplied policy identity: %+v", subject)
 		}
 	}

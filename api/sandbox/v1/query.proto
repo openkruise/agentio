@@ -1,0 +1,67 @@
+// Copyright 2026 The Kruise Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package agentio.sandbox;
+
+import "google/protobuf/any.proto";
+import "google/protobuf/duration.proto";
+
+option go_package = "github.com/openkruise/agentio/api/sandbox/v1;sandboxv1";
+
+service SandboxQueryService {
+  // Reads the current host binding for a new connection.
+  rpc GetSandbox(GetSandboxRequest) returns (GetSandboxResponse);
+  // Reads the inline rules owned by one Sandbox instance.
+  rpc GetSandboxPolicy(GetSandboxPolicyRequest) returns (GetSandboxPolicyResponse);
+}
+
+message GetSandboxRequest {
+  // Canonical Sandbox UID or a workload namespace/name alias.
+  string name = 1;
+}
+
+message GetSandboxResponse {
+  // Unset when the name is absent. Read again for each new connection.
+  SandboxBinding binding = 1;
+}
+
+message SandboxBinding {
+  // Canonical Sandbox UID, including when looked up by alias.
+  string uid = 1;
+  // Immutable source instance. A replacement gets a different UID.
+  string instance_uid = 2;
+  // Current Workload.uid. Empty while the Sandbox is unassigned.
+  string workload_uid = 3;
+  // Opaque policy version, when available. Empty uses the policy response TTL.
+  string policy_revision = 4;
+  // Immutable WDS instance alias of the host, when required by the source.
+  // A caller must match this against the authenticated workload instance.
+  string workload_instance = 5;
+}
+
+message GetSandboxPolicyRequest {
+  string instance_uid = 1;
+  // When set from the binding, return this exact revision or fail the read.
+  string policy_revision = 2;
+}
+
+message GetSandboxPolicyResponse {
+  // Ordered inline policies. An empty list means this instance has no rules.
+  repeated google.protobuf.Any extensions = 1;
+  string policy_revision = 2;
+  // Maximum time to reuse this instance's policies. Zero requires a fresh read.
+  google.protobuf.Duration cache_ttl = 3;
+}

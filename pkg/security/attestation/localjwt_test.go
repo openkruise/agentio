@@ -55,7 +55,7 @@ type localJWTFixture struct {
 	client   rest.Interface
 }
 
-func newLocalJWTFixture(t *testing.T, keyLifetime time.Duration) *localJWTFixture {
+func newLocalJWTFixture(t testing.TB, keyLifetime time.Duration) *localJWTFixture {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -131,11 +131,11 @@ func newLocalJWTFixture(t *testing.T, keyLifetime time.Duration) *localJWTFixtur
 	}
 	f.auth.now = func() time.Time { return f.now }
 	f.auth.nextRefresh = f.now.Add(localJWTRefreshInterval)
-	f.auth.validUntil = f.now.Add(f.auth.keyLifetime)
+	f.auth.keys.validUntil = f.now.Add(f.auth.keyLifetime)
 	return f
 }
 
-func signLocalJWT(t *testing.T, key any, id string, c localJWTClaims) string {
+func signLocalJWT(t testing.TB, key any, id string, c localJWTClaims) string {
 	t.Helper()
 	algorithm := jose.ES256
 	switch key.(type) {
@@ -294,6 +294,9 @@ func TestLocalJWTRejectsBeforeInitialSync(t *testing.T) {
 func TestLocalJWTKeyRotationAndRefreshFailures(t *testing.T) {
 	f := newLocalJWTFixture(t, 5*time.Minute)
 	old := signLocalJWT(t, f.key, "first", f.claims)
+	if _, err := f.auth.Authenticate(bearerContext(old)); err != nil {
+		t.Fatal(err)
+	}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -374,6 +377,50 @@ func TestLocalJWTInitializationFailsWithoutSigningKeys(t *testing.T) {
 	}
 }
 
+func TestLocalJWTCachedTokenExpiresBeforeKeySet(t *testing.T) {
+	f := newLocalJWTFixture(t, 5*time.Minute)
+	f.claims.Expiry = jwt.NewNumericDate(f.now.Add(time.Minute))
+	ctx := bearerContext(signLocalJWT(t, f.key, "first", f.claims))
+	if _, err := f.auth.Authenticate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.claims.Expiry.Time()
+	if _, err := f.auth.Authenticate(ctx); err == nil {
+		t.Fatal("expired token accepted while signing keys remained valid")
+	}
+}
+
+func BenchmarkLocalJWTRepeatedToken(b *testing.B) {
+	for _, algorithm := range []string{"RS256", "ES256"} {
+		b.Run(algorithm, func(b *testing.B) {
+			f := newLocalJWTFixture(b, 5*time.Minute)
+			var key any = f.key
+			kid := "first"
+			if algorithm == "RS256" {
+				rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+				if err != nil {
+					b.Fatal(err)
+				}
+				key, kid = rsaKey, "second"
+				f.mu.Lock()
+				f.keys = jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &rsaKey.PublicKey, KeyID: kid, Algorithm: algorithm, Use: "sig"}}}
+				f.mu.Unlock()
+				f.now = f.now.Add(localJWTRefreshInterval)
+			}
+			ctx := bearerContext(signLocalJWT(b, key, kid, f.claims))
+			if _, err := f.auth.Authenticate(ctx); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := f.auth.Authenticate(ctx); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestLocalJWTUsesUnexpiredKeysDuringAPIOutage(t *testing.T) {
 	f := newLocalJWTFixture(t, 5*time.Minute)
 	token := signLocalJWT(t, f.key, "first", f.claims)
@@ -415,7 +462,7 @@ func TestLocalJWTConfiguredKeyLifetime(t *testing.T) {
 	if _, err := f.auth.Authenticate(bearerContext(token)); err != nil {
 		t.Fatalf("cache refresh did not recover: %v", err)
 	}
-	if got := f.auth.validUntil.Sub(f.now); got != time.Hour {
+	if got := f.auth.keys.validUntil.Sub(f.now); got != time.Hour {
 		t.Fatalf("refreshed key lifetime = %s, want 1h", got)
 	}
 }

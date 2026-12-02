@@ -15,9 +15,16 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"maps"
+	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	sandboxv1 "github.com/openkruise/agentio/api/sandbox/v1"
+	"github.com/openkruise/agentio/pkg/compiler"
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/registry"
@@ -30,10 +37,16 @@ import (
 // Option adjusts one integration seam at construction.
 type Option func(*composition)
 
+type discoveryScopes struct {
+	ads     xds.ScopeFunc
+	sandbox xds.PeerScopeFunc
+}
+
 type composition struct {
+	sandboxLookup                xds.SandboxLookup
 	sourceCollectionTransforms   []SourceCollectionsTransform
 	authenticators               []attestation.Authenticator
-	scopeFuncs                   xds.ScopeFuncs
+	scopeFuncs                   map[model.Attestation]discoveryScopes
 	delegatedIdentityAuthorizers attestation.DelegatedIdentityAuthorizers
 	domainSigner                 *mitm.DomainSignerSource
 }
@@ -72,17 +85,70 @@ func WithTrafficPolicySource(c krt.Collection[model.TrafficPolicy]) Option {
 	})
 }
 
+// SandboxSource reads current bindings by name and policy inputs by immutable
+// instance UID. A nil result means the source has no such binding or instance.
+type SandboxSource interface {
+	LookupSandbox(ctx context.Context, scope model.ClientScope, name string) (*sandboxv1.SandboxBinding, error)
+	// The returned row identifies the instance through SourceIdentity.UID. A
+	// live instance with no inline policy returns a row with nil Policies.
+	// The optional revision identifies the policy inputs used for this read.
+	LookupSandboxPolicy(ctx context.Context, scope model.ClientScope, instanceUID string) (*model.Sandbox, string, error)
+}
+
+type compiledSandboxLookup struct {
+	SandboxSource
+}
+
+func (l compiledSandboxLookup) LookupSandboxPolicy(
+	ctx context.Context,
+	scope model.ClientScope,
+	instanceUID, policyRevision string,
+) (*sandboxv1.GetSandboxPolicyResponse, error) {
+	sandbox, revision, err := l.SandboxSource.LookupSandboxPolicy(ctx, scope, instanceUID)
+	if err != nil || sandbox == nil {
+		return nil, err
+	}
+	if sandbox.SourceIdentity.UID != instanceUID {
+		return nil, status.Errorf(codes.FailedPrecondition, "policy source returned a different Sandbox instance for %q", instanceUID)
+	}
+	if policyRevision != "" && revision != policyRevision {
+		return nil, status.Error(codes.FailedPrecondition, "Sandbox policy revision changed")
+	}
+	payload, err := compiler.CompileSandboxPayload(*sandbox)
+	if err != nil {
+		return nil, status.Errorf(codes.FailedPrecondition, "compile Sandbox policy %q: %v", instanceUID, err)
+	}
+	return &sandboxv1.GetSandboxPolicyResponse{Extensions: payload.Extensions, PolicyRevision: revision}, nil
+}
+
+// WithQueryOnlySandboxSource serves Sandboxes exclusively from an external
+// source through the binding and policy RPCs. It preserves Kruise identity,
+// suppresses the Sandbox informer, and keeps Sandbox ADS subscriptions empty.
+// A positive ttl caches compiled policies per scope, instance and revision.
+// Bindings are read on every call. Requires features.SandboxMode.
+func WithQueryOnlySandboxSource(source SandboxSource, ttl time.Duration) Option {
+	return func(cmp *composition) {
+		cmp.sandboxLookup = newSandboxLookup(source, ttl)
+	}
+}
+
 func WithAuthenticator(a attestation.Authenticator) Option {
 	return func(cmp *composition) { cmp.authenticators = append(cmp.authenticators, a) }
 }
 
-// WithScopeFunc registers or overrides one attestation's scope construction.
+// WithScopeFunc registers an ADS resolver. Sandbox RPCs for this attestation
+// require a peer resolver registered through WithDiscoveryScopes.
 func WithScopeFunc(at model.Attestation, fn xds.ScopeFunc) Option {
+	return WithDiscoveryScopes(at, fn, nil)
+}
+
+// WithDiscoveryScopes registers both resolvers for an attestation. Only ADS supplies a Node.
+func WithDiscoveryScopes(at model.Attestation, ads xds.ScopeFunc, sandbox xds.PeerScopeFunc) Option {
 	return func(cmp *composition) {
 		if cmp.scopeFuncs == nil {
-			cmp.scopeFuncs = xds.ScopeFuncs{}
+			cmp.scopeFuncs = make(map[model.Attestation]discoveryScopes)
 		}
-		cmp.scopeFuncs[at] = fn
+		cmp.scopeFuncs[at] = discoveryScopes{ads: ads, sandbox: sandbox}
 	}
 }
 
@@ -169,10 +235,12 @@ func mergeAuthenticators(
 	return merged
 }
 
-func mergeScopeFuncs(defaults, overrides xds.ScopeFuncs) (xds.ScopeFuncs, error) {
+func mergeScopeFuncs(defaults xds.ScopeFuncs, overrides map[model.Attestation]discoveryScopes) (xds.ScopeFuncs, error) {
 	merged := make(xds.ScopeFuncs, len(defaults)+len(overrides))
 	maps.Copy(merged, defaults)
-	maps.Copy(merged, overrides)
+	for at, scopes := range overrides {
+		merged[at] = scopes.ads
+	}
 	for attestation, fn := range merged {
 		if fn == nil {
 			return nil, fmt.Errorf("nil scope function registered for attestation %q", attestation)
@@ -182,6 +250,22 @@ func mergeScopeFuncs(defaults, overrides xds.ScopeFuncs) (xds.ScopeFuncs, error)
 		return nil, fmt.Errorf("composition requires a scope function for attestation %q", model.AttestationKubernetes)
 	}
 	return merged, nil
+}
+
+// An ADS-only override disables Sandbox queries for the same attestation.
+func (c composition) sandboxQueryScope(kubernetes xds.PeerScopeFunc) xds.PeerScopeFunc {
+	return func(peer model.PeerIdentity) (model.ClientScope, error) {
+		var resolve xds.PeerScopeFunc
+		if registered, ok := c.scopeFuncs[peer.AttestedBy]; ok {
+			resolve = registered.sandbox
+		} else if peer.AttestedBy == model.AttestationKubernetes {
+			resolve = kubernetes
+		}
+		if resolve == nil {
+			return model.ClientScope{}, fmt.Errorf("no Sandbox query scope function is registered for attestation %q", peer.AttestedBy)
+		}
+		return resolve(peer)
+	}
 }
 
 func mergeDelegatedAuthorizers(

@@ -305,7 +305,11 @@ func run() error {
 		demandProfiles = profilestore.NewXDSStore()
 		profileSource = xdsstore.NewProfileSource(demandProfiles.ObserveAdmission, ctx.Done())
 	}
-	xds, conn, err := newEgressXDS(registrations, profileSource)
+	xds, nativeStore, conn, err := newEgressXDS(
+		registrations,
+		profileSource,
+		demandcache.Config{IdleTTL: *xdsCacheIdleTTL, MaxEntries: *xdsCacheMaxEntries},
+	)
 	if err != nil {
 		return err
 	}
@@ -314,13 +318,6 @@ func run() error {
 			setupLog.Error(err, "close xDS connection")
 		}
 	}()
-	nativeStore, err := xdsstore.NewCached(
-		xds,
-		demandcache.Config{IdleTTL: *xdsCacheIdleTTL, MaxEntries: *xdsCacheMaxEntries},
-	)
-	if err != nil {
-		return err
-	}
 	resourceStore := resourcestore.NewAggregate(nativeStore)
 	metrics.Registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "agentio_epe_demand_cache_entries",
