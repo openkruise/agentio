@@ -235,17 +235,21 @@ func TestSimulationMatchClausesAndBypass(t *testing.T) {
 	}
 
 	type decision struct {
-		clause                  int
-		shared, inline, outcome string
-		status                  int
+		clause  int
+		shared  string
+		inline  string
+		outcome string
+		status  int
 	}
 	const baseURL = "https://api.example.test:8443"
 	headers := map[string]string{"X-Client": "console"}
 	fallback := decision{-1, "notMatched", "blocked", "blocked", http.StatusForbidden}
 	for _, tc := range []struct {
-		name, url, destination string
-		headers                map[string]string
-		want                   decision
+		name        string
+		url         string
+		destination string
+		headers     map[string]string
+		want        decision
 	}{
 		{"first of two matching clauses wins", baseURL + "/health?view=summary", "", headers,
 			decision{0, "bypass", "skipped", "bypass", 0}},

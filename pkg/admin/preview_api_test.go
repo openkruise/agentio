@@ -127,7 +127,9 @@ func TestPreviewTrafficPolicyCoverage(t *testing.T) {
 	const blue = `{"matchLabels":{"team":"blue"}}`
 	pod := func(ns, name, app, team string) metav1.PartialObjectMetadata {
 		return metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{
-			Namespace: ns, Name: name, Labels: map[string]string{"app": app, "team": team},
+			Namespace: ns,
+			Name:      name,
+			Labels:    map[string]string{"app": app, "team": team},
 		}}
 	}
 	local := []metav1.PartialObjectMetadata{
@@ -137,9 +139,11 @@ func TestPreviewTrafficPolicyCoverage(t *testing.T) {
 		pod("agentio-system", "canary", "worker", "green"),
 	}
 	for _, tc := range []struct {
-		name, before, after string
-		clusterWide         bool
-		rows                []string
+		name        string
+		before      string
+		after       string
+		clusterWide bool
+		rows        []string
 	}{
 		{"new policy", "", workers, false, []string{"agentio-system/canary=added", "agentio-system/runner=added"}},
 		{"no matching pods", "", `{"matchLabels":{"app":"archiver"}}`, false, nil},
@@ -228,8 +232,11 @@ spec:
 
 func TestPreviewInvalidTrafficPolicySkipsCoverage(t *testing.T) {
 	for _, tc := range []struct {
-		name, spec, path, message string
-		line                      int
+		name    string
+		spec    string
+		path    string
+		message string
+		line    int
 	}{
 		{"CRD requires a direction", "  selector: {}\n", "spec", "at least one of ingress or egress", 4},
 		{"invalid peer CIDR", `  selector: {}
