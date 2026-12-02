@@ -47,7 +47,7 @@ func (s *Signer) Kind() tokentransform.CredentialKind { return tokentransform.Cr
 
 // WantsBody is the pre-claim probe: an undetectable scheme makes the
 // request ineligible (resolved through FailStrategy by the filter); a
-// body-consuming scheme (V1-RPC POST) defers signing to the body phase.
+// request needing a payload digest or form fields defers signing to the body phase.
 func (s *Signer) WantsBody(st *filter.Stream) (bool, error) {
 	snap := snapshotFromStream(st)
 	version := sign.Detect(snap)
@@ -73,7 +73,7 @@ func (s *Signer) Sign(
 		return nil, fmt.Errorf("aliyunsts: cannot detect Aliyun signature version on this request")
 	}
 	if sign.NeedsBody(version, snap.Method, snap.Headers) {
-		if len(body) == 0 {
+		if version == sign.SignatureV1RPC && len(body) == 0 {
 			return nil, fmt.Errorf("aliyunsts: V1-RPC POST requires request body, but body was not delivered")
 		}
 		snap.Body = body
@@ -86,8 +86,8 @@ func (s *Signer) Sign(
 	if err != nil {
 		return nil, fmt.Errorf("aliyunsts: resign: %w", err)
 	}
-	if version == sign.SignatureSLSV1 {
-		log.FromContext(ctx).V(logging.DEBUG).Info("SLS V1 request re-signed")
+	if version == sign.SignatureSLSV1 || version == sign.SignatureSLSV4 {
+		log.FromContext(ctx).V(logging.DEBUG).Info("SLS request re-signed", "signatureVersion", version.String())
 	}
 	return buildMutations(res), nil
 }

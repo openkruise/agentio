@@ -17,8 +17,11 @@ package sign
 import (
 	"crypto/hmac"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"hash"
 	"maps"
 	"net/url"
 	"slices"
@@ -32,8 +35,14 @@ func signSLSV1(req *RequestSnapshot, t Triplet) (*ResignResult, error) {
 
 	signed := *req
 	signed.Headers = lowerHeaderKeys(req.Headers)
-	if signed.Headers["x-log-signaturemethod"] != "hmac-sha1" {
-		return nil, errors.New("slsv1: expected x-log-signaturemethod hmac-sha1")
+	var newHash func() hash.Hash
+	switch method := signed.Headers["x-log-signaturemethod"]; method {
+	case "hmac-sha1":
+		newHash = sha1.New
+	case "hmac-sha256":
+		newHash = sha256.New
+	default:
+		return nil, fmt.Errorf("slsv1: unsupported x-log-signaturemethod %q", method)
 	}
 	date := signed.Headers["date"]
 	if date == "" {
@@ -81,7 +90,7 @@ func signSLSV1(req *RequestSnapshot, t Triplet) (*ResignResult, error) {
 		date,
 		headers + resource,
 	}, "\n")
-	mac := hmac.New(sha1.New, []byte(t.AccessKeySecret))
+	mac := hmac.New(newHash, []byte(t.AccessKeySecret))
 	mac.Write([]byte(stringToSign))
 	signature := base64.StdEncoding.EncodeToString(mac.Sum(nil))
 

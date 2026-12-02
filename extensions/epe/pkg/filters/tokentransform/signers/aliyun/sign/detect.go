@@ -19,7 +19,7 @@ import (
 )
 
 // Detect identifies the Aliyun signature scheme used to sign req. It
-// inspects the Authorization header first (covers V3, V1-ROA, OSS V4, SLS V1)
+// inspects the Authorization header first (covers V3, V1-ROA, OSS V4, SLS V1/V4)
 // then falls back to query-string heuristics (V1-RPC). Returns
 // SignatureUnknown when no scheme is recognised; the caller is expected
 // to apply its FailStrategy.
@@ -36,14 +36,18 @@ func Detect(req *RequestSnapshot) SignatureVersion {
 		return SignatureOSSV4
 	case strings.HasPrefix(authz, "acs ") && strings.Contains(authz, ":"):
 		return SignatureV1ROA
-	case strings.HasPrefix(authz, slsV1AuthorizationPrefix):
+	case strings.HasPrefix(authz, slsV1AuthorizationPrefix) || strings.HasPrefix(authz, slsV4Algorithm+" "):
 		host := strings.ToLower(strings.TrimSuffix(req.Host, "."))
 		subdomain, slsHost := strings.CutSuffix(host, ".log.aliyuncs.com")
-		ak, signature, _ := strings.Cut(authz[len(slsV1AuthorizationPrefix):], ":")
-		if slsHost && subdomain != "" && ak != "" && signature != "" {
-			return SignatureSLSV1
+		if slsHost && subdomain != "" {
+			if strings.HasPrefix(authz, slsV4Algorithm+" ") {
+				return SignatureSLSV4
+			}
+			ak, signature, _ := strings.Cut(authz[len(slsV1AuthorizationPrefix):], ":")
+			if ak != "" && signature != "" {
+				return SignatureSLSV1
+			}
 		}
-		return SignatureUnknown
 	}
 
 	if req.RawQuery != "" {
@@ -61,7 +65,7 @@ func Detect(req *RequestSnapshot) SignatureVersion {
 // NeedsBody reports whether the given signature version requires the
 // request body to recompute the signature.
 //
-// Only V1-RPC POST with a non-empty application/x-www-form-urlencoded
+// V1-RPC POST with a non-empty application/x-www-form-urlencoded
 // body genuinely needs the body. The aliyun CLI and the V1 Go SDK
 // (Core/1.63.x), used by many products such as ECS / VPC / RAM, place
 // the full parameter set (including Signature) in the query string and
@@ -73,9 +77,15 @@ func Detect(req *RequestSnapshot) SignatureVersion {
 // may not result in any body message. Requiring body delivery there
 // would silently block re-signing on every such request.
 //
-// A nil headers map is treated as "no body" so callers don't have to
-// special-case it.
+// SLS V4 needs body delivery when a payload is possible and the client omitted its digest.
 func NeedsBody(v SignatureVersion, method string, headers map[string]string) bool {
+	if v == SignatureSLSV4 {
+		if headers[slsV4PayloadHeader] != "" || headers["content-length"] == "0" {
+			return false
+		}
+		return headers["content-length"] != "" || headers["transfer-encoding"] != "" ||
+			(method != "GET" && method != "HEAD")
+	}
 	if v != SignatureV1RPC || !strings.EqualFold(method, "POST") {
 		return false
 	}
