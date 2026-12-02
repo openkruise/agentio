@@ -26,6 +26,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 
 	security "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/pkg/diagnosis"
@@ -212,6 +213,69 @@ func TestSimulationDoesNotExecuteCallout(t *testing.T) {
 	)
 	if err != nil || view.report.Policies[0].Available || view.simulate(req, "").Outcome != "missingReference" {
 		t.Fatal("different policy UID was accepted")
+	}
+}
+
+func TestSimulationMatchClausesAndBypass(t *testing.T) {
+	shared := snapshotResource(t, "GlobalSecurityProfile", "platform", "platform-uid", `{"rules":[{
+		"name":"fast-read","actions":{"bypass":true},"match":[
+			{"domains":["api.example.test"],"methods":["GET"],"paths":[{"type":"Exact","value":"/health"}]},
+			{"domains":["api.example.test"],"methods":["GET"],"ports":[8443],
+			 "headers":[{"name":"x-client","value":"console"}],"queryParams":[{"name":"view","value":"summary"}]}
+		]}]}`)
+	inline := snapshotResource(t, "Sandbox", "analysis", "inline-uid", `{"rules":[{
+		"name":"guard","match":[{"domains":["api.example.test"]}],"actions":{"block":{}}}]}`)
+	inline.SandboxUID = "analysis-uid"
+	view, err := prepareInspection(diagnosis.Snapshot{
+		Sandbox:  diagnosis.Sandbox{Target: "workload", State: "published"},
+		Policies: []diagnosis.Resource{shared, inline},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type decision struct {
+		clause                  int
+		shared, inline, outcome string
+		status                  int
+	}
+	const baseURL = "https://api.example.test:8443"
+	headers := map[string]string{"X-Client": "console"}
+	fallback := decision{-1, "notMatched", "blocked", "blocked", http.StatusForbidden}
+	for _, tc := range []struct {
+		name, url, destination string
+		headers                map[string]string
+		want                   decision
+	}{
+		{"first of two matching clauses wins", baseURL + "/health?view=summary", "", headers,
+			decision{0, "bypass", "skipped", "bypass", 0}},
+		{"second clause uses original destination port", "https://api.example.test/reports?view=summary",
+			"192.0.2.10:8443", headers, decision{1, "bypass", "skipped", "bypass", 0}},
+		{"missing header", baseURL + "/reports?view=summary", "", nil, fallback},
+		{"different query value", baseURL + "/reports?view=detail", "", headers, fallback},
+		{"destination port overrides URL port", baseURL + "/reports?view=summary", "192.0.2.10:443", headers, fallback},
+		{"unmatched host", "https://other.example.test:8443/health?view=summary", "", headers,
+			decision{-1, "notMatched", "notMatched", "destinationAuthorization", 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			flow := simulationRequest{Method: "GET", URL: tc.url, Destination: tc.destination, Headers: tc.headers}
+			req, err := flow.httpRequest(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			trace := view.simulate(req, inline.SandboxUID)
+			if len(trace.Steps) != 2 {
+				t.Fatalf("unexpected trace: %+v", trace)
+			}
+			first, second := trace.Steps[0], trace.Steps[1]
+			if first.Policy != 0 || first.Rule != "fast-read" || second.Policy != 1 || second.Rule != "guard" {
+				t.Fatalf("unexpected evaluation order: %+v", trace.Steps)
+			}
+			got := decision{ptr.Deref(first.Match, -1), first.Outcome, second.Outcome, trace.Outcome, trace.Status}
+			if got != tc.want {
+				t.Errorf("decision = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }
 
