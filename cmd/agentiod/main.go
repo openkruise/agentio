@@ -74,7 +74,7 @@ func parseFlags(args []string) (server.Options, envdoc.Flags, error) {
 
 	flags := flag.NewFlagSet("agentiod", flag.ContinueOnError)
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "Usage: agentiod [flags] | agentiod admin [flags]")
+		fmt.Fprintln(os.Stderr, "Usage: agentiod [flags] | agentiod admin [flags]")
 		flags.PrintDefaults()
 	}
 	flags.StringVar(&options.DiscoveryAddress, "discovery-address", options.DiscoveryAddress,
