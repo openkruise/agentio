@@ -38,6 +38,8 @@ Open **Policy preview** to paste a single policy manifest, or use **Copy to prev
 
 The preview uses the draft’s kind, namespace and name to look up the existing policy. A new identity shows matching Pods. For an existing identity, the preview compares the stored selector and draft selector against the same Pod metadata list and reports added, removed and retained Pods. Coverage is a label-based estimate at analysis time. Drafts stay in the browser and the analysis request; the workbench only reads Kubernetes.
 
+The report workload example includes sample manifests and a script that checks ten HTTP traces and three draft previews. [Run the workbench examples](../../manifests/examples/policy-workbench/README.md)
+
 ## Run locally
 
 ```sh

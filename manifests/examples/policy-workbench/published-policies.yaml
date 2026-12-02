@@ -1,0 +1,87 @@
+apiVersion: agents.kruise.io/v1alpha1
+kind: GlobalSecurityProfile
+metadata:
+  name: report-guardrails
+spec:
+  priority: 5
+  selector:
+    matchLabels: {suite: report-lab}
+    matchExpressions:
+      - {key: role, operator: In, values: [reporter, archive]}
+  rules:
+    - name: deny-export-delete
+      match:
+        - domains: [reports.example.test]
+          methods: [DELETE]
+          paths: [{type: Prefix, value: /exports/}]
+      actions:
+        block: {statusCode: 403, body: "Published exports are read-only."}
+---
+apiVersion: agents.kruise.io/v1alpha1
+kind: SecurityProfile
+metadata:
+  namespace: policy-lab
+  name: report-reads
+spec:
+  priority: 20
+  selector:
+    matchLabels: {suite: report-lab, role: reporter}
+  rules:
+    - name: allow-summary
+      match:
+        - domains: [reports.example.test]
+          methods: [GET]
+          paths: [{type: Exact, value: /healthz}]
+        - domains: [reports.example.test]
+          methods: [GET]
+          paths: [{type: Prefix, value: /reports/}]
+          ports: [8443]
+          headers: [{name: x-report-client, value: console}]
+          queryParams: [{name: view, value: summary}]
+      actions: {bypass: true}
+---
+apiVersion: agents.kruise.io/v1alpha1
+kind: TrafficPolicy
+metadata:
+  namespace: policy-lab
+  name: report-egress
+spec:
+  priority: 60
+  selector:
+    matchLabels: {suite: report-lab, team: blue}
+  egress:
+    rules:
+      - action: allow
+        to: [{cidr: 192.0.2.0/24}]
+        ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 8443}]
+      - action: reject
+        to: [{cidr: 198.51.100.0/24}]
+        ports: [{protocol: TCP, port: 9000, endPort: 9010}]
+---
+apiVersion: agents.kruise.io/v1alpha1
+kind: Sandbox
+metadata:
+  namespace: policy-lab
+  name: report-review
+  annotations:
+    agents.kruise.io/security-profile: |
+      {
+        "rules": [
+          {
+            "name": "stamp-report",
+            "match": [{"domains": ["reports.example.test"], "methods": ["GET"], "paths": [{"type": "Prefix", "value": "/reports/"}]}],
+            "actions": {"headerManipulation": {"set": [{"name": "x-review-lane", "value": "sandbox"}]}}
+          },
+          {
+            "name": "lock-detail",
+            "match": [{"domains": ["reports.example.test"], "methods": ["GET"], "paths": [{"type": "Prefix", "value": "/reports/"}], "queryParams": [{"name": "view", "value": "detail"}]}],
+            "actions": {"block": {"statusCode": 423, "body": "Detailed reports are locked in review."}}
+          },
+          {
+            "name": "summary-precondition",
+            "match": [{"domains": ["reports.example.test"], "methods": ["GET"], "paths": [{"type": "Prefix", "value": "/reports/"}], "queryParams": [{"name": "view", "value": "summary"}]}],
+            "actions": {"block": {"statusCode": 412, "body": "Summary request did not meet review conditions."}}
+          }
+        ]
+      }
+spec: {}
