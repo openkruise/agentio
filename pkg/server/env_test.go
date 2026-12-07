@@ -252,7 +252,6 @@ func TestPrintEnvironmentListsRegisteredVariables(t *testing.T) {
 		"AGENTIO_CONFIGMAP_NAME",
 		"AGENTIO_ENABLE_DEBUG_ON_HTTP",
 		"AGENTIO_PRIMARY_CONFIGMAP_NAME",
-		"AGENTIO_KRT_DEBOUNCE",
 		"AGENTIO_CA_SECRET_NAME",
 		"AGENTIO_MITM_CA_SECRET_NAMESPACE",
 		"AGENTIO_GATEWAY_CONNECT_TIMEOUT",
@@ -275,6 +274,8 @@ func TestPrintEnvironmentListsRegisteredVariables(t *testing.T) {
 		t.Fatalf("environment help contains a removed Pilot dependency:\n%s", body)
 	}
 	for _, removed := range []string{
+		"AGENTIO_KRT_DEBOUNCE",
+		"AGENTIO_KRT_DEBOUNCE_MAX",
 		"AGENTIO_SANDBOX_RUNTIMES",
 		"CA_TRUSTED_NODE_ACCOUNTS",
 		"ENABLE_DEBUG_ON_HTTP",

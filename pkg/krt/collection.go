@@ -837,10 +837,6 @@ func newManyCollection[I, O any](
 		onPrimaryInputEventHandler: onPrimaryInputEventHandler,
 		debugger:                   opts.debugger,
 	}
-	if opts.debounceInterval > 0 {
-		h.eventHandlers.WithDebounce(opts.debounceInterval, opts.debounceMaxInterval, opts.stop)
-	}
-
 	if opts.metadata != nil {
 		h.metadata = opts.metadata
 	}

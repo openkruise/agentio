@@ -41,11 +41,11 @@ func TestValidateDomains(t *testing.T) {
 		wantErr string
 	}{
 		{
-			name: "xds",
+			name: "push debounce",
 			mutate: func(t *testing.T) {
-				test.SetForTest(t, &KRTDebounceAfter, time.Duration(0))
+				test.SetForTest(t, &PushDebounceMax, time.Duration(0))
 			},
-			wantErr: "KRT debounce quiet period",
+			wantErr: "push debounce maximum wait",
 		},
 		{
 			name: "xds max server connection age",
@@ -139,11 +139,11 @@ func TestValidateAllowsTokenReviewAuthentication(t *testing.T) {
 
 func TestValidatePreservesFirstErrorOrder(t *testing.T) {
 	setValidFeatures(t)
-	test.SetForTest(t, &KRTDebounceAfter, time.Duration(0))
+	test.SetForTest(t, &PushDebounceAfter, -time.Millisecond)
 	test.SetForTest(t, &GatewayConnectTimeout, time.Duration(0))
 
-	if err := Validate(); err == nil || !strings.Contains(err.Error(), "KRT debounce quiet period") {
-		t.Fatalf("Validate() error = %v, want KRT validation before networking validation", err)
+	if err := Validate(); err == nil || !strings.Contains(err.Error(), "push debounce quiet period") {
+		t.Fatalf("Validate() error = %v, want xDS validation before networking validation", err)
 	}
 }
 
@@ -220,8 +220,6 @@ func setValidFeatures(t *testing.T) {
 	t.Helper()
 	test.SetForTest(t, &KubernetesAPIQPS, 80)
 	test.SetForTest(t, &KubernetesAPIBurst, 160)
-	test.SetForTest(t, &KRTDebounceAfter, time.Millisecond)
-	test.SetForTest(t, &KRTDebounceMax, 2*time.Millisecond)
 	test.SetForTest(t, &PushDebounceAfter, time.Millisecond)
 	test.SetForTest(t, &PushDebounceMax, 2*time.Millisecond)
 	test.SetForTest(t, &PushConcurrency, 1)

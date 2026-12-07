@@ -17,37 +17,33 @@ package registry
 import (
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
-func TestSourceLookupDoesNotWaitForEvents(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		objects := krt.NewMutableCollection[model.Sandbox](nil, nil,
-			krt.WithStop(t.Context().Done()), krt.WithDebounce(time.Second, time.Second))
-		source := NewSource(objects.AsCollection())
-		key := model.ResourceKey{TypeURL: model.SandboxType, Name: "kruise:example"}
-		sandbox := model.Sandbox{
-			UID:            "kruise:example",
-			Namespace:      "demo",
-			SourceIdentity: model.SourceIdentity{UID: "uid"},
-		}
-		objects.UpdateObject(sandbox)
-		if got, found := source.Registry.Lookup(key); !found || got != sandbox.SourceIdentity {
-			t.Fatalf("source missing before event delivery: %v, %v", got, found)
-		}
-		sandbox.SourceIdentity.UID = "replacement"
-		objects.UpdateObject(sandbox)
-		if got, found := source.Registry.Lookup(key); !found || got != sandbox.SourceIdentity {
-			t.Fatalf("source identity lagged behind input: %v, %v", got, found)
-		}
-		objects.DeleteObject(sandbox.ResourceName())
-		if _, found := source.Registry.Lookup(key); found {
-			t.Fatal("deleted source still present before event delivery")
-		}
-	})
+func TestSourceLookupTracksCollectionState(t *testing.T) {
+	objects := krt.NewMutableCollection[model.Sandbox](nil, nil, krt.WithStop(t.Context().Done()))
+	source := NewSource(objects.AsCollection())
+	key := model.ResourceKey{TypeURL: model.SandboxType, Name: "kruise:example"}
+	sandbox := model.Sandbox{
+		UID:            "kruise:example",
+		Namespace:      "demo",
+		SourceIdentity: model.SourceIdentity{UID: "uid"},
+	}
+	objects.UpdateObject(sandbox)
+	if got, found := source.Registry.Lookup(key); !found || got != sandbox.SourceIdentity {
+		t.Fatalf("source missing after add: %v, %v", got, found)
+	}
+	sandbox.SourceIdentity.UID = "replacement"
+	objects.UpdateObject(sandbox)
+	if got, found := source.Registry.Lookup(key); !found || got != sandbox.SourceIdentity {
+		t.Fatalf("source identity lagged behind input: %v, %v", got, found)
+	}
+	objects.DeleteObject(sandbox.ResourceName())
+	if _, found := source.Registry.Lookup(key); found {
+		t.Fatal("deleted source still present")
+	}
 }
 
 func TestSourceInitialStateCannotRetainDeletedObjects(t *testing.T) {

@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"time"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/policy/securityprofile"
@@ -44,6 +45,7 @@ import (
 
 	"github.com/go-logr/logr"
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
+	"istio.io/istio/pkg/env"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -54,6 +56,17 @@ import (
 )
 
 var (
+	profileDebounceAfter = env.Register(
+		"AGENTIO_KRT_DEBOUNCE",
+		200*time.Millisecond,
+		"Quiet period before EPE publishes compiled Kubernetes profiles. Zero disables the window.",
+	).Get()
+	profileDebounceMax = env.Register(
+		"AGENTIO_KRT_DEBOUNCE_MAX",
+		time.Second,
+		"Maximum wait to publish compiled Kubernetes profiles during continuous updates in EPE.",
+	).Get()
+
 	securityProfileGVR = schema.GroupVersionResource{
 		Group:    "agents.kruise.io",
 		Version:  "v1alpha1",
@@ -141,18 +154,21 @@ func NewCollection(
 		collections = append(collections, profiles.Collection)
 	}
 
-	// Debounce derived informer events so the store copies its snapshot once per batch.
 	prepared := krt.JoinCollection(collections, opts.WithName("PreparedProfiles")...)
-	profiles.Collection = inputCollection(prepared, configMaps,
-		append(opts.WithName("CompiledProfiles"),
-			krt.WithDebounce(features.KRTDebounceAfter, features.KRTDebounceMax))...)
+	profiles.Collection = inputCollection(prepared, configMaps, opts.WithName("CompiledProfiles")...)
+	profiles.stop = stop
+	profiles.debounceAfter = profileDebounceAfter
+	profiles.debounceMax = profileDebounceMax
 	return profiles
 }
 
 // Collection keeps source discovery beside its asynchronous policy projection.
 type Collection struct {
 	registry.Source[securityprofile.Profile]
-	sandbox func(context.Context, subject.Subject) (sandboxSource, bool, error)
+	sandbox       func(context.Context, subject.Subject) (sandboxSource, bool, error)
+	stop          <-chan struct{}
+	debounceAfter time.Duration
+	debounceMax   time.Duration
 }
 
 // register couples derived publications and source invalidations for the store's lifetime.
@@ -162,7 +178,7 @@ func (c *Collection) register(
 ) krt.HandlerRegistration {
 	unregisterDeletes := c.Registry.RegisterDeletes(notify)
 	return profileRegistration{
-		HandlerRegistration: c.RegisterBatch(publish, true),
+		HandlerRegistration: c.registerPublication(publish),
 		unregisterDeletes:   unregisterDeletes,
 	}
 }
