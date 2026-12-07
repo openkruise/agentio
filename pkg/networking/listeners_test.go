@@ -81,8 +81,9 @@ func TestGatewayHTTP10(t *testing.T) {
 					if name == MainInternal {
 						matcher = matcher.GetOnNoMatch().GetMatcher()
 					}
-					if chain := matcher.GetMatcherTree().GetExactMatchMap().GetMap()["'http/1.0'"].
-						GetAction().GetName(); chain != forwardHTTPChain {
+					if chain := ordinaryHTTPAction(
+						matcher.GetMatcherTree().GetExactMatchMap().GetMap()["'http/1.0'"],
+					); chain != forwardHTTPChain {
 						t.Errorf(
 							"legacy=%v listener=%s: HTTP/1.0 routes to %q, want HTTP enforcement",
 							legacy,
@@ -214,7 +215,7 @@ func TestGatewayForwardProxyConnectSemantics(t *testing.T) {
 		TLSConnectOriginate: "tls_proxy_originate",
 	} {
 		for _, virtualHost := range routes[routeName].GetVirtualHosts() {
-			got := virtualHost.GetRoutes()
+			got := ordinaryRoutes(virtualHost)
 			if len(got) != 2 || got[0].GetName() != "sandbox-connect" || got[1].GetName() != "default" {
 				t.Fatalf("route %s virtual host %s routes = %+v", routeName, virtualHost.GetName(), got)
 			}
@@ -355,6 +356,7 @@ func TestBuildWithoutSNITrafficPolicyUsesProtocolMatcher(t *testing.T) {
 		forwardTCPChain,
 		forwardTLSChain,
 		sniDenyChain,
+		NativeProxySNIChain,
 	}; !equalStrings(
 		gotChains,
 		want,
@@ -737,8 +739,10 @@ func TestSNIValidationUsesRustActions(t *testing.T) {
 			}
 			findFilterChain(t, internal, sniDenyChain)
 			if enabled {
-				if module.Value.Fields["filter_config"] != nil {
-					t.Fatal("enabled policy uses the default listener config")
+				settings := module.Value.Fields["filter_config"].GetStructValue().Fields["value"].GetStructValue()
+				if !settings.Fields["policy_enabled"].GetBoolValue() ||
+					!settings.Fields["native_proxy"].GetBoolValue() {
+					t.Fatal("enabled SNI policy must support proxy rules")
 				}
 			} else {
 				settings := module.Value.Fields["filter_config"].GetStructValue().Fields["value"].GetStructValue()

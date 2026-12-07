@@ -257,9 +257,15 @@ func (x *SniTrafficPolicy) GetRules() []*SniRule {
 }
 
 type SniRule struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Match         *SniMatch              `protobuf:"bytes,1,opt,name=match,proto3" json:"match,omitempty"`
-	Action        SniAction              `protobuf:"varint,2,opt,name=action,proto3,enum=agentio.extensions.SniAction" json:"action,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Match  *SniMatch              `protobuf:"bytes,1,opt,name=match,proto3" json:"match,omitempty"`
+	Action SniAction              `protobuf:"varint,2,opt,name=action,proto3,enum=agentio.extensions.SniAction" json:"action,omitempty"`
+	// Requires a native proxy-capable consumer. Never ignore this on passthrough.
+	//
+	// Types that are valid to be assigned to Proxy:
+	//
+	//	*SniRule_ProxyAddress
+	Proxy         isSniRule_Proxy `protobuf_oneof:"proxy"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -308,6 +314,93 @@ func (x *SniRule) GetAction() SniAction {
 	return SniAction_SNI_ACTION_UNSPECIFIED
 }
 
+func (x *SniRule) GetProxy() isSniRule_Proxy {
+	if x != nil {
+		return x.Proxy
+	}
+	return nil
+}
+
+func (x *SniRule) GetProxyAddress() *ProxyAddress {
+	if x != nil {
+		if x, ok := x.Proxy.(*SniRule_ProxyAddress); ok {
+			return x.ProxyAddress
+		}
+	}
+	return nil
+}
+
+type isSniRule_Proxy interface {
+	isSniRule_Proxy()
+}
+
+type SniRule_ProxyAddress struct {
+	ProxyAddress *ProxyAddress `protobuf:"bytes,3,opt,name=proxy_address,json=proxyAddress,proto3,oneof"`
+}
+
+func (*SniRule_ProxyAddress) isSniRule_Proxy() {}
+
+type ProxyAddress struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Host  string                 `protobuf:"bytes,1,opt,name=host,proto3" json:"host,omitempty"`
+	Port  uint32                 `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`
+	// TLS to the proxy, independent of the client's origin TLS handshake.
+	RequireTls    bool `protobuf:"varint,3,opt,name=require_tls,json=requireTls,proto3" json:"require_tls,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProxyAddress) Reset() {
+	*x = ProxyAddress{}
+	mi := &file_api_extensions_v1_snipolicy_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProxyAddress) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProxyAddress) ProtoMessage() {}
+
+func (x *ProxyAddress) ProtoReflect() protoreflect.Message {
+	mi := &file_api_extensions_v1_snipolicy_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProxyAddress.ProtoReflect.Descriptor instead.
+func (*ProxyAddress) Descriptor() ([]byte, []int) {
+	return file_api_extensions_v1_snipolicy_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *ProxyAddress) GetHost() string {
+	if x != nil {
+		return x.Host
+	}
+	return ""
+}
+
+func (x *ProxyAddress) GetPort() uint32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
+}
+
+func (x *ProxyAddress) GetRequireTls() bool {
+	if x != nil {
+		return x.RequireTls
+	}
+	return false
+}
+
 type SniMatch struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Values are ORed. Supported forms are exact names, a leading wildcard,
@@ -322,7 +415,7 @@ type SniMatch struct {
 
 func (x *SniMatch) Reset() {
 	*x = SniMatch{}
-	mi := &file_api_extensions_v1_snipolicy_proto_msgTypes[4]
+	mi := &file_api_extensions_v1_snipolicy_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -334,7 +427,7 @@ func (x *SniMatch) String() string {
 func (*SniMatch) ProtoMessage() {}
 
 func (x *SniMatch) ProtoReflect() protoreflect.Message {
-	mi := &file_api_extensions_v1_snipolicy_proto_msgTypes[4]
+	mi := &file_api_extensions_v1_snipolicy_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -347,7 +440,7 @@ func (x *SniMatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SniMatch.ProtoReflect.Descriptor instead.
 func (*SniMatch) Descriptor() ([]byte, []int) {
-	return file_api_extensions_v1_snipolicy_proto_rawDescGZIP(), []int{4}
+	return file_api_extensions_v1_snipolicy_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *SniMatch) GetSni() []string {
@@ -379,10 +472,17 @@ const file_api_extensions_v1_snipolicy_proto_rawDesc = "" +
 	"\btype_url\x18\x01 \x01(\tR\atypeUrl\x12I\n" +
 	"\tresources\x18\x02 \x03(\v2+.agentio.extensions.PolicyResourceReferenceR\tresources\"E\n" +
 	"\x10SniTrafficPolicy\x121\n" +
-	"\x05rules\x18\x01 \x03(\v2\x1b.agentio.extensions.SniRuleR\x05rules\"t\n" +
+	"\x05rules\x18\x01 \x03(\v2\x1b.agentio.extensions.SniRuleR\x05rules\"\xc6\x01\n" +
 	"\aSniRule\x122\n" +
 	"\x05match\x18\x01 \x01(\v2\x1c.agentio.extensions.SniMatchR\x05match\x125\n" +
-	"\x06action\x18\x02 \x01(\x0e2\x1d.agentio.extensions.SniActionR\x06action\"2\n" +
+	"\x06action\x18\x02 \x01(\x0e2\x1d.agentio.extensions.SniActionR\x06action\x12G\n" +
+	"\rproxy_address\x18\x03 \x01(\v2 .agentio.extensions.ProxyAddressH\x00R\fproxyAddressB\a\n" +
+	"\x05proxy\"W\n" +
+	"\fProxyAddress\x12\x12\n" +
+	"\x04host\x18\x01 \x01(\tR\x04host\x12\x12\n" +
+	"\x04port\x18\x02 \x01(\rR\x04port\x12\x1f\n" +
+	"\vrequire_tls\x18\x03 \x01(\bR\n" +
+	"requireTls\"2\n" +
 	"\bSniMatch\x12\x10\n" +
 	"\x03sni\x18\x01 \x03(\tR\x03sni\x12\x14\n" +
 	"\x05ports\x18\x02 \x03(\rR\x05ports*x\n" +
@@ -405,27 +505,29 @@ func file_api_extensions_v1_snipolicy_proto_rawDescGZIP() []byte {
 }
 
 var file_api_extensions_v1_snipolicy_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_api_extensions_v1_snipolicy_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_api_extensions_v1_snipolicy_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_api_extensions_v1_snipolicy_proto_goTypes = []any{
 	(SniAction)(0),                  // 0: agentio.extensions.SniAction
 	(*PolicyResourceReference)(nil), // 1: agentio.extensions.PolicyResourceReference
 	(*PolicyReference)(nil),         // 2: agentio.extensions.PolicyReference
 	(*SniTrafficPolicy)(nil),        // 3: agentio.extensions.SniTrafficPolicy
 	(*SniRule)(nil),                 // 4: agentio.extensions.SniRule
-	(*SniMatch)(nil),                // 5: agentio.extensions.SniMatch
-	(*any1.Any)(nil),                // 6: google.protobuf.Any
+	(*ProxyAddress)(nil),            // 5: agentio.extensions.ProxyAddress
+	(*SniMatch)(nil),                // 6: agentio.extensions.SniMatch
+	(*any1.Any)(nil),                // 7: google.protobuf.Any
 }
 var file_api_extensions_v1_snipolicy_proto_depIdxs = []int32{
-	6, // 0: agentio.extensions.PolicyResourceReference.extensions:type_name -> google.protobuf.Any
+	7, // 0: agentio.extensions.PolicyResourceReference.extensions:type_name -> google.protobuf.Any
 	1, // 1: agentio.extensions.PolicyReference.resources:type_name -> agentio.extensions.PolicyResourceReference
 	4, // 2: agentio.extensions.SniTrafficPolicy.rules:type_name -> agentio.extensions.SniRule
-	5, // 3: agentio.extensions.SniRule.match:type_name -> agentio.extensions.SniMatch
+	6, // 3: agentio.extensions.SniRule.match:type_name -> agentio.extensions.SniMatch
 	0, // 4: agentio.extensions.SniRule.action:type_name -> agentio.extensions.SniAction
-	5, // [5:5] is the sub-list for method output_type
-	5, // [5:5] is the sub-list for method input_type
-	5, // [5:5] is the sub-list for extension type_name
-	5, // [5:5] is the sub-list for extension extendee
-	0, // [0:5] is the sub-list for field type_name
+	5, // 5: agentio.extensions.SniRule.proxy_address:type_name -> agentio.extensions.ProxyAddress
+	6, // [6:6] is the sub-list for method output_type
+	6, // [6:6] is the sub-list for method input_type
+	6, // [6:6] is the sub-list for extension type_name
+	6, // [6:6] is the sub-list for extension extendee
+	0, // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_api_extensions_v1_snipolicy_proto_init() }
@@ -433,13 +535,16 @@ func file_api_extensions_v1_snipolicy_proto_init() {
 	if File_api_extensions_v1_snipolicy_proto != nil {
 		return
 	}
+	file_api_extensions_v1_snipolicy_proto_msgTypes[3].OneofWrappers = []any{
+		(*SniRule_ProxyAddress)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_extensions_v1_snipolicy_proto_rawDesc), len(file_api_extensions_v1_snipolicy_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   5,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

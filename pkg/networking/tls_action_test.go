@@ -186,7 +186,8 @@ func TestNativeSNIExclusionsOnlyOverrideTermination(t *testing.T) {
 		UnmarshalTo(module); err != nil {
 		t.Fatal(err)
 	}
-	if _, found := module.Value.Fields["filter_config"]; found {
+	settings := module.Value.Fields["filter_config"].GetStructValue().Fields["value"].GetStructValue()
+	if _, found := settings.Fields["tls_exclusions"]; found {
 		t.Fatal("SNI policy module must not receive gateway exclusions")
 	}
 	decision := routingMatcher(internal).GetMatcherTree().GetExactMatchMap().GetMap()["tls"].GetMatcher()

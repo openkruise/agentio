@@ -90,6 +90,29 @@ EPE no longer accepts `--enable-egressauthz` or `--enable-xds-egressauthz`; remo
 
 Keep gateway request header processing at `SEND` and `failureModeAllow: false`, and upgrade gateway and EPE together so the gateway consumes the pinned IP. EPE evaluates HTTP and terminated HTTPS requests. Gateway destination restrictions also apply to TCP/TLS forwarding and requests that bypass EPE.
 
+On community gateways, when primary EPE processes request headers, it resolves HTTP
+policy from its configured source for each request and holds that policy through
+request processing. EPE publishes a final direct or proxy verdict in dynamic
+metadata. When the control plane has accepted HTTP proxy rules, community gateways
+require a verdict for HTTP and terminated HTTPS. A missing verdict returns 503
+even if ext_proc allows transport failures. This also covers gateways with primary
+EPE disabled or request headers set to `SKIP`. When the route has no verdict
+requirement, missing verdicts follow the normal ext_proc failure behavior.
+An invalid verdict is rejected in either case.
+
+SNI passthrough rules are statically validated by EPE without requiring EPE to
+enable connection-level forwarding; Agentiod enforces the existing SNI traffic policy switch.
+
+Selected proxy requests reject request-processing additional ext_proc providers
+before forwarding; the ordinary processor order is unchanged. Response-only
+providers with request headers set to `SKIP` remain supported. Proxy forwarding
+removes known identity/proxy control headers while preserving unrelated
+`x-agentio-*` business headers. Proxy TLS defaults to the public CA package, excluding additional origin CAs.
+`AGENTIO_PROXY_TRUST_BUNDLE_PATH` optionally replaces proxy trust at startup.
+Proxy HTTP/1 upstreams use one request per connection, have no configured route retry
+policy, and do not reuse CONNECT tunnels; this is a correctness restriction
+with a connection cost.
+
 ## Helm values
 
 | Value | Default | Rendered effect |
@@ -173,7 +196,7 @@ The service name uses the chart namespace, so `agentio-system` above is only the
 
 When upgrading a custom provider or overriding `request.attributes`, include `filter_state['agentio.workload.name']` and `filter_state['agentio.workload.namespace']` to forward the source Pod headers captured by the gateway. Keep the two `downstream_peer` attributes for fallback when the headers are missing or empty.
 
-The generated provider leaves `failureModeAllow` unset, so its effective default is `false`. An unavailable EPE service, gRPC processing error, or external-processing message timeout therefore fails the gateway request closed. Setting `agentiod.config.values.sandboxExtProc.failureModeAllow: true` keeps traffic moving but bypasses all EPE enforcement during those failures. A per-gateway override can choose differently through `egressGateways[].extProc.failureModeAllow`, but it must also repeat the complete provider service, port, modes, attributes, and timeout because the gateway provider replaces the global one. This provider outage setting is separate from a matched token transformation's `failStrategy`, which handles request-time transformation failures after EPE has received and projected the policy.
+The generated provider leaves `failureModeAllow` unset, so its effective default is `false`. An unavailable EPE service, gRPC processing error, or external-processing message timeout therefore fails the gateway request closed. Setting `agentiod.config.values.sandboxExtProc.failureModeAllow: true` allows the gateway to continue during those failures on routes that do not require an EPE verdict. A per-gateway override can choose differently through `egressGateways[].extProc.failureModeAllow`, but it must also repeat the complete provider service, port, modes, attributes, and timeout because the gateway provider replaces the global one. This provider outage setting is separate from a matched token transformation's `failStrategy`, which handles request-time transformation failures after EPE has received and projected the policy.
 
 The generated `5s` message timeout must remain above EPE's default `--plugin-budget=4.5s`. An EPE action that exceeds its plugin budget follows that action's failure policy. If Envoy itself reaches the external-processing message timeout, the provider-level `failureModeAllow` behavior above applies. A response header mode of `SKIP` means EPE does not receive upstream response headers by default.
 

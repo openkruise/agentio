@@ -186,10 +186,83 @@ func TestGatewayUpstreamTrustBundleUpdates(t *testing.T) {
 	assertBundle(certs["public"])
 }
 
+func TestProxyCompilerUsesPublicOrIndependentTrust(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		proxyTrust string
+		wantNative bool
+	}{
+		{name: "public trust", wantNative: true},
+		{name: "independent trust", proxyTrust: "independent proxy CA", wantNative: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stop := make(chan struct{})
+			t.Cleanup(func() { close(stop) })
+			options := krt.NewOptionsBuilder(stop, "", nil)
+			inputs := validCompilerInputs(stop)
+			inputs.GatewayTrustBundle = "origin CA"
+			inputs.ProxyTrustBundle = tc.proxyTrust
+			inputs.AgentioConfig = krt.NewStaticCollection[model.AgentioConfiguration](nil,
+				[]model.AgentioConfiguration{{Value: &configv1.AgentioConfig{EgressGateways: []*configv1.EgressGateway{
+					{Name: "native", Namespace: "demo"},
+				}}}}, options.WithName("native-config")...)
+			compiled, err := New(inputs, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !compiled.WaitUntilSynced(stop) {
+				t.Fatal("compiler did not sync")
+			}
+			failed := len(compiled.Failures()) != 0
+			if failed {
+				t.Fatalf("failures = %v", compiled.Failures())
+			}
+			found := false
+			for _, r := range currentSnapshot(t, compiled).ListResourcesOwnedByGateway(model.ClusterType, "demo/native") {
+				found = found || r.XDSName == networking.NativeProxyHTTP
+				if r.XDSName == networking.NativeProxyHTTPS {
+					cluster := new(clusterv3.Cluster)
+					if err := r.Value.UnmarshalTo(cluster); err != nil {
+						t.Fatal(err)
+					}
+					tls := new(tlsv3.UpstreamTlsContext)
+					if err := cluster.TransportSocket.GetTypedConfig().UnmarshalTo(tls); err != nil {
+						t.Fatal(err)
+					}
+					want := tc.proxyTrust
+					if want == "" {
+						want = inputs.GatewayTrustBundle
+					}
+					if got := tls.CommonTlsContext.GetValidationContext().TrustedCa.GetInlineString(); got != want {
+						t.Fatalf("proxy trust %q, want %q", got, want)
+					}
+				}
+			}
+			if found != tc.wantNative {
+				t.Fatalf("native cluster present = %v, want %v", found, tc.wantNative)
+			}
+		})
+	}
+}
+
 func gatewayHasTrust(t *testing.T, compiled *Compiler, gateway string, want ...string) bool {
 	t.Helper()
 	count := 0
 	for _, resource := range currentSnapshot(t, compiled).ListResourcesOwnedByGateway(model.ClusterType, gateway) {
+		if resource.XDSName == networking.NativeProxyHTTPS {
+			cluster := new(clusterv3.Cluster)
+			if err := resource.Value.UnmarshalTo(cluster); err != nil {
+				t.Fatal(err)
+			}
+			ctx := new(tlsv3.UpstreamTlsContext)
+			if err := cluster.TransportSocket.GetTypedConfig().UnmarshalTo(ctx); err != nil {
+				t.Fatal(err)
+			}
+			// Origin-only ConfigMap/Secret CAs must never enter default proxy trust.
+			if ctx.CommonTlsContext.GetValidationContext().TrustedCa.GetInlineString() != want[0] {
+				return false
+			}
+		}
 		if resource.XDSName != networking.TLSConnectOriginate && resource.XDSName != networking.TLSProxyOriginate {
 			continue
 		}

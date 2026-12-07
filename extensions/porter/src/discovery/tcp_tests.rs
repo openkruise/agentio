@@ -425,6 +425,7 @@ async fn shared_profiles_update_without_workload_and_preserve_binding_order() {
     second.sni_policy = Some(SniTrafficPolicy {
         rules: vec![SniRule {
             action: SniAction::Deny as i32,
+            proxy: None,
             r#match: Some(SniMatch {
                 sni: vec!["blocked.example".into()],
                 ports: vec![443],
@@ -682,6 +683,7 @@ async fn omitted_hbone_id_preserves_inline_tcp_and_sni_profiles() {
             profile.sni_policy = Some(SniPolicy {
                 rules: vec![SniRule {
                     action: SniAction::Deny as i32,
+                    proxy: None,
                     r#match: Some(SniMatch {
                         sni: vec!["blocked.example".into()],
                         ports: vec![443],

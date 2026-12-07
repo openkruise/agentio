@@ -241,7 +241,7 @@ func TestGatewayResourcesCarryClusterOptions(t *testing.T) {
 		DiscoveryAddress:    "agentiod.agentio-system.svc:15012",
 		TrustDomain:         "cluster.local",
 		UpstreamTrustBundle: trustBundle,
-	})
+	}, false)
 	if err != nil {
 		t.Fatalf("gatewayResourcesFor: %v", err)
 	}
@@ -1317,7 +1317,7 @@ func TestNetworkLimitsCompileCommunityVariant(t *testing.T) {
 				TrustDomain:            "cluster.local",
 				TelemetryClusterID:     "Kubernetes",
 				TelemetryRootNamespace: "agentio-system",
-			})
+			}, false)
 			if err != nil {
 				t.Fatal(err)
 			}

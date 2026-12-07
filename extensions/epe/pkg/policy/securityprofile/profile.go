@@ -325,6 +325,9 @@ func (cr *Rule) MatchingIndex(req *httpreq.HTTPRequest) int {
 func compileRules(rules []v1alpha1.SecurityRule) ([]Rule, error) {
 	compiled := make([]Rule, 0, len(rules))
 	for _, rule := range rules {
+		if err := policy.ValidateProxyRule(rule); err != nil {
+			return nil, fmt.Errorf("rule %q: %w", rule.Name, err)
+		}
 		if err := policy.ValidateTLSRule(rule); err != nil {
 			return nil, fmt.Errorf("rule %q: %w", rule.Name, err)
 		}
@@ -402,11 +405,12 @@ func (m MatchMode) String() string {
 // GlobalSecurityProfile with its label selector, rule regexps, and audit
 // entries compiled once at write time.
 type Profile struct {
-	TCPPolicy *securityv1.TCPPolicy `json:"-"`
-	Meta      Meta
-	Selector  labels.Selector
-	Rules     []Rule         // parallel to the source Spec.Rules
-	Audits    []*audit.Audit // spec-level compiled audit entries
+	hasProxyRules bool
+	TCPPolicy     *securityv1.TCPPolicy `json:"-"`
+	Meta          Meta
+	Selector      labels.Selector
+	Rules         []Rule         // parallel to the source Spec.Rules
+	Audits        []*audit.Audit // spec-level compiled audit entries
 	// Spec retains the immutable profile spec for input resolution and inspection.
 	Spec *v1alpha1.SecurityProfileSpec `json:"-"`
 	// Projections holds each rule's per-filter configuration, parallel to
@@ -474,6 +478,7 @@ func NewProfile(obj metav1.Object, spec *v1alpha1.SecurityProfileSpec) (*Profile
 		return nil, err
 	}
 	meta := Meta{
+		SourceIdentity:    model.SourceIdentity{UID: string(obj.GetUID())},
 		Name:              obj.GetName(),
 		Namespace:         obj.GetNamespace(),
 		CreationTimestamp: obj.GetCreationTimestamp(),
@@ -505,6 +510,13 @@ func newProfile(meta Meta, spec *v1alpha1.SecurityProfileSpec) (*Profile, error)
 		Meta:      meta,
 		Spec:      spec,
 		Rules:     rules,
+	}
+	for _, rule := range rules {
+		if rule.Actions.Proxy == nil {
+			continue
+		}
+		sp.hasProxyRules = true
+		break
 	}
 	if err := sp.compileAudits(spec); err != nil {
 		return nil, err

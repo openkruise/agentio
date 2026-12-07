@@ -34,8 +34,8 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: SecurityProfile defines namespaced TLS and HTTP security policy
-          for selected Pods.
+        description: SecurityProfile defines namespaced TLS, HTTP, and TCP destination
+          policy for selected Pods.
         properties:
           apiVersion:
             description: |-
@@ -55,8 +55,8 @@ spec:
           metadata:
             type: object
           spec:
-            description: SecurityProfileSpec defines gateway egress security policy
-              for selected Pods.
+            description: SecurityProfileSpec defines gateway TLS, HTTP, and TCP destination
+              policy for selected Pods.
             properties:
               audit:
                 description: |-
@@ -257,7 +257,7 @@ spec:
                   Rules is the ordered rule chain. TLS selection uses the first matching
                   rule; HTTP processing accumulates matching HTTP rules until a terminal
                   action. Rules from matching profiles are combined in profile evaluation
-                  order. An empty list preserves the existing default traffic behavior.
+                  order. Requests without a terminal decision continue to TCPRules.
                 items:
                   description: |-
                     SecurityRule is one entry in the ordered rule chain.
@@ -270,6 +270,8 @@ spec:
                     request. Mutations from earlier rules are preserved by Bypass and discarded
                     by Block. A wildcard match does not prevent later, more specific rules from
                     matching.
+                    Consumers validate the TLS match-field restriction; the CRD does not enforce
+                    it across the unbounded rule and match lists.
                   properties:
                     actions:
                       description: Actions configures the actions executed when this
@@ -767,6 +769,37 @@ spec:
                           - defaultAction
                           - rules
                           type: object
+                        proxy:
+                          description: |-
+                            Proxy alone selects an unauthenticated upstream proxy for HTTP/HTTPS
+                            requests. HTTPS origins require gateway TLS termination before HTTP
+                            inspection. The first executed Proxy wins without terminating evaluation;
+                            later denials still prevent forwarding. If none executes, existing
+                            forwarding and security semantics apply. Explicit client proxy requests,
+                            client CONNECT tunnels, and Sandbox inline rules are not supported.
+                            With explicit TLS Passthrough, Proxy instead selects a connection-level
+                            HTTP/HTTPS CONNECT tunnel to the origin, carrying client TLS unchanged.
+                            HTTP, body, and MCP inspection or modification are unavailable in this mode.
+                          properties:
+                            url:
+                              description: |-
+                                URL is an absolute HTTP or HTTPS forward-proxy URL with an explicit
+                                port (1-65535). Hosts may be DNS names, IPv4, or bracketed IPv6.
+                                Userinfo, business paths, queries, and fragments are forbidden; a root
+                                slash is accepted. HTTPS proxies require certificate verification.
+                                The scheme, never the port, determines whether the proxy requires TLS
+                                (require_tls in consumers); http://proxy:443 is plaintext to the proxy,
+                                while https://proxy:80 requires TLS to the proxy.
+                                The IPv6 alternatives cover eight groups, compressed groups, and an
+                                IPv4 tail (two groups). A pattern avoids per-rule CEL URL parsing costs
+                                in profiles whose existing rule list is unbounded.
+                              maxLength: 2048
+                              minLength: 1
+                              pattern: ^(?i:http|https)://([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.?|\[(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|::|:(:[0-9a-fA-F]{1,4}){1,7}|([0-9a-fA-F]{1,4}:){1,6}(:[0-9a-fA-F]{1,4}){1}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){5}|([0-9a-fA-F]{1,4}:){1}(:[0-9a-fA-F]{1,4}){6}|(([0-9a-fA-F]{1,4}:){6}|::([0-9a-fA-F]{1,4}:){0,5}|([0-9a-fA-F]{1,4}:){1}:([0-9a-fA-F]{1,4}:){0,4}|([0-9a-fA-F]{1,4}:){2}:([0-9a-fA-F]{1,4}:){0,3}|([0-9a-fA-F]{1,4}:){3}:([0-9a-fA-F]{1,4}:){0,2}|([0-9a-fA-F]{1,4}:){4}:([0-9a-fA-F]{1,4}:){0,1}|([0-9a-fA-F]{1,4}:){5}:([0-9a-fA-F]{1,4}:){0,0})(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})\]):0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])/?$
+                              type: string
+                          required:
+                          - url
+                          type: object
                         tls:
                           description: |-
                             TLS selects a connection action using visible SNI and the original
@@ -777,8 +810,7 @@ spec:
                                 Action is required and has no default. Deny rejects the connection;
                                 it does not promise an HTTP response or a specific TLS alert.
                                 Passthrough forwards without decryption or HTTP rule processing.
-                                The native egress gateway resolves SNI for forwarding and skips TCPRules.
-                                Both actions stop further TLS rule selection.
+                                Both actions stop further TLS rule selection and skip TCPRules.
                               enum:
                               - Deny
                               - Passthrough
@@ -1143,6 +1175,11 @@ spec:
                           - credentialRef
                           type: object
                       type: object
+                      x-kubernetes-validations:
+                      - message: proxy cannot be combined with block
+                        rule: '!has(self.proxy) || !has(self.block)'
+                      - message: proxy cannot be combined with enabled bypass
+                        rule: '!has(self.proxy) || !has(self.bypass) || !self.bypass'
                     match:
                       description: Match lists match conditions. Multiple entries
                         are ORed.
@@ -1155,9 +1192,9 @@ spec:
                         properties:
                           domains:
                             description: |-
-                              Domains lists target host names. Supports "*" (any domain, including missing SNI for TLS) and
+                              Domains lists target host names. Supports "*" (any non-empty domain) and
                               "*.example.com" wildcard prefixes. TLS connections match visible SNI;
-                              HTTP requests match Host / authority. Missing SNI matches only "*".
+                              HTTP requests match Host / authority. Missing SNI never matches.
 
                               CAUTION: wildcard and specific domains can both match the same request
                               under Default Continue semantics, so rule ordering matters.

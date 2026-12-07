@@ -31,6 +31,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/httpcallout"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/mcpacl"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/oauth2"
+	"github.com/openkruise/agentio/extensions/epe/pkg/filters/proxy"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform"
 	_ "github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform/signers/aliyun" // registers the AliyunSTS signer
 )
@@ -79,6 +80,7 @@ func buildFilters(deps Deps) ([]filter.Registration, error) {
 		httpcallout.NewDefinition(httpcallout.Deps{Client: httpcallout.NewHTTPClient(deps.Providers)}),
 		tokentransform.NewDefinition(ttDeps),
 		oauth2.Definition(deps.Providers),
+		proxy.Definition(),
 	}
 	return filter.Build(definitions...)
 }

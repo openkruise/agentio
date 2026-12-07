@@ -24,9 +24,24 @@ pub struct Profile {
     sni_policy: policy::Policy,
     #[serde(default)]
     pub tcp_policy: tcp::Policy,
+    #[serde(default)]
+    pub sni_proxy_managed: bool,
+}
+
+impl Profile {
+    pub fn missing_sni_proxy_rules(&self) -> bool {
+        self.sni_proxy_managed && !self.sni_policy.has_proxy_rule()
+    }
 }
 
 impl Policy {
+    pub fn sni_proxy(&self, uid: &str, name: &str, port: u16) -> Option<&policy::ProxyAddress> {
+        self.profiles
+            .iter()
+            .find(|p| p.uid == uid)?
+            .sni_policy
+            .proxy(name, port)
+    }
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         let policy: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
         if policy

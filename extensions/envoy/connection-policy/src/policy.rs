@@ -10,6 +10,8 @@ pub enum Action {
     Terminate,
     #[serde(rename = "SNI_ACTION_PASSTHROUGH")]
     Passthrough,
+    #[serde(skip)]
+    ProxyPassthrough,
     #[serde(rename = "SNI_ACTION_DENY")]
     Deny,
     #[serde(skip)]
@@ -23,6 +25,7 @@ impl Action {
         match self {
             Self::Terminate => b"terminate",
             Self::Passthrough => b"passthrough",
+            Self::ProxyPassthrough => b"proxy",
             Self::Deny => b"deny",
             Self::Cleartext => b"cleartext",
             Self::Fallthrough => b"fallthrough",
@@ -42,6 +45,17 @@ struct Rule {
     #[serde(default)]
     r#match: SniMatch,
     action: Action,
+    #[serde(default, rename = "proxyAddress")]
+    proxy: Option<ProxyAddress>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProxyAddress {
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub require_tls: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -78,11 +92,25 @@ impl<'de> Deserialize<'de> for Policy {
         {
             return Err(D::Error::custom("invalid SNI policy"));
         }
+        if policy.rules.iter().any(|r| {
+            r.proxy.as_ref().is_some_and(|proxy| {
+                r.action != Action::Passthrough
+                    || proxy.port == 0
+                    || proxy.host.is_empty()
+                    || proxy.host.contains(['%', '/', '@', ' ', '\\'])
+            })
+        }) {
+            return Err(D::Error::custom("invalid SNI proxy"));
+        }
         Ok(policy)
     }
 }
 
 impl Policy {
+    pub fn has_proxy_rule(&self) -> bool {
+        self.rules.iter().any(|rule| rule.proxy.is_some())
+    }
+
     pub fn evaluate(&self, sni: Option<&str>, port: Option<u32>) -> Action {
         let name = sni.unwrap_or("");
         let name = name.strip_suffix('.').unwrap_or(name);
@@ -92,7 +120,26 @@ impl Policy {
                 (r.r#match.ports.is_empty() || port.is_some_and(|p| r.r#match.ports.contains(&p)))
                     && r.r#match.sni.iter().any(|p| pattern_matches(p, name))
             })
-            .map_or(Action::Fallthrough, |r| r.action)
+            .map_or(Action::Fallthrough, |r| {
+                // Keep forced proxy separate from ordinary passthrough, so
+                // the listener can enforce native capability before routing.
+                if r.proxy.is_some() {
+                    Action::ProxyPassthrough
+                } else {
+                    r.action
+                }
+            })
+    }
+
+    pub fn proxy(&self, sni: &str, port: u16) -> Option<&ProxyAddress> {
+        let sni = sni.strip_suffix('.').unwrap_or(sni);
+        self.rules
+            .iter()
+            .find(|r| {
+                (r.r#match.ports.is_empty() || r.r#match.ports.contains(&u32::from(port)))
+                    && r.r#match.sni.iter().any(|p| pattern_matches(p, sni))
+            })
+            .and_then(|r| r.proxy.as_ref())
     }
 }
 
@@ -131,6 +178,48 @@ pub fn valid_pattern(pattern: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_rule_has_distinct_action_and_preserves_tls_identity_at_any_port() {
+        for require_tls in [false, true] {
+            let policy: Policy = serde_json::from_value(serde_json::json!({"rules":[{
+                "match":{"sni":["*.example.test"],"ports":[8443]},"action":"SNI_ACTION_PASSTHROUGH",
+                "proxyAddress":{"host":"proxy.test","port":80,"requireTls":require_tls}
+            }]}))
+            .unwrap();
+            assert_eq!(
+                policy.evaluate(Some("origin.example.test"), Some(8443)),
+                Action::ProxyPassthrough
+            );
+            assert_eq!(
+                policy.evaluate(Some("origin.example.test"), Some(443)),
+                Action::Fallthrough
+            );
+            assert_eq!(
+                policy
+                    .proxy("origin.example.test", 8443)
+                    .unwrap()
+                    .require_tls,
+                require_tls
+            );
+            assert_eq!(
+                policy
+                    .proxy("ORIGIN.EXAMPLE.TEST.", 8443)
+                    .unwrap()
+                    .require_tls,
+                require_tls
+            );
+        }
+        for action in ["SNI_ACTION_DENY", "SNI_ACTION_TLS_TERMINATION"] {
+            assert!(
+                serde_json::from_value::<Policy>(serde_json::json!({"rules":[{
+                    "match":{"sni":["*"]},"action":action,
+                    "proxyAddress":{"host":"proxy.test","port":80}
+                }]}))
+                .is_err()
+            );
+        }
+    }
 
     const ORDERED: &str = r#"{"rules":[
       {"match":{"sni":["skip.example.com"]},"action":"SNI_ACTION_PASSTHROUGH"},

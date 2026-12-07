@@ -40,6 +40,9 @@ pub fn new_config<C: EnvoyNetworkFilterConfig, N: EnvoyNetworkFilter>(
     name: &str,
     bytes: &[u8],
 ) -> Option<Box<dyn NetworkFilterConfig<N>>> {
+    if name == crate::native_proxy::FILTER_NAME {
+        return crate::native_proxy::new_config(bytes);
+    }
     if name != FILTER_NAME {
         return None;
     }
@@ -363,7 +366,9 @@ mod tests {
 
     #[test]
     fn raw_tcp_is_authorized_and_pinned_before_proxy_initialization() {
-        const P:&[u8]=br#"{"profiles":[{"uid":"a","tcpPolicy":{"rules":[{"name":"deny-private","match":[{"cidrs":["10.0.0.0/8"]}],"action":"TCP_ACTION_DENY"}]}}]}"#;
+        const P:&[u8]=br#"{"profiles":[
+          {"uid":"a","tcpPolicy":{"rules":[{"name":"deny-private","match":[{"cidrs":["10.0.0.0/8"]}],"action":"TCP_ACTION_DENY"}]}}
+        ]}"#;
         for (ip, allowed) in [("203.0.113.8", true), ("10.1.2.3", false)] {
             let mut filter = filter();
             let owner = store::SharedPolicy::intern(P).unwrap();
@@ -377,6 +382,7 @@ mod tests {
                 .expect_get_filter_state_bytes()
                 .withf(|k| k == connection::TCP_END_BEFORE_KEY || k == UPSTREAM_KEY)
                 .returning(|_| None);
+            envoy.expect_get_requested_server_name().returning(|| None);
             envoy
                 .expect_get_local_address()
                 .return_const((ip.to_owned(), 443));

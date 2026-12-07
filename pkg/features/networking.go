@@ -26,6 +26,12 @@ import (
 )
 
 var (
+	// ProxyTrustBundlePath configures an optional independent CA PEM bundle for upstream proxies.
+	ProxyTrustBundlePath = env.Register(
+		"AGENTIO_PROXY_TRUST_BUNDLE_PATH",
+		"",
+		"Optional independent proxy CA PEM bundle. Omitted uses the public CA package, without origin-specific additional CAs. Agentiod loads it at startup; updates require a restart.",
+	).Get()
 	GatewayConnectTimeout = env.Register(
 		"AGENTIO_GATEWAY_CONNECT_TIMEOUT",
 		10*time.Second,

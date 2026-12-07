@@ -82,6 +82,41 @@ func TestLoadGatewayTrustBundle(t *testing.T) {
 	}
 }
 
+func TestLoadProxyTrustBundle(t *testing.T) {
+	ca, err := pki.NewSelfSignedCA("proxy only", 24*time.Hour, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		data    []byte
+		wantErr string
+	}{
+		{name: "omitted"},
+		{name: "empty", data: []byte{}, wantErr: "empty"},
+		{name: "invalid", data: []byte("invalid"), wantErr: "non-certificate"},
+		{name: "valid", data: ca.CertificatePEM()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := ""
+			if tc.data != nil {
+				path = filepath.Join(t.TempDir(), "proxy-ca.pem")
+				if err := os.WriteFile(path, tc.data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := loadProxyTrustBundle(path)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("got error %v, want %q", err, tc.wantErr)
+				}
+			} else if err != nil || (tc.data != nil && got != string(ca.CertificatePEM())) || (tc.data == nil && got != "") {
+				t.Fatalf("unexpected bundle %q, error %v", got, err)
+			}
+		})
+	}
+}
+
 func TestStartupLogUsesEffectiveSettingsWithoutDumpingOptions(t *testing.T) {
 	var output bytes.Buffer
 	previousLogger := slog.Default()

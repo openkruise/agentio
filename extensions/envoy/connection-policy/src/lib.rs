@@ -6,8 +6,12 @@ mod destination;
 mod dns;
 mod egress_http;
 mod http;
+mod native_proxy;
 mod network;
 mod policy;
+mod proxy;
+#[cfg(test)]
+mod proxy_tests;
 mod store;
 mod tcp;
 
@@ -26,15 +30,19 @@ const DENIAL_REASON_KEY: &[u8] = b"agentio.egress.denial_reason";
 #[serde(deny_unknown_fields)]
 struct Config {
     policy_enabled: bool,
+    #[serde(default)]
+    native_proxy: bool,
 }
 struct Filter {
     policy_enabled: bool,
+    native_proxy: bool,
 }
 
 impl<ELF: EnvoyListenerFilter> ListenerFilterConfig<ELF> for Config {
     fn new_listener_filter(&self, _: &mut ELF) -> Box<dyn ListenerFilter<ELF>> {
         Box::new(Filter {
             policy_enabled: self.policy_enabled,
+            native_proxy: self.native_proxy,
         })
     }
 }
@@ -42,6 +50,7 @@ impl<ELF: EnvoyListenerFilter> ListenerFilterConfig<ELF> for Config {
 fn decide(
     envoy: &mut impl EnvoyListenerFilter,
     policy_enabled: bool,
+    native_proxy: bool,
 ) -> Result<Action, &'static str> {
     match envoy
         .get_detected_transport_protocol()
@@ -66,6 +75,14 @@ fn decide(
         return Err("sni_invalid");
     }
     if !policy_enabled {
+        if let Some(hash) = envoy.get_filter_state_bytes(store::HASH_KEY) {
+            let shared = store::SharedPolicy::lookup(hash.as_slice())
+                .ok_or("connection_policy_unavailable")?;
+            let policy = shared.policy().map_err(|_| "connection_policy_invalid")?;
+            if policy.profiles.iter().any(|p| p.sni_proxy_managed) {
+                return Err("native_proxy_requires_sni_policy");
+            }
+        }
         return Ok(Action::Fallthrough);
     }
     let Some(bytes) = envoy.get_filter_state_bytes(store::HASH_KEY) else {
@@ -81,6 +98,9 @@ fn decide(
             return Err("connection_policy_invalid");
         }
     };
+    if policy.profiles.iter().any(|p| p.missing_sni_proxy_rules()) {
+        return Err("native_proxy_requires_sni_projection");
+    }
     let Some((ip, port)) = envoy.get_local_address() else {
         return Err("connection_destination_invalid");
     };
@@ -93,7 +113,12 @@ fn decide(
         _ => return Err("connection_destination_invalid"),
     };
     let (action, start) = policy.evaluate_sni(Some(name), target)?;
-    if let Some(start) = start.filter(|_| action == Action::Passthrough) {
+    if action == Action::ProxyPassthrough && !native_proxy {
+        return Err("native_proxy_capability_missing");
+    }
+    if let Some(start) =
+        start.filter(|_| matches!(action, Action::Passthrough | Action::ProxyPassthrough))
+    {
         let start = start.to_owned();
         if !envoy.set_filter_state_bytes(connection::TCP_END_BEFORE_KEY, start.as_bytes()) {
             return Err("tcp_policy_range_write_failed");
@@ -111,7 +136,7 @@ impl<ELF: EnvoyListenerFilter> ListenerFilter<ELF> for Filter {
             return Status::StopIteration;
         }
         // Runs once, after Envoy's inspectors. No buffering or ClientHello parser.
-        let action = match decide(envoy, self.policy_enabled) {
+        let action = match decide(envoy, self.policy_enabled, self.native_proxy) {
             Ok(action) => action,
             Err(reason) => {
                 if !envoy.set_filter_state_bytes(DENIAL_REASON_KEY, reason.as_bytes()) {
@@ -146,6 +171,7 @@ fn new_config<EC: EnvoyListenerFilterConfig, ELF: EnvoyListenerFilter>(
     if config.is_empty() {
         return Some(Box::new(Config {
             policy_enabled: true,
+            native_proxy: false,
         }));
     }
     match serde_json::from_slice::<Config>(config) {
@@ -160,6 +186,43 @@ fn new_config<EC: EnvoyListenerFilterConfig, ELF: EnvoyListenerFilter>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forced_sni_proxy_requires_native_capability() {
+        let snapshot=br#"{"profiles":[{"uid":"profile","sniProxyManaged":true,"sniPolicy":{"rules":[{"match":{"sni":["origin.test"],"ports":[8443]},"action":"SNI_ACTION_PASSTHROUGH","proxyAddress":{"host":"proxy.test","port":443,"requireTls":false}}]}}]}"#;
+        let owner = store::SharedPolicy::intern(snapshot).unwrap();
+        for native in [false, true] {
+            let mut envoy = MockEnvoyListenerFilter::new();
+            envoy
+                .expect_get_detected_transport_protocol()
+                .returning(|| Some(EnvoyBuffer::new(b"tls")));
+            envoy
+                .expect_get_requested_server_name()
+                .returning(|| Some(EnvoyBuffer::new(b"origin.test")));
+            let hash = owner.hash().to_string();
+            envoy
+                .expect_get_filter_state_bytes()
+                .returning(move |_| Some(EnvoyBuffer::new(hash.as_bytes())));
+            envoy
+                .expect_get_local_address()
+                .returning(|| Some(("192.0.2.10".into(), 8443)));
+            if native {
+                envoy
+                    .expect_set_filter_state_bytes()
+                    .withf(|k, v| k == connection::TCP_END_BEFORE_KEY && v == b"profile")
+                    .once()
+                    .return_const(true);
+            }
+            assert_eq!(
+                decide(&mut envoy, true, native),
+                if native {
+                    Ok(Action::ProxyPassthrough)
+                } else {
+                    Err("native_proxy_capability_missing")
+                }
+            );
+        }
+    }
     use envoy_proxy_dynamic_modules_rust_sdk::{
         EnvoyBuffer, MockEnvoyListenerFilter, MockEnvoyListenerFilterConfig,
     };
@@ -216,6 +279,11 @@ mod tests {
             ),
             (Some(POLICY), None, Action::Deny),
             (
+                Some(br#"{"profiles":[{"uid":"profile","sniProxyManaged":true,"sniPolicy":{"rules":[]}}]}"#.as_slice()),
+                Some(b"api.example.com".as_slice()),
+                Action::Deny,
+            ),
+            (
                 Some(br#"{"profiles":[{"uid":"profile","sniPolicy":{"rules":[{"match":{"sni":["*"],"ports":[8443]},"action":"SNI_ACTION_DENY"}]}}]}"#.as_slice()),
                 Some(b"api.example.com".as_slice()),
                 Action::Deny,
@@ -260,9 +328,9 @@ mod tests {
                 .withf(move |k, v| k == ACTION_KEY && v == want.as_bytes())
                 .times(1)
                 .return_const(true);
-            assert_eq!(Filter { policy_enabled: true }.on_accept(&mut envoy), Status::Continue);
+            assert_eq!(Filter { native_proxy: false, policy_enabled: true }.on_accept(&mut envoy), Status::Continue);
             // Data callbacks never reread policy or rewrite the action.
-            assert_eq!(Filter { policy_enabled: true }.on_data(&mut envoy, 10), Status::Continue);
+            assert_eq!(Filter { native_proxy: false, policy_enabled: true }.on_data(&mut envoy, 10), Status::Continue);
         }
     }
 
@@ -308,7 +376,11 @@ mod tests {
                     .times(1)
                     .return_const(true);
                 assert_eq!(
-                    Filter { policy_enabled }.on_accept(&mut envoy),
+                    Filter {
+                        native_proxy: false,
+                        policy_enabled
+                    }
+                    .on_accept(&mut envoy),
                     Status::Continue
                 );
             }
@@ -331,6 +403,7 @@ mod tests {
                 .return_const(true);
             assert_eq!(
                 Filter {
+                    native_proxy: false,
                     policy_enabled: false
                 }
                 .on_accept(&mut envoy),
@@ -397,6 +470,7 @@ mod tests {
                 .return_const(true);
             assert_eq!(
                 Filter {
+                    native_proxy: false,
                     policy_enabled: true
                 }
                 .on_accept(&mut envoy),
@@ -424,6 +498,7 @@ mod tests {
             .return_const(true);
         assert_eq!(
             Filter {
+                native_proxy: false,
                 policy_enabled: true
             }
             .on_accept(&mut envoy),
@@ -463,6 +538,7 @@ mod tests {
                 .return_const(true);
             assert_eq!(
                 Filter {
+                    native_proxy: false,
                     policy_enabled: true
                 }
                 .on_accept(&mut envoy),
@@ -498,6 +574,7 @@ mod tests {
                 .return_const(true);
             assert_eq!(
                 Filter {
+                    native_proxy: false,
                     policy_enabled: true
                 }
                 .on_accept(&mut envoy),
@@ -521,6 +598,7 @@ mod tests {
             .return_const(());
         assert_eq!(
             Filter {
+                native_proxy: false,
                 policy_enabled: true
             }
             .on_accept(&mut envoy),
@@ -539,6 +617,7 @@ mod tests {
             .return_const(());
         assert_eq!(
             Filter {
+                native_proxy: false,
                 policy_enabled: true
             }
             .on_accept(&mut envoy),
@@ -561,6 +640,7 @@ mod tests {
             .return_const(());
         assert_eq!(
             Filter {
+                native_proxy: false,
                 policy_enabled: true
             }
             .on_accept(&mut envoy),

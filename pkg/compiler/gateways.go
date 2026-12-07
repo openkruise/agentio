@@ -15,6 +15,7 @@
 package compiler
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
@@ -22,10 +23,14 @@ import (
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 
+	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
 
 	"istio.io/istio/pkg/util/sets"
 
+	sandboxv1 "github.com/openkruise/agentio/api/sandbox/v1"
+	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/pkg/clienttrust"
 	"github.com/openkruise/agentio/pkg/config"
 	"github.com/openkruise/agentio/pkg/krt"
@@ -108,12 +113,70 @@ func newGatewayDeclarations(
 	)
 }
 
+type gatewayProxyRequirement struct {
+	http bool
+	sni  bool
+}
+
+func (gatewayProxyRequirement) ResourceName() string { return "gateway-proxy-requirement" }
+
+func newGatewayProxyRequirement(
+	profiles, sandboxes krt.Collection[model.Resource],
+	options collectionOptions,
+) krt.Singleton[gatewayProxyRequirement] {
+	// Derive capability from the accepted resources, including last-known-good policies.
+	return krt.NewSingleton(func(ctx krt.HandlerContext) *gatewayProxyRequirement {
+		var required gatewayProxyRequirement
+		addProfile := func(extension *anypb.Any) {
+			var profile securityv1.SecurityProfile
+			if extension.UnmarshalTo(&profile) != nil {
+				required.http = true
+				return
+			}
+			var httpPolicy model.HTTPPolicy
+			if policyJSON := profile.GetPolicyJson(); len(policyJSON) != 0 &&
+				json.Unmarshal(policyJSON, &httpPolicy) != nil {
+				required.http = true
+			}
+			for _, rule := range httpPolicy.Rules {
+				if rule.Actions.Proxy != nil {
+					required.http = true
+					break
+				}
+			}
+			required.sni = required.sni || slices.ContainsFunc(
+				profile.GetSniPolicy().GetRules(),
+				func(rule *securityv1.SniRule) bool {
+					return rule.GetProxyAddress() != nil
+				},
+			)
+		}
+		for _, resource := range krt.Fetch(ctx, profiles) {
+			addProfile(resource.Value)
+		}
+		for _, resource := range krt.Fetch(ctx, sandboxes) {
+			var sandbox sandboxv1.Sandbox
+			if resource.Value.UnmarshalTo(&sandbox) != nil {
+				required.http = true
+				continue
+			}
+			for _, extension := range sandbox.GetExtensions() {
+				if extension.GetTypeUrl() == model.SecurityProfileType {
+					addProfile(extension)
+				}
+			}
+		}
+		return &required
+	}, options("gateway-proxy-requirement")...)
+}
+
 func newGatewayResources(
 	inputs Inputs,
 	base baseIndexes,
 	globalExtProc krt.Singleton[gatewayGlobalExtProc],
 	configurations krt.Singleton[configuration],
 	gateways krt.Collection[model.Gateway],
+	proxyRequired krt.Singleton[gatewayProxyRequirement],
 	failures *failureRecorder,
 	options collectionOptions,
 ) krt.Collection[model.Resource] {
@@ -183,6 +246,14 @@ func newGatewayResources(
 					additional = current.Additional
 				}
 			}
+			proxyTrustBundle := inputs.ProxyTrustBundle
+			if proxyTrustBundle == "" {
+				proxyTrustBundle = inputs.GatewayTrustBundle
+			}
+			requirement := krt.FetchOne(ctx, proxyRequired.AsCollection())
+			if requirement == nil {
+				return nil
+			}
 			resources, err := gatewayResourcesFor(networking.Inputs{
 				Gateway:                    item,
 				GlobalExtProc:              provider,
@@ -191,12 +262,13 @@ func newGatewayResources(
 				DiscoveryAddress:           inputs.DiscoveryAddress,
 				TrustDomain:                inputs.TrustDomain,
 				UpstreamTrustBundle:        trustBundle,
+				ProxyTrustBundle:           proxyTrustBundle,
 				GatewayPatches:             gatewayPatches,
 				TelemetryClusterID:         inputs.ClusterID,
 				TelemetryRootNamespace:     inputs.RootNamespace,
 				Telemetry:                  telemetry,
 				TelemetryProviderOverrides: providerOverride,
-			})
+			}, requirement.http || requirement.sni)
 			if err != nil {
 				recordGatewayFailureIfCurrent(gateways, failures, item, err)
 				ctx.DiscardResult()
@@ -214,15 +286,62 @@ func newGatewayResources(
 		}
 	})
 	return krt.NewManyCollection(compiled, func(ctx krt.HandlerContext, item compiledGateway) []model.Resource {
+		requirement := krt.FetchOne(ctx, proxyRequired.AsCollection())
+		if requirement == nil || requirement.http || requirement.sni {
+			// A failed rebuild may retain a legacy variant alongside the native one.
+			item.StaticResources = slices.DeleteFunc(
+				slices.Clone(item.StaticResources),
+				func(resource model.Resource) bool {
+					return !resource.Facts.AgentioEgress
+				},
+			)
+			item.EndpointBindings = slices.DeleteFunc(
+				slices.Clone(item.EndpointBindings),
+				func(binding networking.EndpointBinding) bool {
+					return !binding.AgentioEgress
+				},
+			)
+		}
 		resources, err := gatewayEndpointResources(ctx, inputs, base, item)
 		if err != nil {
 			failures.record("GatewayEndpoints", item.Name, err)
 			ctx.DiscardResult()
 			return nil
 		}
+		if requirement == nil || requirement.http {
+			// Apply the requirement at publication, including when a failed gateway
+			// rebuild has retained its last-known-good listeners and routes.
+			for i, resource := range resources {
+				if resource.Key.TypeURL != model.RouteType ||
+					(resource.XDSName != networking.HTTPForwardProxy && resource.XDSName != networking.TLSConnectOriginate) {
+					continue
+				}
+				guarded, err := requireGatewayEPE(resource)
+				if err != nil {
+					failures.record("GatewayEndpoints", item.Name, err)
+					return nil
+				}
+				resources[i] = guarded
+			}
+		}
 		failures.clear("GatewayEndpoints", item.Name)
 		return resources
 	}, options("gateway-resources")...)
+}
+
+func requireGatewayEPE(resource model.Resource) (model.Resource, error) {
+	route := new(routev3.RouteConfiguration)
+	if err := resource.Value.UnmarshalTo(route); err != nil {
+		return model.Resource{}, err
+	}
+	if err := networking.RequireEPEVerdict(route); err != nil {
+		return model.Resource{}, err
+	}
+	value, err := marshalDeterministicAny(route)
+	if err != nil {
+		return model.Resource{}, err
+	}
+	return model.NewResource(resource.Key, resource.XDSName, model.Prebuilt(value), resource.Aliases, resource.Facts)
 }
 
 func gatewayEndpointResources(
@@ -326,14 +445,15 @@ func recordGatewayFailureIfCurrent(
 	})
 }
 
-func gatewayResourcesFor(inputs networking.Inputs) (*compiledGateway, error) {
+func gatewayResourcesFor(inputs networking.Inputs, proxyRequired bool) (*compiledGateway, error) {
 	item := inputs.Gateway
 	var built []model.Resource
 	var bindings []networking.EndpointBinding
 	for _, legacy := range []bool{true, false} {
 		// Native-only controls must not publish an unprotected legacy variant.
-		if legacy && (item.Config.GetBandwidthLimit() != nil || item.Config.GetConnectConcurrencyLimit() != nil ||
-			len(inputs.EgressAuthorization.GetDeniedCidrs()) > 0) {
+		if legacy &&
+			(proxyRequired || item.Config.GetBandwidthLimit() != nil || item.Config.GetConnectConcurrencyLimit() != nil ||
+				len(inputs.EgressAuthorization.GetDeniedCidrs()) > 0) {
 			continue
 		}
 		inputs.LegacyGateway = legacy

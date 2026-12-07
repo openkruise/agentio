@@ -58,6 +58,50 @@ func (b *resourceBuilder) buildClusters(config effectiveConfig) ([]*clusterv3.Cl
 	}
 	if b.legacyGateway {
 		result = append(result, b.buildForwardCluster(HTTPDynamicForwardProxy, true, false, nil))
+	} else {
+		for _, secure := range []bool{false, true} {
+			name := NativeProxyHTTP
+			if secure {
+				name = NativeProxyHTTPS
+			}
+			cluster := b.buildPassthroughCluster()
+			cluster.Name, cluster.AltStatName = name, delimitedStatsPrefix(name)
+			cluster.TypedExtensionProtocolOptions = map[string]*anypb.Any{
+				httpProtocolOptionsType: b.pack(&httpupstreamv3.HttpProtocolOptions{
+					CommonHttpProtocolOptions: &corev3.HttpProtocolOptions{
+						MaxRequestsPerConnection: wrapperspb.UInt32(1),
+					},
+					UpstreamProtocolOptions: &httpupstreamv3.HttpProtocolOptions_ExplicitHttpConfig_{
+						ExplicitHttpConfig: &httpupstreamv3.HttpProtocolOptions_ExplicitHttpConfig{
+							ProtocolConfig: &httpupstreamv3.HttpProtocolOptions_ExplicitHttpConfig_HttpProtocolOptions{
+								HttpProtocolOptions: &corev3.Http1ProtocolOptions{
+									SendFullyQualifiedUrl: true,
+									EnableTrailers:        true,
+								},
+							},
+						},
+					},
+				}),
+			}
+			if secure {
+				cluster.TransportSocket = b.nativeProxyTLS(config.gateway.GetTls().GetOrigination())
+			}
+			result = append(result, cluster)
+			connect := proto.Clone(cluster).(*clusterv3.Cluster)
+			connect.Name = NativeProxyConnectHTTP
+			if secure {
+				connect.Name = NativeProxyConnectTLS
+			}
+			connect.AltStatName = delimitedStatsPrefix(connect.Name)
+			options := new(httpupstreamv3.HttpProtocolOptions)
+			if err := connect.TypedExtensionProtocolOptions[httpProtocolOptionsType].UnmarshalTo(options); err != nil {
+				return nil, err
+			}
+			options.GetExplicitHttpConfig().GetHttpProtocolOptions().SendFullyQualifiedUrl = false
+			connect.TypedExtensionProtocolOptions[httpProtocolOptionsType] = b.pack(options)
+			result = append(result, connect)
+		}
+		result = append(result, b.nativeTunnelCluster(config.gateway.GetTls().GetOrigination()))
 	}
 	if len(config.gateway.GetTcpPassthrough()) > 0 {
 		result = append(result, b.buildInternalCluster(TCPPassthrough))
@@ -435,16 +479,7 @@ func upstreamTLSParameters(settings *configv1.UpstreamTlsSettings) *tlsv3.TlsPar
 	params := &tlsv3.TlsParameters{
 		TlsMinimumProtocolVersion: tlsv3.TlsParameters_TLSv1_2,
 		TlsMaximumProtocolVersion: tlsv3.TlsParameters_TLSv1_3,
-		CipherSuites: []string{
-			"ECDHE-ECDSA-AES128-GCM-SHA256",
-			"ECDHE-RSA-AES128-GCM-SHA256",
-			"ECDHE-ECDSA-AES256-GCM-SHA384",
-			"ECDHE-RSA-AES256-GCM-SHA384",
-			"ECDHE-ECDSA-CHACHA20-POLY1305",
-			"ECDHE-RSA-CHACHA20-POLY1305",
-			"AES128-GCM-SHA256",
-			"AES256-GCM-SHA384",
-		},
+		CipherSuites:              slices.Clone(model.UpstreamTLSCipherSuites(settings)),
 	}
 	switch settings.GetMinProtocolVersion() {
 	case configv1.UpstreamTlsSettings_TLSV1_2:
@@ -457,9 +492,6 @@ func upstreamTLSParameters(settings *configv1.UpstreamTlsSettings) *tlsv3.TlsPar
 		params.TlsMaximumProtocolVersion = tlsv3.TlsParameters_TLSv1_2
 	case configv1.UpstreamTlsSettings_TLSV1_3:
 		params.TlsMaximumProtocolVersion = tlsv3.TlsParameters_TLSv1_3
-	}
-	if len(settings.GetCipherSuites()) > 0 {
-		params.CipherSuites = slices.Clone(settings.GetCipherSuites())
 	}
 	return params
 }

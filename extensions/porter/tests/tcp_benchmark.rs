@@ -150,6 +150,7 @@ fn inventory(
                     SniTrafficPolicy {
                         rules: (0..8)
                             .map(|j| SniRule {
+                                proxy: None,
                                 r#match: Some(SniMatch {
                                     sni: vec![format!("host-{j}.example.com")],
                                     ..Default::default()

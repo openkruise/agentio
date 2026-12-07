@@ -456,26 +456,28 @@ func startTLSEnvoy(t *testing.T, binary string, certificate pki.IssuedCertificat
 			internalListener = candidate
 		}
 	}
-	manager := findHCM(t, forward)
-	manager.RouteSpecifier = &hcm.HttpConnectionManager_RouteConfig{
-		RouteConfig: b.buildForwardRoute(TLSConnectOriginate, config.gateway),
+	route := b.buildForwardRoute(TLSConnectOriginate, config.gateway)
+	for _, name := range []string{forwardHTTPChain} {
+		filterChain := findFilterChain(t, forward, name)
+		manager := &hcm.HttpConnectionManager{}
+		if err := filterChain.Filters[0].GetTypedConfig().UnmarshalTo(manager); err != nil {
+			t.Fatal(err)
+		}
+		manager.RouteSpecifier = &hcm.HttpConnectionManager_RouteConfig{RouteConfig: route}
+		if strings.HasPrefix(mode, "connect_pinned") {
+			// A tunnel target returned by EPE must not replace the actual TLS proxy.
+			filters := []*hcm.HttpFilter{httpFilter("envoy.filters.http.set_metadata", b.pack(&metadata.Config{
+				Metadata: []*metadata.Metadata{{
+					MetadataNamespace: "agentio.route",
+					Value: b.structure(map[string]any{
+						"upstream": map[string]any{"address": "127.0.0.1:443"},
+					})}},
+			}))}
+			filters = append(filters, b.egressTargetFilters()...)
+			manager.HttpFilters = append(filters, manager.HttpFilters...)
+		}
+		filterChain.Filters[0] = networkFilter("envoy.filters.network.http_connection_manager", b.pack(manager))
 	}
-	if strings.HasPrefix(mode, "connect_pinned") {
-		// A tunnel target returned by EPE must not replace the actual TLS proxy.
-		filters := []*hcm.HttpFilter{httpFilter("envoy.filters.http.set_metadata", b.pack(&metadata.Config{
-			Metadata: []*metadata.Metadata{{
-				MetadataNamespace: "agentio.route",
-				Value: b.structure(map[string]any{
-					"upstream": map[string]any{"address": "127.0.0.1:443"},
-				})}},
-		}))}
-		filters = append(filters, b.egressTargetFilters()...)
-		manager.HttpFilters = append(filters, manager.HttpFilters...)
-	}
-	findFilterChain(t, forward, forwardHTTPChain).Filters[0] = networkFilter(
-		"envoy.filters.network.http_connection_manager",
-		b.pack(manager),
-	)
 	chain := b.buildTLSTerminateChain(nil)
 	chain.TransportSocket.ConfigType = &core.TransportSocket_TypedConfig{
 		TypedConfig: b.pack(&tlsconfig.DownstreamTlsContext{

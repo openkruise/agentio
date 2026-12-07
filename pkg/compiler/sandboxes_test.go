@@ -29,6 +29,7 @@ import (
 	sandboxv1 "github.com/openkruise/agentio/api/sandbox/v1"
 	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/internal/testutil"
+	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/policy"
@@ -191,6 +192,52 @@ func TestSandboxInlineSecurityRulesLifecycle(t *testing.T) {
 	fixture.sandboxes.ConditionalUpdateObject(sandbox)
 	awaitHosts("inline", []string{"updated.example"})
 
+	// Inline proxy publishes both the HTTP action and the connection safety marker.
+	oldSNI := features.EnableSNITrafficPolicy
+	features.EnableSNITrafficPolicy = true
+	t.Cleanup(func() { features.EnableSNITrafficPolicy = oldSNI })
+	sandbox.Policies = &model.SandboxPolicies{
+		SecurityProfile: &agentsv1alpha1.SecurityProfileSpec{
+			Rules: []agentsv1alpha1.SecurityRule{
+				{
+					Name:  "proxy",
+					Match: []agentsv1alpha1.RuleMatch{{Domains: []string{"proxy.example"}}},
+					Actions: agentsv1alpha1.SecurityRuleActions{
+						Proxy: &agentsv1alpha1.ProxyAction{URL: "http://proxy.example:80"},
+					},
+				},
+			},
+		},
+	}
+	fixture.sandboxes.ConditionalUpdateObject(sandbox)
+	awaitHosts("inline", []string{"proxy.example"})
+	manifest := manifestAt(t, fixture.compiler, "inline")
+	var inlineProxy *securityv1.SecurityProfile
+	for _, extension := range manifest.Extensions {
+		if extension.TypeUrl == model.SecurityProfileType {
+			inlineProxy = new(securityv1.SecurityProfile)
+			if err := extension.UnmarshalTo(inlineProxy); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if inlineProxy == nil ||
+		!strings.Contains(string(inlineProxy.PolicyJson), "http://proxy.example:80") {
+		t.Fatalf("inline proxy projection lost: %v", inlineProxy)
+	}
+
+	// A bad update retains the accepted proxy action.
+	sandbox.Policies = &model.SandboxPolicies{SecurityProfile: sandbox.Policies.SecurityProfile.DeepCopy()}
+	sandbox.Policies.SecurityProfile.Rules[0].Actions.Proxy.URL = "http://proxy.example:80/path"
+	fixture.sandboxes.ConditionalUpdateObject(sandbox)
+	testutil.Eventually(t, func() bool {
+		return strings.Contains(fixture.compiler.Failures()["SandboxPolicies/"+sandbox.UID], "proxy")
+	}, "invalid inline proxy rejects before publication")
+	awaitHosts("inline", []string{"proxy.example"})
+	if !proto.Equal(manifest, manifestAt(t, fixture.compiler, "inline")) {
+		t.Fatal("invalid proxy update replaced the last accepted Sandbox")
+	}
+
 	// Reject the whole inline policy, including valid rules preceding the bad one.
 	rules = []agentsv1alpha1.SecurityRule{
 		{Name: "valid", Match: []agentsv1alpha1.RuleMatch{{Domains: []string{"updated.example"}}}},
@@ -201,7 +248,7 @@ func TestSandboxInlineSecurityRulesLifecycle(t *testing.T) {
 	testutil.Eventually(t, func() bool {
 		return strings.Contains(fixture.compiler.Failures()["SandboxPolicies/"+sandbox.UID], "*bad.example")
 	}, "invalid SNI records a compilation failure")
-	awaitHosts("inline", []string{"updated.example"})
+	awaitHosts("inline", []string{"proxy.example"})
 
 	rules = []agentsv1alpha1.SecurityRule{
 		{
