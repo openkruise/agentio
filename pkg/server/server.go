@@ -286,8 +286,6 @@ func newKubernetesRegistry(
 			PrimaryName: features.PrimaryAgentioConfigMapName,
 		},
 		ClusterDomain: options.ClusterDomain,
-		DebounceAfter: features.KRTDebounceAfter,
-		DebounceMax:   features.KRTDebounceMax,
 	}, ctx.Done())
 	if err != nil {
 		return nil, nil, err

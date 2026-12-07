@@ -15,7 +15,9 @@ package aliyun
 
 import (
 	"context"
+	"maps"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -72,7 +74,8 @@ func TestSignResignsV3Request(t *testing.T) {
 	for _, op := range muts[0].HeaderOps {
 		// The sign package emits the canonical "Authorization" spelling;
 		// the signer passes header names through verbatim.
-		if strings.EqualFold(op.Name, "authorization") && op.Kind == filter.HeaderSet && strings.Contains(op.Value, "newAK") {
+		if strings.EqualFold(op.Name, "authorization") && op.Kind == filter.HeaderSet &&
+			strings.Contains(op.Value, "newAK") {
 			found = true
 		}
 	}
@@ -81,8 +84,105 @@ func TestSignResignsV3Request(t *testing.T) {
 	}
 }
 
+func TestSignResignsSLSV1Request(t *testing.T) {
+	// SHA1 values come from aliyun-log-go-sdk v0.1.132 SignerV1.
+	// SHA256 values come from GetAuthorization in alibabacloud-gateway-sls v0.4.0 (Aliyun CLI).
+	tests := []struct {
+		name       string
+		method     string
+		path       string
+		rawQuery   string
+		headers    map[string]string
+		wantSHA1   string
+		wantSHA256 string
+	}{
+		{
+			name:       "GET GetHistograms",
+			method:     "GET",
+			path:       "/logstores/test-store/index",
+			rawQuery:   "type=histogram&to=1717416060&query=status%3A200+and+path%3A%22%2Fa%2Bb%22&topic=&from=1717416000",
+			wantSHA1:   "LOG newAK:HGRZMWdw0Epz7kk4eP7qBNvm4h8=",
+			wantSHA256: "LOG newAK:iwWOienHR68GoTCdgWLY5ZY7BpVkfz4kiGlxrr0inp4=",
+		},
+		{
+			name:   "POST GetLogsV2",
+			method: "POST",
+			path:   "/logstores/test-store/logs",
+			headers: map[string]string{
+				"content-type":      "application/json",
+				"content-md5":       "0590DA3F280FBFCC3605C94C9E2BF646",
+				"content-length":    "66",
+				"x-log-bodyrawsize": "66",
+			},
+			wantSHA1:   "LOG newAK:mPiMOv4Dre0iSwLEsP8181kJAKo=",
+			wantSHA256: "LOG newAK:hHGuwGOKpUx37v8iu+FaplGOiZWW9FGqyC2pqr2QmsA=",
+		},
+	}
+	for _, tt := range tests {
+		for method, want := range map[string]string{"hmac-sha1": tt.wantSHA1, "hmac-sha256": tt.wantSHA256} {
+			t.Run(tt.name+"/"+method, func(t *testing.T) {
+				st := &filter.Stream{}
+				st.Request.Method = tt.method
+				st.Request.Host = "test-project.cn-hangzhou.log.aliyuncs.com"
+				st.Request.Path = tt.path
+				st.Request.RawQuery = tt.rawQuery
+				st.Request.Headers = map[string]string{
+					"authorization":         "LOG oldAK:oldSignature",
+					"date":                  "Mon, 03 Jun 2024 12:01:00 GMT",
+					"x-log-apiversion":      "0.6.0",
+					"x-log-bodyrawsize":     "0",
+					"x-log-signaturemethod": method,
+					"x-acs-security-token":  "oldTok",
+				}
+				maps.Copy(st.Request.Headers, tt.headers)
+
+				signer := New()
+				if needs, err := signer.WantsBody(st); needs || err != nil {
+					t.Fatalf("WantsBody = %v, %v; want false, nil", needs, err)
+				}
+				muts, err := signer.Sign(t.Context(), st, nil, nil, stsCred(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantHeaders := []filter.HeaderOp{
+					{Kind: filter.HeaderSet, Name: "Authorization", Value: want},
+					{Kind: filter.HeaderSet, Name: "x-acs-security-token", Value: "newTok"},
+				}
+				if len(muts) != 1 || !slices.Equal(muts[0].HeaderOps, wantHeaders) || muts[0].Body != nil ||
+					muts[0].Route != nil {
+					t.Fatalf("mutations = %+v, want only header replacements %+v", muts, wantHeaders)
+				}
+				if st.Request.Headers["x-acs-security-token"] != "oldTok" {
+					t.Fatal("signing changed the original request headers")
+				}
+
+				// Python SDK AuthV1 copies the signed date into x-log-date after signing.
+				// HTTP libraries may subsequently replace the standard Date header.
+				st.Request.Headers["x-log-date"] = st.Request.Headers["date"]
+				for _, wireDate := range []string{st.Request.Headers["date"], "Mon, 03 Jun 2024 12:01:05 GMT"} {
+					st.Request.Headers["date"] = wireDate
+					muts, err := signer.Sign(t.Context(), st, nil, nil, stsCred(), nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(muts) != 1 || !slices.Equal(muts[0].HeaderOps, wantHeaders) {
+						t.Fatalf("Date %q with x-log-date: got %+v, want %+v", wireDate, muts, wantHeaders)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestSignV1RPCPostRewritesPathWithSignature(t *testing.T) {
-	muts, err := (New()).Sign(context.Background(), v1rpcPostStream(), []byte("Action=DescribeRegions"), nil, stsCred(), nil)
+	muts, err := (New()).Sign(
+		context.Background(),
+		v1rpcPostStream(),
+		[]byte("Action=DescribeRegions"),
+		nil,
+		stsCred(),
+		nil,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

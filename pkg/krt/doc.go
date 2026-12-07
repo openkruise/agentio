@@ -26,5 +26,5 @@
 // NewPointerCollection retains immutable output pointers without copying values.
 //
 // The implementation follows Istio KRT through aa3b3439c451, while retaining
-// Agentio's Kubernetes clients, logging, instrumentation and debouncing.
+// Agentio's Kubernetes clients, logging and instrumentation.
 package krt

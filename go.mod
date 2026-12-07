@@ -20,7 +20,7 @@ require (
 	github.com/hashicorp/go-multierror v1.1.1
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/howardjohn/unshare-go v0.5.0
-	github.com/miekg/dns v1.1.73
+	github.com/miekg/dns v1.1.74
 	github.com/openkruise/agents-api v0.7.0-alpha1.0.20261125073607-b171d05056b4
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
@@ -43,7 +43,7 @@ require (
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/evanphx/json-patch.v4 v4.13.0
-	istio.io/api v1.32.0
+	istio.io/api v1.32.1
 	istio.io/istio v0.0.0-20260624015733-fe1d6ad98611
 	k8s.io/api v0.37.3
 	k8s.io/apiextensions-apiserver v0.37.3

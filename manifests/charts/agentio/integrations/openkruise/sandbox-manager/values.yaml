@@ -4,7 +4,7 @@ agentio:
   sandbox:
     # Enable Kruise Sandbox discovery and the sidecar Sandbox Manager together.
     # Requires the Kruise Sandbox CRD; not supported with profile=ambient.
-    enabled: false
+    enabled: true
   global:
     hub: docker.io/openkruise
     tag: latest

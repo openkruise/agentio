@@ -191,6 +191,7 @@ func run() error {
 			Prefixes: []string{
 				"AGENTIO_CONFIGMAP_NAME",
 				"AGENTIO_PRIMARY_CONFIGMAP_NAME",
+				"AGENTIO_KRT_DEBOUNCE",
 				"AGENTIO_KUBERNETES_API_",
 				"IDENTITY_PROVIDER_",
 				"TOKEN_CACHE_",

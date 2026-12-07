@@ -319,7 +319,7 @@ The cache environment variables configure every credential provider, whether reg
 
 EPE shares `agentiod`'s Kubernetes client limits: `AGENTIO_KUBERNETES_API_QPS=80` and `AGENTIO_KUBERNETES_API_BURST=160`. These limits also apply to synchronous Sandbox metadata lookups. Ordinary workloads without a matching Sandbox still require an API lookup on each request; size these limits for that traffic. Workload SecurityProfile bindings do not remove the separate Sandbox metadata lookup.
 
-The following table is generated from EPE's Kubernetes client, credential-provider, token-cache, STS-cache, HTTPCallout, and audit-webhook registrations. It shows binary defaults; in particular, the chart sets `TOKEN_CACHE_MAX_SIZE=10000` while the binary defaults to `100000`.
+The following table is generated from EPE's Kubernetes client, profile publication, credential-provider, token-cache, STS-cache, HTTPCallout, and audit-webhook registrations. It shows binary defaults. The chart sets `TOKEN_CACHE_MAX_SIZE=10000` while the binary defaults to `100000`.
 
 ```console
 $ epe -print-env -print-env-format=markdown
@@ -333,6 +333,8 @@ Use `epe -print-env` to inspect all visible registrations, including shared and 
 | Variable | Type | Binary default | Description |
 | --- | --- | --- | --- |
 | <code>AGENTIO_CONFIGMAP_NAME</code> | String | <code>agentio-config</code> | ConfigMap name of Agentio configuration. |
+| <code>AGENTIO_KRT_DEBOUNCE</code> | Duration | <code>200ms</code> | Quiet period before EPE publishes compiled Kubernetes profiles. Zero disables the window. |
+| <code>AGENTIO_KRT_DEBOUNCE_MAX</code> | Duration | <code>1s</code> | Maximum wait to publish compiled Kubernetes profiles during continuous updates in EPE. |
 | <code>AGENTIO_KUBERNETES_API_BURST</code> | Integer | <code>160</code> | Client-side Kubernetes API request burst. Must be positive. |
 | <code>AGENTIO_KUBERNETES_API_QPS</code> | Floating-point | <code>80</code> | Client-side Kubernetes API requests per second. Must be finite and positive. |
 | <code>AGENTIO_PRIMARY_CONFIGMAP_NAME</code> | String | <code>agentio-config-primary</code> | ConfigMap name of primary Agentio configuration. Empty disables the primary overlay. |

@@ -22,10 +22,13 @@ import (
 	"context"
 	"fmt"
 
+	log "sigs.k8s.io/controller-runtime/pkg/log"
+
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform/signers/aliyun/sign"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
+	"github.com/openkruise/agentio/extensions/epe/pkg/logging"
 )
 
 func init() { tokentransform.RegisterSigner(tokentransform.TypeAliyunSTS, New()) }
@@ -44,7 +47,7 @@ func (s *Signer) Kind() tokentransform.CredentialKind { return tokentransform.Cr
 
 // WantsBody is the pre-claim probe: an undetectable scheme makes the
 // request ineligible (resolved through FailStrategy by the filter); a
-// body-consuming scheme (V1-RPC POST) defers signing to the body phase.
+// request needing a payload digest or form fields defers signing to the body phase.
 func (s *Signer) WantsBody(st *filter.Stream) (bool, error) {
 	snap := snapshotFromStream(st)
 	version := sign.Detect(snap)
@@ -56,14 +59,21 @@ func (s *Signer) WantsBody(st *filter.Stream) (bool, error) {
 
 // Sign re-detects the scheme (the body may have arrived since the
 // headers phase) and re-signs the request.
-func (s *Signer) Sign(_ context.Context, st *filter.Stream, body []byte, _ *inputs.Scope, cred tokentransform.Credential, _ any) ([]filter.Mutation, error) {
+func (s *Signer) Sign(
+	ctx context.Context,
+	st *filter.Stream,
+	body []byte,
+	_ *inputs.Scope,
+	cred tokentransform.Credential,
+	_ any,
+) ([]filter.Mutation, error) {
 	snap := snapshotFromStream(st)
 	version := sign.Detect(snap)
 	if version == sign.SignatureUnknown {
 		return nil, fmt.Errorf("aliyunsts: cannot detect Aliyun signature version on this request")
 	}
 	if sign.NeedsBody(version, snap.Method, snap.Headers) {
-		if len(body) == 0 {
+		if version == sign.SignatureV1RPC && len(body) == 0 {
 			return nil, fmt.Errorf("aliyunsts: V1-RPC POST requires request body, but body was not delivered")
 		}
 		snap.Body = body
@@ -75,6 +85,9 @@ func (s *Signer) Sign(_ context.Context, st *filter.Stream, body []byte, _ *inpu
 	})
 	if err != nil {
 		return nil, fmt.Errorf("aliyunsts: resign: %w", err)
+	}
+	if version == sign.SignatureSLSV1 || version == sign.SignatureSLSV4 {
+		log.FromContext(ctx).V(logging.DEBUG).Info("SLS request re-signed", "signatureVersion", version.String())
 	}
 	return buildMutations(res), nil
 }

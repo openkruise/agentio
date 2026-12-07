@@ -76,7 +76,7 @@ func TestPrintEnvFlagDumpsTheEnvironment(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, expected := range []string{
-				"AGENTIO_PUSH_DEBOUNCE", "AGENTIO_KRT_DEBOUNCE",
+				"AGENTIO_PUSH_DEBOUNCE",
 				"AGENTIO_SANDBOX_MODE",
 				"AGENTIO_ENABLE_POLICY_STATUS",
 				"AGENTIO_CA_ROOT_LIFETIME", "AGENTIO_LOG_LEVEL", "AGENTIO_LOG_FORMAT",
