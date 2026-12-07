@@ -70,18 +70,27 @@ func (c *Client) Resolve(ctx context.Context, host string, family Family) (Resul
 	if ok {
 		return requireAddresses(result)
 	}
+	requestCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	answer, err := c.lookup.Lookup(ctx, host, family)
 	if err != nil {
 		return Result{}, fmt.Errorf("resolve DNS host: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
+	if err := requestCtx.Err(); err != nil {
+		return Result{}, err
+	}
+	if err := ctx.Err(); err != nil && !answer.partial() {
 		return Result{}, err
 	}
 	// Count query time against TTL conservatively; a slow lookup must not
 	// increase the lifetime of an early answer in a multi-query response.
-	result = Result{Addresses: selectAddresses(answer.Addresses, family), ExpiresAt: started.Add(max(0, answer.TTL))}
+	result = Result{
+		Addresses: selectAddresses(answer.Addresses, family),
+		ExpiresAt: started.Add(max(0, answer.TTL)),
+		IPv4Error: answer.IPv4Error,
+		IPv6Error: answer.IPv6Error,
+	}
 	result = c.cache.store(key, result, revision)
 	return requireAddresses(result)
 }

@@ -48,17 +48,12 @@ type Cache[K comparable, V any] struct {
 func (c *Cache[K, V]) Get(key K) (V, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	e, ok := c.peek(key)
+	e, ok := c.getLocked(key)
 	if ok {
-		now := c.now()
-		if e.expired(now) {
-			c.remove(key)
-		} else {
-			if c.lru != nil {
-				c.lru.Get(key)
-			}
+		if !e.expired(c.now()) {
 			return e.value, true
 		}
+		c.remove(key)
 	}
 	var zero V
 	return zero, false
@@ -131,9 +126,9 @@ func (c *Cache[K, V]) Keys() []K {
 
 // Storage helpers run under mu. simplelru supplies ordering and capacity eviction;
 // the map variant avoids maintaining access order when capacity is unbounded.
-func (c *Cache[K, V]) peek(key K) (*entry[V], bool) {
+func (c *Cache[K, V]) getLocked(key K) (*entry[V], bool) {
 	if c.lru != nil {
-		return c.lru.Peek(key)
+		return c.lru.Get(key)
 	}
 	e, ok := c.items[key]
 	return e, ok

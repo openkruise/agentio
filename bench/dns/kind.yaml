@@ -1,0 +1,82 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sandbox-dns-bench
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: upstream
+  namespace: sandbox-dns-bench
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: dns-upstream}
+  template:
+    metadata:
+      labels: {app: dns-upstream}
+    spec:
+      containers:
+      - name: upstream
+        image: agentio-dns-bench:dev
+        imagePullPolicy: Never
+        command: [/usr/local/bin/dns-upstream]
+        args: ["-ttl=300"]
+        ports:
+        - {name: dns, containerPort: 5353, protocol: UDP}
+        - {name: stats, containerPort: 8080}
+        readinessProbe:
+          httpGet: {path: /stats, port: 8080}
+        resources:
+          requests: {cpu: "1", memory: 64Mi}
+          limits: {cpu: "2", memory: 256Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: upstream
+  namespace: sandbox-dns-bench
+spec:
+  selector: {app: dns-upstream}
+  ports:
+  - {name: dns-udp, port: 5353, targetPort: 5353, protocol: UDP}
+  - {name: dns-tcp, port: 5353, targetPort: 5353, protocol: TCP}
+  - {name: stats, port: 8080, targetPort: 8080}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dns-server
+  namespace: sandbox-dns-bench
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: dns-server}
+  template:
+    metadata:
+      labels: {app: dns-server}
+    spec:
+      containers:
+      - name: server
+        image: agentio-dns-server:dev
+        imagePullPolicy: Never
+        # Empty -upstream uses the Pod's resolv.conf. The benchmark replaces this
+        # with the fixture Service IP, avoiding DNS in the upstream configuration.
+        args: ["-cache-capacity=100000"]
+        ports:
+        - {name: grpc, containerPort: 8053}
+        readinessProbe:
+          grpc: {port: 8053}
+        resources:
+          requests: {cpu: "1", memory: 128Mi}
+          limits: {cpu: "2", memory: 512Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dns-server
+  namespace: sandbox-dns-bench
+spec:
+  selector: {app: dns-server}
+  ports:
+  - {name: grpc, port: 8053, targetPort: 8053}

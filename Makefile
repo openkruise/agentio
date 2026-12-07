@@ -1,6 +1,6 @@
 .PHONY: build build.agentiod build.epe build.porter test.porter lint.porter clean fmt format gen gen.crddocs gen.envdocs check.envdocs lint lint.golangci lint.logging racetest test test.epe test.integration.agentio.kube test.integration.agentio.product tidy
 
-build: build.agentiod build.epe build.porter build.gateway-agent build.proxy-init
+build: build.agentiod build.epe build.porter build.gateway-agent build.proxy-init build.dns-server
 
 .PHONY: build.proxy-init test.proxy-init test.integration.proxy-init
 build.proxy-init:
@@ -22,6 +22,14 @@ test.integration.proxy-init.kind:
 build.agentiod:
 	mkdir -p out
 	go build -trimpath -o out/agentiod ./cmd/agentiod
+
+.PHONY: build.dns-server test.dns-server
+build.dns-server:
+	mkdir -p out
+	go build -trimpath -o out/dns-server ./cmd/dns-server
+
+test.dns-server:
+	go test -race ./pkg/dns/... ./cmd/dns-server ./bench/dns/...
 
 build.porter:
 	mkdir -p out
