@@ -32,6 +32,8 @@ For a detailed comparison, see [Why not just Istio?](docs/concepts/why-not-just-
 
 Install Agentio, enroll a workload, and apply your first traffic policy with the [getting started guide](docs/getting-started.md).
 
+Inspect the policies published for a Pod and its bound Sandboxes and trace an HTTP request using the [read-only policy workbench](docs/design/policy-admin-workbench.md).
+
 ## License & Attribution
 
 Agentio is licensed under the [Apache License 2.0](LICENSE). Copyright 2026 The Kruise Authors.

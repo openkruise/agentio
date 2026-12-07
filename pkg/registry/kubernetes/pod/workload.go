@@ -70,7 +70,12 @@ func IsEligible(pod *corev1.Pod) bool {
 
 // WorkloadUID returns the stable WDS identity used for a Pod-shaped Workload.
 func WorkloadUID(clusterID string, pod *corev1.Pod) string {
-	return clusterID + "//Pod/" + pod.Namespace + "/" + pod.Name
+	return WorkloadUIDForName(clusterID, pod.Namespace, pod.Name)
+}
+
+// WorkloadUIDForName returns the WDS key of a named Pod.
+func WorkloadUIDForName(clusterID, namespace, name string) string {
+	return clusterID + "//Pod/" + namespace + "/" + name
 }
 
 // BaseWorkloadFromPod projects Pod networking and its native source reference.

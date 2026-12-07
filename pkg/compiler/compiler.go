@@ -139,6 +139,20 @@ func (c *Compiler) Failures() map[string]string {
 	return c.failures.snapshot()
 }
 
+// FailuresFor returns current compiler errors only for the requested object keys.
+func (c *Compiler) FailuresFor(keys []string) map[string]string {
+	r := c.failures
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	result := make(map[string]string)
+	for _, key := range keys {
+		if message, ok := r.failures[key]; ok {
+			result[key] = message
+		}
+	}
+	return result
+}
+
 func (c *Compiler) Snapshot() (model.ResourceSet, error) {
 	return model.NewResourceSet(c.graph.resources.List())
 }

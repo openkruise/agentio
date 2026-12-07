@@ -15,6 +15,12 @@ global:
   clusterDomain: cluster.local
   caCertConfigMap: agentio-ca-certs
 
+# Shared policy workbench.
+admin:
+  enabled: false
+  # Existing Secret with a password key. Leave empty to generate and retain one.
+  passwordSecret: ""
+
 agentiod:
   nameOverride: agentiod
   fullnameOverride: ""

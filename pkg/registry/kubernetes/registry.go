@@ -75,6 +75,7 @@ type Registry struct {
 	GlobalSecurityProfileObjects krt.Collection[*agentsv1alpha1.GlobalSecurityProfile]
 
 	Sandboxes                  *registry.Source[model.Sandbox]
+	SandboxUIDForName          func(namespace, name string) string
 	Workloads                  krt.Collection[model.Workload]
 	Services                   krt.Collection[model.Service]
 	Endpoints                  krt.Collection[model.Endpoint]
@@ -182,6 +183,7 @@ func New(
 			TrustDomain: options.TrustDomain,
 		}, stop)
 		r.Sandboxes = sandboxSource.Sandboxes
+		r.SandboxUIDForName = sandboxSource.SandboxUIDForName
 	}
 	// Every eligible Pod remains a communication endpoint, regardless of the
 	// runtime it hosts or the runtime's lifecycle.

@@ -69,6 +69,12 @@ Static gateway mode works without injector configuration. Setting `agentio.agent
 
 When Agentio is enabled, the chart also installs a `ValidatingWebhookConfiguration` for the four policy kinds with `failurePolicy: Fail` and an empty `caBundle`. Agentiod patches the CA bundle from its workload root at startup and on CA rotation. Until that first patch lands, and whenever agentiod is unavailable, CREATE/UPDATE of these policy resources is rejected. This fail-closed window is expected during installation and control-plane rollouts: apply policy changes after `kubectl rollout status deployment/agentiod -n sandbox-system` succeeds, and run agentiod with multiple replicas to avoid blocking policy writes during downtime.
 
+Set `agentio.admin.enabled: true` to enable the policy workbench. Helm creates `<manager-release>-admin-password` in the Agentio namespace on first use. To supply an existing Secret from that namespace, set `agentio.admin.passwordSecret`. For a release named `sandbox-manager` using the default Agentio namespace, read the generated password for `admin` with the following command.
+
+```sh
+kubectl -n sandbox-system get secret sandbox-manager-admin-password -o jsonpath='{.data.password}' | base64 --decode
+```
+
 Configure the sandbox-controller release separately when changing bootstrap settings in the manager:
 
 `agentio.sandbox.enabled` defaults to `true` in both bundles, because Sandboxes

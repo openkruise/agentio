@@ -16,6 +16,11 @@ agentio:
     caCertConfigMap: agentio-ca-certs
     namespace: sandbox-system
     createNamespace: true
+  # Shared policy workbench.
+  admin:
+    enabled: false
+    # Existing Secret with a password key. Leave empty to generate and retain one.
+    passwordSecret: ""
   agentiod:
     nameOverride: agentiod
     fullnameOverride: ""
