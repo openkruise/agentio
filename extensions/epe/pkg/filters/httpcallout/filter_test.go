@@ -47,7 +47,6 @@ func newFilter(t *testing.T, cfg Config, client Client) filter.Filter {
 	t.Helper()
 	effective := testConfig(t, cfg)
 	return NewDescriptor(Deps{Client: client}).New(filter.RuleConfig[Config]{
-		ID:  testUnitID(),
 		Cfg: effective,
 	})
 }
@@ -382,9 +381,6 @@ func TestFilterRequestBodyCallsOutAndAppliesTheDecision(t *testing.T) {
 	}
 	if got.Request.Body == nil || *got.Request.Body != `{"input":"hi"}` {
 		t.Errorf("invocation body = %#v, want the buffered body", got.Request.Body)
-	}
-	if got.Policy != (PolicyContext{Scope: "default/profile", Rule: "inspect", Ordinal: 2}) {
-		t.Errorf("invocation policy = %#v, want the rule identity", got.Policy)
 	}
 }
 

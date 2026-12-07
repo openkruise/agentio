@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -28,6 +29,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/extensionprovider"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/httpcallout"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
+	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 	"github.com/openkruise/agentio/extensions/epe/pkg/testing/enginetest"
 )
 
@@ -93,11 +95,6 @@ func newFailingEndpoint(t *testing.T) *httptest.Server {
 func strptr(s string) *string { return &s }
 func intptr(i int) *int       { return &i }
 
-const (
-	testScope = "default/outbound"
-	testRule  = "callout"
-)
-
 // newWireHarness projects payload and returns the wire harness driving
 // exactly one httpcallout unit.
 func newWireHarness(t *testing.T, endpoint, payload string) *enginetest.Harness {
@@ -117,7 +114,7 @@ func newWireHarness(t *testing.T, endpoint, payload string) *enginetest.Harness 
 		Definition: httpcallout.NewDefinition(httpcallout.Deps{Client: httpcallout.NewHTTPClient(providers)}),
 		Payload:    payload,
 		Profile:    inputs.Profile{Name: "outbound", Namespace: "default"},
-		Rule:       inputs.Rule{Name: testRule},
+		Rule:       inputs.Rule{Name: "callout"},
 	})
 }
 
@@ -127,6 +124,8 @@ func requestPayload(failOpen bool) string {
 }
 
 func TestScenario_RequestContinueMutationReachesExtProcWire(t *testing.T) {
+	const authority = "api.example.com:8443"
+	const path = "/v1/chat?tag=a%2Fb&tag=c"
 	endpoint := newEndpoint(t, func(t *testing.T, inv httpcallout.Invocation) httpcallout.Decision {
 		if inv.Phase != httpcallout.PhaseRequest {
 			t.Errorf("phase = %q, want request", inv.Phase)
@@ -134,14 +133,18 @@ func TestScenario_RequestContinueMutationReachesExtProcWire(t *testing.T) {
 		if inv.Request.Body == nil || *inv.Request.Body != `{"prompt":"hello"}` {
 			t.Errorf("request body = %v, want the posted document", inv.Request.Body)
 		}
-		if inv.Request.Method != "POST" || inv.Request.Host != "api.example.com" || inv.Request.Path != "/v1/chat" {
-			t.Errorf("request view = %+v, want POST api.example.com /v1/chat", inv.Request)
+		if inv.Request.Method != "POST" || inv.Request.Authority != authority || inv.Request.Path != path {
+			t.Errorf("request view = %+v, want POST %s %s", inv.Request, authority, path)
 		}
-		if inv.Source.Namespace != "default" || inv.Source.Workload != "sandbox-a" {
-			t.Errorf("source = %+v, want default/sandbox-a", inv.Source)
+		if w := inv.Subject.Workload; w == nil || w.Namespace != "default" ||
+			w.Name != "runner-0" || w.Labels["app"] != "demo" {
+			t.Errorf("subject workload = %+v, want default/runner-0 with app=demo", w)
 		}
-		if inv.Policy.Scope != testScope || inv.Policy.Rule != testRule {
-			t.Errorf("policy = %+v, want %s/%s", inv.Policy, testScope, testRule)
+		if sb := inv.Subject.Sandbox; sb == nil || sb.UID != "kruise:sbx" {
+			t.Errorf("subject sandbox = %+v, want kruise:sbx", sb)
+		}
+		if inv.Source.Address != "10.0.0.8" {
+			t.Errorf("source address = %q, want 10.0.0.8", inv.Source.Address)
 		}
 		return httpcallout.Decision{
 			Version: httpcallout.ProtocolVersion,
@@ -157,11 +160,19 @@ func TestScenario_RequestContinueMutationReachesExtProcWire(t *testing.T) {
 
 	enginetest.DeliverySweep(t, []byte(`{"prompt":"hello"}`), func(t *testing.T, withBody func(*enginetest.RequestBuilder) *enginetest.RequestBuilder) {
 		h := newWireHarness(t, endpoint.URL, requestPayload(false))
-		msgs := withBody(enginetest.NewRequest("POST", "api.example.com", "/v1/chat").
+		msgs := withBody(enginetest.NewRequest("POST", authority, path).
 			RequestID("req-1").
 			Header("X-Legacy", "old").
 			Header("Content-Type", "application/json").
-			Workload("default", "sandbox-a", map[string]string{"app": "demo"})).
+			SourceAddress("10.0.0.8:54321").
+			Subject(subject.Subject{
+				Workload: subject.Workload{
+					Namespace: "default",
+					Name:      "runner-0",
+					Labels:    map[string]string{"app": "demo"},
+				},
+				Sandbox: &subject.Sandbox{UID: "kruise:sbx"},
+			})).
 			Build()
 
 		verdict := h.RunMessages(t, msgs)
@@ -269,6 +280,7 @@ func TestScenario_RequestRespondBlocksOnExtProcWire(t *testing.T) {
 }
 
 func TestScenario_ResponsePhaseCalloutReachesExtProcWire(t *testing.T) {
+	const cookie = "theme=dark; Expires=Wed, 09 Jun 2027 10:18:14 GMT"
 	endpoint := newEndpoint(t, func(t *testing.T, inv httpcallout.Invocation) httpcallout.Decision {
 		if inv.Phase != httpcallout.PhaseResponse {
 			t.Errorf("phase = %q, want response", inv.Phase)
@@ -282,8 +294,11 @@ func TestScenario_ResponsePhaseCalloutReachesExtProcWire(t *testing.T) {
 		if inv.Response.Body == nil || *inv.Response.Body != `{"answer":"42"}` {
 			t.Errorf("upstream body = %v, want the served document", inv.Response.Body)
 		}
-		if inv.Response.Headers["server"] != "upstream" {
+		if !slices.Equal(inv.Response.Headers["server"], []string{"upstream"}) {
 			t.Errorf("upstream headers = %+v, want server=upstream", inv.Response.Headers)
+		}
+		if values := inv.Response.Headers["set-cookie"]; !slices.Equal(values, []string{cookie, "lang=zh"}) {
+			t.Errorf("set-cookie = %q", values)
 		}
 		return httpcallout.Decision{
 			Version: httpcallout.ProtocolVersion,
@@ -305,6 +320,8 @@ func TestScenario_ResponsePhaseCalloutReachesExtProcWire(t *testing.T) {
 		Workload("default", "sandbox-a", nil).
 		ResponseHeaders(http.StatusOK).
 		ResponseHeader("server", "upstream").
+		ResponseHeader("set-cookie", cookie).
+		ResponseHeader("set-cookie", "lang=zh").
 		ResponseBody([]byte(`{"answer":"42"}`)).
 		Build()
 
@@ -378,27 +395,19 @@ func TestScenario_ResponseRespondBlocksOnExtProcWire(t *testing.T) {
 	}
 }
 
-// TestScenario_BothPhasesInOneExchange is the only place two callouts of one
-// exchange are observed together. Three things regress silently without it: the
-// single ModeOverride must restate BOTH body modes because Envoy copies them
-// unconditionally (extproc/request.go:149-150), so a request-body subscription
-// and a response-header subscription have to survive in the same message; and
-// both invocations must carry the same request.id, because a scanner correlating
-// the two halves has nothing else to join on.
+// Both phases use one Envoy mode override and receive their own HTTP message.
 func TestScenario_BothPhasesInOneExchange(t *testing.T) {
 	const wantID = "req-8"
 	endpoint := newEndpoint(t, func(t *testing.T, inv httpcallout.Invocation) httpcallout.Decision {
-		if inv.Request == nil || inv.Request.ID != wantID {
-			t.Errorf("correlation id = %+v, want %q on both phases", inv.Request, wantID)
-		}
 		decision := httpcallout.Decision{
 			Version: httpcallout.ProtocolVersion,
 			Action:  actionPtr(httpcallout.ActionContinue),
 		}
 		switch inv.Phase {
 		case httpcallout.PhaseRequest:
-			if inv.Request.Body == nil || *inv.Request.Body != `{"prompt":"hello"}` {
-				t.Errorf("request body = %v, want the posted document", inv.Request.Body)
+			if inv.Request == nil || !slices.Equal(inv.Request.Headers["x-request-id"], []string{wantID}) || inv.Request.Body == nil ||
+				*inv.Request.Body != `{"prompt":"hello"}` {
+				t.Errorf("request = %+v, want ID %q and the posted document", inv.Request, wantID)
 			}
 			decision.Request = &httpcallout.RequestMutation{
 				Headers: []httpcallout.HeaderMutation{
@@ -406,6 +415,9 @@ func TestScenario_BothPhasesInOneExchange(t *testing.T) {
 				},
 			}
 		case httpcallout.PhaseResponse:
+			if inv.Request != nil {
+				t.Errorf("response phase carried a request: %+v", inv.Request)
+			}
 			if inv.Response == nil {
 				t.Fatalf("response-phase invocation has no response")
 			}
@@ -420,7 +432,11 @@ func TestScenario_BothPhasesInOneExchange(t *testing.T) {
 		return decision
 	})
 
-	h := newWireHarness(t, endpoint.URL, `{"provider":"scanner","request":{"body":true},"response":{}}`)
+	h := newWireHarness(t, endpoint.URL, `{
+		"provider":"scanner",
+		"request":{"headers":{"mode":"allowlist","allowlist":["x-request-id"]},"body":true},
+		"response":{}
+	}`)
 	msgs := enginetest.NewRequest("POST", "api.example.com", "/v1/chat").
 		RequestID(wantID).
 		Workload("default", "sandbox-a", nil).

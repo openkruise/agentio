@@ -281,9 +281,11 @@ httpCallout:
   failStrategy: Block
 ```
 
-Omitting a phase disables it; `{}` enables a metadata-only callout. Headers and bodies are hidden by default. With headers enabled, omitting `filter` sends all headers, including credentials and cookies. A filter must contain exactly one non-empty `allowList` or `denyList`; matching is case-insensitive. Disabled headers ignore their filter.
+Omitting a phase disables it. An empty phase (`{}`) sends caller context and the HTTP method, scheme, authority and path for a request, or the status code for a response. The authority retains an explicit port and the path includes the query string.
 
-Enabling a body buffers and sends the complete UTF-8 body. Each phase has its own `maxBytes` (default 1 MiB, maximum 8 MiB); oversized content fails without truncation. Disabled bodies ignore the limit. These limits do not configure Envoy buffering or the provider's decision-response size limit. Response invocations include request correlation metadata, but no request headers or body.
+Forwarded headers use lowercase names and arrays of values in gateway order, including for single-value headers. Ordinary headers and bodies are hidden by default. With headers enabled, omitting `filter` sends all ordinary headers, including credentials and cookies. A filter must contain exactly one non-empty `allowList` or `denyList`. Matching is case-insensitive and applies to `content-type` and `x-request-id` like any other header. Disabled headers ignore their filter.
+
+Enabling a body buffers and sends the complete UTF-8 body. Each phase has its own `maxBytes` (default 1 MiB, maximum 8 MiB); oversized content fails without truncation. Disabled bodies ignore the limit. These limits do not configure Envoy buffering or the provider's decision-response size limit. Each invocation carries one HTTP message, `request` in the request phase and `response` in the response phase.
 
 `failStrategy` defaults to `Block`. Provider lookup, transport, timeout, disclosure, and protocol errors follow this strategy; `Allow` and `Ignore` skip the failed callout's mutations and continue. A valid immediate response is always honored. Missing or wrong-type providers fail at execution time without fallback. Invalid phase, header-filter, or action configuration rejects the profile version during compilation and retains its last valid version.
 

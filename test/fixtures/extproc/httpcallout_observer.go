@@ -52,16 +52,20 @@ func newCalloutFixture() *calloutFixture {
 		transport:    map[string]*calloutConnection{},
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/", &httpcallout.Handler{Observe: func(inv protocol.Invocation) {
+	mux.Handle("/", &httpcallout.Handler{Observe: func(r *http.Request, inv protocol.Invocation) {
+		name := r.URL.Query().Get("case")
+		if name == "" {
+			return
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		f.observation(inv.Request.Path).Invocations[string(inv.Phase)] = inv
+		f.observation(name).Invocations[string(inv.Phase)] = inv
 	}})
 	mux.HandleFunc("POST /origin/{name}", f.origin)
-	mux.HandleFunc("GET /observations", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /observations/{name}", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if err := json.NewEncoder(w).Encode(f.observations[r.URL.Query().Get("path")]); err != nil {
+		if err := json.NewEncoder(w).Encode(f.observations[r.PathValue("name")]); err != nil {
 			http.Error(w, err.Error(), 500)
 		}
 	})
@@ -69,11 +73,11 @@ func newCalloutFixture() *calloutFixture {
 	return f
 }
 
-func (f *calloutFixture) observation(path string) *calloutObservation {
-	observation := f.observations[path]
+func (f *calloutFixture) observation(name string) *calloutObservation {
+	observation := f.observations[name]
 	if observation == nil {
 		observation = &calloutObservation{Invocations: map[string]protocol.Invocation{}}
-		f.observations[path] = observation
+		f.observations[name] = observation
 	}
 	return observation
 }
@@ -85,7 +89,7 @@ func (f *calloutFixture) origin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.mu.Lock()
-	observation := f.observation(r.URL.Path)
+	observation := f.observation(r.PathValue("name"))
 	observation.OriginCalls++
 	observation.OriginBody = string(body)
 	observation.OriginHeaders = r.Header.Clone()

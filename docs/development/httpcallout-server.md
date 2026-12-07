@@ -2,6 +2,8 @@
 
 An HTTPCallout server receives a JSON `Invocation` from the Egress Policy Enforcer (EPE) and returns a JSON `Decision`. The wire format is the same over HTTP1, HTTPS HTTP2 and cleartext HTTP2 (h2c); it is not gRPC. This example allows requests by default, rejects the illustrative destination `blocked.example`, and adds a verdict header to the message for the current phase. It is a minimal HTTP-only server: it sets up no TLS listener and no Kubernetes Service.
 
+For a platform-managed processor that needs to keep state across request and response events on one gRPC stream, see [Develop an additional external processor](additional-ext-proc-server.md#choose-an-integration).
+
 ## Run the example
 
 Use the Go version in the repository's `go.mod` (currently 1.26.8). Save the following as `/tmp/httpcallout-example.go` and run it from the Agentio repository root so imports resolve against the same checkout as EPE. The protocol types are reused from the implementation, not a separately versioned SDK; an independently built service should pin its Agentio dependency to the release it integrates with.
@@ -15,6 +17,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/httpcallout"
@@ -37,7 +40,7 @@ func callout(w http.ResponseWriter, r *http.Request) {
 	}
 
 	builder := httpcallout.Continue(inv.Phase).SetHeader("x-scanner-verdict", "allowed")
-	if inv.Request.Host == "blocked.example" {
+	if req := inv.Request; req != nil && (&url.URL{Host: req.Authority}).Hostname() == "blocked.example" {
 		builder = httpcallout.Respond(inv.Phase, http.StatusForbidden).
 			Reason("blocked_destination").
 			Body("blocked by scanner\n")
@@ -89,15 +92,53 @@ Without `-h2c`, the server accepts HTTP1 only. With it, the same listener accept
 
 ## Exercise the contract
 
-Send a request-phase invocation directly to the server:
+Both the `Invocation` and the returned `Decision` use `version: "0.1"`. EPE sends a separate POST for each enabled phase reached by the exchange. A request-phase invocation carries `request`. A response-phase invocation carries only the upstream `response` and the available caller context. In both phases, `subject` identifies the caller and `source` describes its network origin as observed by the egress gateway.
+
+| Invocation field | JSON type | Meaning |
+| --- | --- | --- |
+| `subject.workload.namespace` | string | Namespace of the host workload. |
+| `subject.workload.name` | string | Workload instance name. For Kubernetes workloads this is the Pod name. |
+| `subject.workload.labels` | object of string values | Labels of the host workload. |
+| `subject.sandbox.uid` | string | Discovery UID of the Sandbox executing the request. Compare the full, case-sensitive value. |
+| `source.address` | string | Downstream IP address observed by the gateway. |
+| `request.method`, `request.scheme` | string | HTTP method and scheme. |
+| `request.authority` | string | Value of `:authority`, or HTTP/1 `Host`, including an explicitly supplied port. |
+| `request.path` | string | Verbatim `:path`, including any query string, with escaping and parameter order preserved. |
+| `response.statusCode` | integer | Upstream HTTP status code. |
+| `request.headers`, `response.headers` | object of string arrays | Selected ordinary headers for this phase, keyed by lowercase name. Each array contains all values received for that name in order, including empty values. A single value uses a one-element array. EPE omits an empty map. |
+| `request.body`, `response.body` | string | Complete UTF-8 body for this phase. EPE omits the field when collection is disabled and sends `""` for a collected empty body. |
+
+EPE sends the available workload fields and includes `subject.sandbox` only for an explicit, nonempty Sandbox UID. The workload, sandbox, and network metadata are independent. EPE omits empty objects, so a call can carry only `source.address` or only `subject.sandbox.uid`.
+
+The request method, scheme, authority and path, or the response status, are available with header forwarding disabled. To receive `content-type` or `x-request-id`, select the header in the corresponding phase. The response phase reads its headers from the upstream response.
+
+### Request phase
+
+Send a request-phase invocation directly to the server.
 
 ```sh
 curl -sS http://127.0.0.1:18080/callout \
   -H 'Content-Type: application/json' \
-  --data-binary '{"version":"0.1","phase":"request","source":{"namespace":"default","pod":"agent-demo"},"policy":{"scope":"example","rule":"scan","ordinal":0},"request":{"id":"demo-1","method":"GET","scheme":"https","host":"allowed.example","port":443,"path":"/","rawQuery":"","contentType":""}}'
+  --data-binary '{
+    "version": "0.1",
+    "phase": "request",
+    "subject": {
+      "workload": {"namespace": "default", "name": "agent-demo", "labels": {"app": "agent"}},
+      "sandbox": {"uid": "kruise:sbx-42"}
+    },
+    "source": {"address": "10.0.0.8"},
+    "request": {
+      "method": "POST",
+      "scheme": "https",
+      "authority": "allowed.example:8443",
+      "path": "/v1/run?tag=a%2Fb&tag=c",
+      "headers": {"content-type": ["application/json"], "x-request-id": ["demo-1"]},
+      "body": "{\"input\":\"hi\"}"
+    }
+  }'
 ```
 
-The decision continues processing and sets a request header; omission of `action` means `continue`:
+The server returns this decision to set a request header. An omitted `action` defaults to `continue`.
 
 ```json
 {
@@ -114,7 +155,7 @@ The decision continues processing and sets a request header; omission of `action
 }
 ```
 
-Change `host` to `blocked.example` to receive this decision, still with HTTP status 200 from the callout server:
+Change `request.authority` to `blocked.example:8443` to receive this decision with HTTP status 200 from the callout server.
 
 ```json
 {
@@ -128,9 +169,45 @@ Change `host` to `blocked.example` to receive this decision, still with HTTP sta
 }
 ```
 
-EPE returns that 403 to the original caller. In the request phase it does not send the request upstream; in the response phase it replaces the already received upstream response. Returning HTTP 403 directly from the callout endpoint instead is a callout failure and follows the rule's `failStrategy`, so it is not an equivalent way to deny traffic. Keep `reason` a short, stable audit explanation; the protocol limits it to 256 bytes and permits it only with `respond`.
+EPE returns that 403 to the original caller before the request reaches the upstream. A response-phase handler can also use `respond` to replace an upstream response. An HTTP 403 from the callout endpoint itself triggers the rule's `failStrategy`. The optional `reason` on a `respond` decision provides a short audit explanation of up to 256 bytes.
 
-For a response-phase call, set `phase` to `response`, add `"response":{"statusCode":200,"contentType":"text/plain","body":"hello"}`, and keep the `request` object free of `headers` and `body`. The example then sets `response.headers` instead of `request.headers`. To check h2c with an HTTP2-enabled curl build, add `--http2-prior-knowledge` to the command; otherwise the command exercises HTTP1 even though the server accepts both.
+### Response phase
+
+Send a response-phase invocation directly to the same endpoint. This example includes the upstream body, as EPE would when `response.body.enabled` is true.
+
+```sh
+curl -sS http://127.0.0.1:18080/callout \
+  -H 'Content-Type: application/json' \
+  --data-binary '{
+    "version": "0.1",
+    "phase": "response",
+    "subject": {
+      "workload": {"namespace": "default", "name": "agent-demo", "labels": {"app": "agent"}},
+      "sandbox": {"uid": "kruise:sbx-42"}
+    },
+    "source": {"address": "10.0.0.8"},
+    "response": {
+      "statusCode": 200,
+      "headers": {"content-type": ["text/plain"], "set-cookie": ["theme=dark; Path=/", "lang=zh; Path=/"]},
+      "body": "hello"
+    }
+  }'
+```
+
+The server returns this decision to set a response header.
+
+```json
+{
+  "version": "0.1",
+  "response": {
+    "headers": [
+      {"operation": "set", "name": "x-scanner-verdict", "value": "allowed"}
+    ]
+  }
+}
+```
+
+To run either example over h2c, add `--http2-prior-knowledge` to the curl command when using an HTTP2-enabled build.
 
 ## Connect EPE to the server
 
@@ -163,11 +240,17 @@ httpCallout:
     body:
       enabled: true
       maxBytes: 1048576
-  response: {}
+  response:
+    headers:
+      enabled: true
+      filter:
+        allowList: [content-type, set-cookie]
+    body:
+      enabled: true
   failStrategy: Block
 ```
 
-This sends the request body and selected headers, and enables a metadata-only response-phase call. It makes two callouts for an exchange that reaches the response phase; remove `response` if only request scanning is needed. The destination must also be permitted by the applicable traffic policy. See [SecurityProfile HTTP callouts](../reference/security-profile.md#http-callouts) for rule placement, phase selection and failure behavior.
+This configuration sends each phase's body and selected headers, as shown in the examples. Set `response: {}` for a response call with only the status code and caller context, or omit `response` to disable that call. The destination must also be permitted by the applicable traffic policy. See [SecurityProfile HTTP callouts](../reference/security-profile.md#http-callouts) for rule placement, phase selection and failure behavior.
 
 ## Extend the handler
 
@@ -175,6 +258,6 @@ This sends the request body and selected headers, and enables a metadata-only re
 - Treat an absent body as "not collected," distinct from a present empty string. Bodies are complete UTF-8 strings, not base64 or streamed chunks. In the response phase only `response.body` can be present; the original request body is not retained. Enable the corresponding phase body in the policy before relying on it for scanning.
 - Set `request` mutations only when continuing the request phase and `response` mutations when continuing the response phase. `respond` instead requires `response.statusCode` and cannot include request mutations. A body mutation replaces the whole body. The builder validates these rules in `Build()`; when constructing `Decision` structs directly, use `Decision.Validate(phase)` in your service's tests.
 - The example caps the encoded invocation JSON at 8 MiB, which is separate from the policy's original-body limit. JSON escaping and forwarded headers add bytes, so do not assume an 8 MiB original body fits in an 8 MiB invocation. Size this limit for your policy. EPE separately limits the decision JSON to 1 MiB by default through `HTTP_CALLOUT_MAX_RESPONSE_BYTES`.
-- Return a non-2xx status for service failures and a 2xx response with a valid decision for business outcomes. EPE does not follow redirects or retry failed callouts. Avoid logging forwarded bodies, credentials or cookies; use `request.id` and the source/policy metadata for correlation.
+- Return a non-2xx status for service failures and a 2xx response with a valid decision for business outcomes. EPE does not follow redirects or retry failed callouts. Keep forwarded bodies, credentials, and cookies out of logs.
 
 For reusable integration testing, the [existing test server](../../test/fixtures/httpcallout/README.md) already provides continue, mutation, denial, delay, reset and malformed-response endpoints, plus configurable HTTP2 streams and receive windows. Its [handler](../../test/fixtures/httpcallout/handler.go) is a larger example using the same production protocol types.

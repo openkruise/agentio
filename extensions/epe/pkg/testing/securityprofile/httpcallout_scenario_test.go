@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -41,7 +42,8 @@ func TestScenario_HTTPCalloutPublicAPI(t *testing.T) {
 				}
 				calls.Add(1)
 				if inv.Phase == httpcallout.PhaseRequest {
-					if inv.Request.Body == nil || *inv.Request.Body != "abc" || inv.Request.Headers["x-id"] != "123" ||
+					if inv.Request == nil || inv.Request.Body == nil || *inv.Request.Body != "abc" ||
+						!slices.Equal(inv.Request.Headers["x-id"], []string{"first", "", "123"}) ||
 						len(inv.Request.Headers) != 1 {
 						t.Errorf("request disclosure = %+v", inv.Request)
 					}
@@ -52,10 +54,9 @@ func TestScenario_HTTPCalloutPublicAPI(t *testing.T) {
 						t.Error(err)
 					}
 				} else {
-					if inv.Response.Body == nil || *inv.Response.Body != "12345" ||
-						inv.Response.Headers["set-cookie"] != "" ||
-						inv.Request.Body != nil ||
-						len(inv.Request.Headers) != 0 {
+					if inv.Request != nil || inv.Response == nil || inv.Response.Body == nil ||
+						*inv.Response.Body != "12345" || inv.Response.Headers["set-cookie"] != nil ||
+						!slices.Equal(inv.Response.Headers["www-authenticate"], []string{"Basic", "Bearer"}) {
 						t.Errorf("response disclosure = %+v request=%+v", inv.Response, inv.Request)
 					}
 					if _, err := fmt.Fprint(
@@ -113,11 +114,15 @@ metadata:
 				t,
 				enginetest.NewRequest("POST", "api.example.com", "/").
 					Workload("test-ns", "sandbox", nil).
+					Header("X-Id", "first").
+					Header("x-id", "").
 					Header("x-id", "123").
 					Header("authorization", "secret").
 					Body([]byte("abc")).
 					ResponseHeaders(200).
 					ResponseHeader("set-cookie", "secret").
+					ResponseHeader("www-authenticate", "Basic").
+					ResponseHeader("WWW-Authenticate", "Bearer").
 					ResponseBody([]byte("12345")),
 			)
 			v.RequireHeader(t, "x-scanned", "yes")

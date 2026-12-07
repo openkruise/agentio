@@ -54,10 +54,6 @@ var (
 	benchErr     error
 )
 
-// benchRequestID is the correlation id the benchmark stream carries, so the
-// invocation the builder produces is priced with one present.
-const benchRequestID = "req-bench"
-
 // benchBodySizes spans a header-sized payload, a typical agent request, and
 // DefaultMaxBodyBytes — the largest body a default config will send.
 var benchBodySizes = []int{1 << 10, 64 << 10, 1 << 20}
@@ -68,11 +64,17 @@ var benchBodySizes = []int{1 << 10, 64 << 10, 1 << 20}
 // present so HeaderModeAll copies them like any other header.
 func benchStream(nOperator int) *filter.Stream {
 	reqHeaders := map[string]string{
+		":method":       "POST",
+		":scheme":       "https",
+		":authority":    "api.example.com",
+		":path":         "/v1/run?debug=true&trace=1",
 		"content-type":  "application/json",
+		"x-request-id":  "req-bench",
 		"authorization": "Bearer caller-credential",
 		"cookie":        "session=abc",
 	}
 	respHeaders := map[string]string{
+		":status":      "200",
 		"content-type": "application/json",
 		"set-cookie":   "session=upstream-minted",
 	}
@@ -92,7 +94,7 @@ func benchStream(nOperator int) *filter.Stream {
 			},
 		},
 	},
-		RequestID: benchRequestID,
+		RequestID: reqHeaders["x-request-id"],
 		Request: httpreq.HTTPRequest{
 			Host:     "api.example.com",
 			Port:     443,
@@ -227,7 +229,6 @@ func (c *benchClient) Call(_ context.Context, _ string, inv Invocation) (Decisio
 func benchFilter(b *testing.B, cfg Config, client Client) filter.Filter {
 	b.Helper()
 	return NewDescriptor(Deps{Client: client}).New(filter.RuleConfig[Config]{
-		ID:  testUnitID(),
 		Cfg: benchConfig(b, cfg),
 	})
 }
@@ -242,20 +243,8 @@ func benchFilter(b *testing.B, cfg Config, client Client) filter.Filter {
 // caller can grow those two maps and not the allowlist one. none allocates
 // nothing.
 //
-// denylist is the one to read closely, because it is the recommended baseline and
-// the most expensive mode: about +22% over all at 8 headers and +30% at 32.
-//
-// The reason is not the obvious one. forwardedHeaders rebuilds the `denied` set on
-// every invocation from a cfg.Denylist that Effective already fixed at load time,
-// which reads like a memoisation candidate — but the measurements say it is not
-// worth memoising. The gap over all scales with the header count rather than with
-// the denylist length (about 101ns over 11 headers and 320ns over 35, the same
-// per-header rate), so the fixed set-build is lost in the noise. What costs is the
-// per-header lookup and individual assignment, against all's bulk maps.Copy.
-//
-// Allocations are identical to all, which is the other thing not to misread: the
-// `denied` set never escapes forwardedHeaders, so it stays on the stack and never
-// shows up in B/op. This mode is a CPU cost, not a memory one.
+// Both all and denylist copy ordinary headers. Denylist also removes each
+// configured header from the copy.
 func BenchmarkBuildRequestInvocation(b *testing.B) {
 	for _, headers := range []int{8, 32} {
 		modes := []struct {
@@ -272,16 +261,14 @@ func BenchmarkBuildRequestInvocation(b *testing.B) {
 			b.Run(name, func(b *testing.B) {
 				cfg := benchConfig(b, Config{Request: &PhaseConfig{Headers: mode.cfg}})
 				st := benchStream(headers)
-				id := testUnitID()
-				// Guard the fixture: a builder that errors would otherwise be
-				// benchmarked on its error path.
-				if _, err := buildRequestInvocation(cfg, id, st, filter.Body{}); err != nil {
-					b.Fatalf("buildRequestInvocation: %v", err)
-				}
 				b.ReportAllocs()
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
-					benchInv, _ = buildRequestInvocation(cfg, id, st, filter.Body{})
+					var err error
+					benchInv, err = buildRequestInvocation(cfg, st, filter.Body{})
+					if err != nil {
+						b.Fatal(err)
+					}
 				}
 			})
 		}
@@ -297,16 +284,16 @@ func BenchmarkBuildRequestInvocationBody(b *testing.B) {
 		b.Run(benchSizeName(size), func(b *testing.B) {
 			cfg := benchConfig(b, Config{Request: &PhaseConfig{Body: true}})
 			st := benchStream(8)
-			id := testUnitID()
 			body := benchBody(size)
-			if _, err := buildRequestInvocation(cfg, id, st, body); err != nil {
-				b.Fatalf("buildRequestInvocation: %v", err)
-			}
 			b.SetBytes(int64(len(body.Bytes)))
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				benchInv, _ = buildRequestInvocation(cfg, id, st, body)
+				var err error
+				benchInv, err = buildRequestInvocation(cfg, st, body)
+				if err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}
@@ -325,19 +312,19 @@ func BenchmarkBuildResponseInvocation(b *testing.B) {
 				Body:    collect,
 			}})
 			st := benchStream(8)
-			id := testUnitID()
 			var body filter.Body
 			if collect {
 				body = benchBody(size)
 				b.SetBytes(int64(len(body.Bytes)))
 			}
-			if _, err := buildResponseInvocation(cfg, id, st, body); err != nil {
-				b.Fatalf("buildResponseInvocation: %v", err)
-			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				benchInv, _ = buildResponseInvocation(cfg, id, st, body)
+				var err error
+				benchInv, err = buildResponseInvocation(cfg, st, body)
+				if err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}
@@ -360,7 +347,7 @@ func BenchmarkInvocationValidate(b *testing.B) {
 				body = benchBody(size)
 				b.SetBytes(int64(len(body.Bytes)))
 			}
-			inv, err := buildRequestInvocation(cfg, testUnitID(), benchStream(8), body)
+			inv, err := buildRequestInvocation(cfg, benchStream(8), body)
 			if err != nil {
 				b.Fatalf("buildRequestInvocation: %v", err)
 			}
@@ -393,7 +380,7 @@ func BenchmarkMarshalInvocation(b *testing.B) {
 				body = benchBody(size)
 				b.SetBytes(int64(len(body.Bytes)))
 			}
-			inv, err := buildRequestInvocation(cfg, testUnitID(), benchStream(8), body)
+			inv, err := buildRequestInvocation(cfg, benchStream(8), body)
 			if err != nil {
 				b.Fatalf("buildRequestInvocation: %v", err)
 			}

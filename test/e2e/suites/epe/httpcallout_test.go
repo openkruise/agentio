@@ -80,7 +80,7 @@ func TestHTTPCalloutFixture(t *testing.T) {
 			t.Run(phase+"/"+mode, func(t *testing.T) {
 				payload := `{"version":"0.1","phase":"request","request":{"method":"POST","body":"original"}}`
 				if phase == "response" {
-					payload = `{"version":"0.1","phase":"response","request":{"method":"POST"},"response":{"statusCode":200,"body":"original"}}`
+					payload = `{"version":"0.1","phase":"response","response":{"statusCode":200,"body":"original"}}`
 				}
 				path, status := "/"+mode, 200
 				if mode == "delay" {

@@ -7,7 +7,7 @@ From the repository root:
 ```sh
 go run ./test/fixtures/httpcallout/server -listen 127.0.0.1:18080
 curl -sS http://127.0.0.1:18080/continue -H 'Content-Type: application/json' \
-  -d '{"version":"0.1","phase":"request","request":{"method":"POST"},"policy":{"scope":"default/test","rule":"test","ordinal":0}}'
+  -d '{"version":"0.1","phase":"request","request":{"method":"POST","headers":{"x-tag":["first","second"]}}}'
 ```
 
 POST endpoints accept request- or response-phase invocations:

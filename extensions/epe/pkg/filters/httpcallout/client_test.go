@@ -37,7 +37,6 @@ func calloutInvocation(t *testing.T) Invocation {
 	cfg := testConfig(t, Config{Request: &PhaseConfig{Body: true}})
 	inv, err := buildRequestInvocation(
 		cfg,
-		testUnitID(),
 		testStream(),
 		filter.Body{Bytes: []byte("body"), Complete: true},
 	)

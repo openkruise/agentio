@@ -43,7 +43,7 @@ var benchSink any
 
 // benchHeaders builds n request headers on top of the four pseudo-headers
 // Envoy always sends. Names are lowercase, as Envoy normalizes them, so the
-// strings.ToLower in extractHeaderMap hits its no-copy fast path — the same
+// strings.ToLower in ExtractHeaders hits its no-copy fast path — the same
 // as production.
 func benchHeaders(n int) *extProcPb.HttpHeaders {
 	hm := &corev3.HeaderMap{}
@@ -122,7 +122,7 @@ func BenchmarkExtractHeaderMap(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				benchSink = extractHeaderMap(headers)
+				benchSink, _ = ExtractHeaders(headers)
 			}
 		})
 	}

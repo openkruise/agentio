@@ -22,7 +22,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,11 +42,47 @@ func TestEPEHTTPCallout(t *testing.T) {
 	const name = "epe-httpcallout"
 	ctx, cancel := e2e.Context(t, 8*time.Minute)
 	defer cancel()
+	// A per-case provider URL lets the fixture identify a response-only callout.
+	cases := []struct {
+		Name           string
+		kind           string
+		Endpoint       string
+		request        string
+		response       string
+		strategy       string
+		status         int
+		body           string
+		requestCalled  bool
+		responseCalled bool
+		originCalled   bool
+	}{
+		{
+			"dual-body", "SecurityProfile", "mutate",
+			`{"headers":{"enabled":true,"filter":{"allowList":["X-Visible"]}},"body":{"enabled":true,"maxBytes":3}}`,
+			`{"headers":{"enabled":true,"filter":{"denyList":["Set-Cookie"]}},"body":{"enabled":true,"maxBytes":5}}`,
+			"Block", 200, "changed by callout", true, true, true,
+		},
+		{"global-metadata", "GlobalSecurityProfile", "continue", `{}`, `{}`, "Block", 200, "12345", true, true, true},
+		{"response-only", "SecurityProfile", "continue", "", `{}`, "Block", 200, "12345", false, true, true},
+		{"deny", "SecurityProfile", "respond", `{}`, "", "Allow", 403, "blocked by callout", true, false, false},
+		{"error-block", "SecurityProfile", "status", `{}`, "", "Block", 500, "", true, false, false},
+		{"error-allow", "SecurityProfile", "status", `{}`, "", "Allow", 200, "12345", true, false, true},
+		{"error-ignore", "SecurityProfile", "status", `{}`, "", "Ignore", 200, "12345", true, false, true},
+		{
+			"request-limit", "SecurityProfile", "mutate", `{"body":{"enabled":true,"maxBytes":2}}`, "",
+			"Block", 500, "", false, false, false,
+		},
+		{
+			"response-limit", "SecurityProfile", "continue", `{}`, `{"body":{"enabled":true,"maxBytes":4}}`,
+			"Block", 500, "", true, false, true,
+		},
+	}
 	e2econfig.New(scope).Eval(namespace, map[string]any{
 		"Name":         name,
 		"Namespace":    namespace,
 		"EPEImage":     resolvedAgentioConfig.EPEImage,
 		"FixtureImage": resolvedAgentioConfig.ExtProcImage,
+		"Cases":        cases,
 	}, httpCalloutDatapathYAML).ApplyOrFail(t, kube.CreateOnly)
 	for _, selector := range []string{"app=" + name, "app=" + name + "-http"} {
 		if _, err := environment.Kube.WaitReadyPods(ctx, namespace, selector, 1); err != nil {
@@ -58,35 +94,16 @@ func TestEPEHTTPCallout(t *testing.T) {
 	origin := "http://" + name + "-http." + namespace + ".svc.cluster.local:8080"
 	applyEPEProviderConfig(t, scope, name)
 
-	for _, tc := range []struct {
-		name           string
-		kind           string
-		provider       string
-		request        string
-		response       string
-		strategy       string
-		status         int
-		body           string
-		requestCalled  bool
-		responseCalled bool
-		originCalled   bool
-	}{
-		{"dual-body", "SecurityProfile", "mutate", `{"headers":{"enabled":true,"filter":{"allowList":["X-Visible"]}},"body":{"enabled":true,"maxBytes":3}}`, `{"headers":{"enabled":true,"filter":{"denyList":["Set-Cookie"]}},"body":{"enabled":true,"maxBytes":5}}`, "Block", 200, "changed by callout", true, true, true},
-		{"global-metadata", "GlobalSecurityProfile", "continue", `{}`, `{}`, "Block", 200, "12345", true, true, true},
-		{"deny", "SecurityProfile", "deny", `{}`, "", "Allow", 403, "blocked by callout", true, false, false},
-		{"error-block", "SecurityProfile", "error", `{}`, "", "Block", 500, "", true, false, false},
-		{"error-allow", "SecurityProfile", "error", `{}`, "", "Allow", 200, "12345", true, false, true},
-		{"error-ignore", "SecurityProfile", "error", `{}`, "", "Ignore", 200, "12345", true, false, true},
-		{"request-limit", "SecurityProfile", "mutate", `{"body":{"enabled":true,"maxBytes":2}}`, "", "Block", 500, "", false, false, false},
-		{"response-limit", "SecurityProfile", "continue", `{}`, `{"body":{"enabled":true,"maxBytes":4}}`, "Block", 500, "", true, false, true},
-	} {
-		if !t.Run(tc.name, func(t *testing.T) {
-			path := "/origin/" + tc.name
-			profileName := name + "-" + tc.name
+	for _, tc := range cases {
+		if !t.Run(tc.Name, func(t *testing.T) {
+			path := "/origin/" + tc.Name
+			profileName := name + "-" + tc.Name
 			action := map[string]any{
-				"provider":     map[string]string{"name": tc.provider},
+				"provider":     map[string]string{"name": tc.Name},
 				"failStrategy": tc.strategy,
-				"request":      json.RawMessage(tc.request),
+			}
+			if tc.request != "" {
+				action["request"] = json.RawMessage(tc.request)
 			}
 			if tc.response != "" {
 				action["response"] = json.RawMessage(tc.response)
@@ -161,12 +178,12 @@ func TestEPEHTTPCallout(t *testing.T) {
 				if tc.status == 200 && response.Header.Get("X-Origin-Policy") != profileName {
 					return fmt.Errorf("origin did not receive the profile's header mutation: %s", stdout)
 				}
-				if tc.name == "dual-body" && response.Header.Get("X-Callout-Verdict") != "clean" {
+				if tc.Name == "dual-body" && response.Header.Get("X-Callout-Verdict") != "clean" {
 					return fmt.Errorf("response mutation missing: %s", stdout)
 				}
 				return nil
 			}
-			if tc.name == "dual-body" {
+			if tc.Name == "dual-body" {
 				// The first positive result also proves gateway configuration convergence.
 				harness.RetryAssertion(t, time.Minute, time.Second, request)
 			} else if err := request(); err != nil {
@@ -174,24 +191,20 @@ func TestEPEHTTPCallout(t *testing.T) {
 			}
 			var observation struct {
 				Invocations map[string]struct {
-					Request struct {
-						Headers map[string]string `json:"headers"`
-						Body    *string           `json:"body"`
+					Request *struct {
+						Headers map[string][]string `json:"headers"`
+						Body    *string             `json:"body"`
 					} `json:"request"`
 					Response *struct {
-						Headers map[string]string `json:"headers"`
-						Body    *string           `json:"body"`
+						Headers map[string][]string `json:"headers"`
+						Body    *string             `json:"body"`
 					} `json:"response"`
 				} `json:"invocations"`
 				OriginCalls   int         `json:"originCalls"`
 				OriginBody    string      `json:"originBody"`
 				OriginHeaders http.Header `json:"originHeaders"`
 			}
-			if err := readCalloutJSON(
-				ctx,
-				observer+"/observations?path="+url.QueryEscape(path),
-				&observation,
-			); err != nil {
+			if err := readCalloutJSON(ctx, observer+"/observations/"+tc.Name, &observation); err != nil {
 				t.Fatal(err)
 			}
 			_, requestSeen := observation.Invocations["request"]
@@ -208,18 +221,16 @@ func TestEPEHTTPCallout(t *testing.T) {
 					tc.originCalled,
 				)
 			}
-			if tc.name == "dual-body" {
+			if tc.Name == "dual-body" {
 				request := observation.Invocations["request"].Request
 				response := observation.Invocations["response"]
-				if len(request.Headers) != 1 || request.Headers["x-visible"] != "visible" || request.Body == nil ||
-					*request.Body != "abc" {
+				if request == nil || len(request.Headers) != 1 || !slices.Equal(request.Headers["x-visible"], []string{"visible"}) ||
+					request.Body == nil || *request.Body != "abc" {
 					t.Fatalf("request disclosure: %+v", request)
 				}
-				if response.Response == nil || response.Response.Body == nil || *response.Response.Body != "12345" ||
-					response.Response.Headers["set-cookie"] != "" ||
-					response.Response.Headers["x-public"] != "public" ||
-					response.Request.Body != nil ||
-					len(response.Request.Headers) != 0 {
+				if response.Request != nil || response.Response == nil || response.Response.Body == nil ||
+					*response.Response.Body != "12345" || response.Response.Headers["set-cookie"] != nil ||
+					!slices.Equal(response.Response.Headers["x-public"], []string{"public"}) {
 					t.Fatalf("response disclosure: %+v", response)
 				}
 				if observation.OriginBody != "changed by callout" ||
@@ -228,9 +239,9 @@ func TestEPEHTTPCallout(t *testing.T) {
 				}
 			} else {
 				for phase, invocation := range observation.Invocations {
-					if len(invocation.Request.Headers) != 0 || invocation.Request.Body != nil ||
-						invocation.Response != nil &&
-							(len(invocation.Response.Headers) != 0 || invocation.Response.Body != nil) {
+					req, resp := invocation.Request, invocation.Response
+					if req != nil && (len(req.Headers) != 0 || req.Body != nil) ||
+						resp != nil && (len(resp.Headers) != 0 || resp.Body != nil) {
 						t.Fatalf("%s disclosed content in a metadata-only callout: %+v", phase, invocation)
 					}
 				}
@@ -319,14 +330,10 @@ data:
     extensionProviders:
     - name: transport
       httpCallout: {url: "http://{{ .Name }}-http.{{ .Namespace }}.svc.cluster.local:8080/continue", timeout: 30s, protocol: HTTP2, http2: {maxConcurrentStreams: 32}, connectionPool: {maxConnections: 8}}
-    - name: mutate
-      httpCallout: {url: "http://{{ .Name }}-http.{{ .Namespace }}.svc.cluster.local:8080/mutate", timeout: 2s}
-    - name: continue
-      httpCallout: {url: "http://{{ .Name }}-http.{{ .Namespace }}.svc.cluster.local:8080/continue", timeout: 2s}
-    - name: deny
-      httpCallout: {url: "http://{{ .Name }}-http.{{ .Namespace }}.svc.cluster.local:8080/respond", timeout: 2s}
-    - name: error
-      httpCallout: {url: "http://{{ .Name }}-http.{{ .Namespace }}.svc.cluster.local:8080/status", timeout: 2s}
+{{- range .Cases }}
+    - name: {{ .Name }}
+      httpCallout: {url: "http://{{ $.Name }}-http.{{ $.Namespace }}.svc.cluster.local:8080/{{ .Endpoint }}?case={{ .Name }}", timeout: 2s}
+{{- end }}
 ---
 apiVersion: v1
 kind: Service

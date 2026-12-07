@@ -34,7 +34,7 @@ var logger = log.New("httpcallout-test")
 type Handler struct {
 	// Observe receives each validated invocation synchronously, before the decision.
 	// Tests can inspect disclosure without duplicating the protocol handler.
-	Observe func(httpcallout.Invocation)
+	Observe func(*http.Request, httpcallout.Invocation)
 
 	Calls    atomic.Int64
 	Active   atomic.Int64
@@ -88,7 +88,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.Observe != nil {
-		h.Observe(inv)
+		h.Observe(r, inv)
 	}
 	if err := h.respond(w, r, inv, delay); err != nil {
 		logger.Debug("callout response interrupted", "error", err)

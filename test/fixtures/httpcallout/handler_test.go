@@ -30,12 +30,10 @@ func TestHandler(t *testing.T) {
 	s := httptest.NewServer(h)
 	defer s.Close()
 	for _, phase := range []protocol.Phase{protocol.PhaseRequest, protocol.PhaseResponse} {
-		inv := protocol.Invocation{
-			Version: protocol.ProtocolVersion,
-			Phase:   phase,
-			Request: &protocol.HTTPRequest{Method: "POST"},
-		}
-		if phase == protocol.PhaseResponse {
+		inv := protocol.Invocation{Version: protocol.ProtocolVersion, Phase: phase}
+		if phase == protocol.PhaseRequest {
+			inv.Request = &protocol.HTTPRequest{Method: "POST"}
+		} else {
 			inv.Response = &protocol.HTTPResponse{StatusCode: 200}
 		}
 		raw, err := json.Marshal(inv)

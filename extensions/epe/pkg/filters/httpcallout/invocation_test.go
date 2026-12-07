@@ -14,6 +14,7 @@
 package httpcallout
 
 import (
+	"encoding/json"
 	"maps"
 	"net/url"
 	"reflect"
@@ -25,24 +26,52 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 )
 
-func TestSourceContextWithoutWorkload(t *testing.T) {
-	stream := &filter.Stream{
-		RequestContext: filter.RequestContext{Caller: filter.CallerContext{Subject: subject.Subject{
-			Sandbox: &subject.Sandbox{UID: "kruise:sbx"},
-		}}},
-	}
-	if got := sourceContext(stream); !reflect.DeepEqual(got, SourceContext{}) {
-		t.Fatalf("Sandbox identity projected as workload: %+v", got)
+func TestInvocationContextFields(t *testing.T) {
+	cfg := testConfig(t, Config{Request: &PhaseConfig{}, Response: &PhaseConfig{}})
+	for _, tc := range []struct {
+		name string
+		who  subject.Subject
+		want string
+	}{
+		{"sandbox only", subject.Subject{Sandbox: &subject.Sandbox{UID: "kruise:sbx"}},
+			`{"subject":{"sandbox":{"uid":"kruise:sbx"}}}`},
+		{"source address only", subject.Subject{Workload: subject.Workload{IP: "10.0.0.8"}},
+			`{"source":{"address":"10.0.0.8"}}`},
+		{"labels only", subject.Subject{Workload: subject.Workload{Labels: map[string]string{"app": "agent"}}},
+			`{"subject":{"workload":{"labels":{"app":"agent"}}}}`},
+		{"no public metadata", subject.Subject{
+			Workload: subject.Workload{UID: "internal", Labels: map[string]string{}},
+			Sandbox:  &subject.Sandbox{},
+		}, `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := testStream()
+			stream.Caller.Subject = tc.who
+			want := unmarshalJSONObject(t, tc.want)
+			for _, build := range []func(Config, *filter.Stream, filter.Body) (Invocation, error){
+				buildRequestInvocation, buildResponseInvocation,
+			} {
+				inv, err := build(cfg, stream, filter.Body{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := marshalJSONObject(t, inv)
+				if _, ok := got["policy"]; ok {
+					t.Errorf("%s phase included a policy field", inv.Phase)
+				}
+				for _, key := range []string{"subject", "source"} {
+					value, present := got[key]
+					expected, wantPresent := want[key]
+					if present != wantPresent || !reflect.DeepEqual(value, expected) {
+						t.Errorf("%s phase %s = %#v, want %#v", inv.Phase, key, value, expected)
+					}
+				}
+			}
+		})
 	}
 }
 
-func testUnitID() filter.UnitID {
-	return filter.UnitID{Scope: "default/profile", Name: "inspect", Ordinal: 2}
-}
-
-// testStream mirrors what the engine hands a filter: a caller with a token that
-// must never leave the mesh, and a request whose parsed Query disagrees with
-// RawQuery so a builder reading the wrong one is visible.
+// testStream includes the gateway's pseudo-headers and parsed request fields.
 func testStream() *filter.Stream {
 	return &filter.Stream{RequestContext: filter.RequestContext{Caller: filter.CallerContext{
 		Token: &filter.SandboxToken{AccessToken: "secret-token", SandboxClientID: "client-1"},
@@ -53,6 +82,7 @@ func testStream() *filter.Stream {
 				IP:        "10.0.0.8",
 				Labels:    map[string]string{"app": "agent"},
 			},
+			Sandbox: &subject.Sandbox{UID: "kruise:sbx"},
 		},
 	},
 		RequestID: "req-123",
@@ -60,11 +90,15 @@ func testStream() *filter.Stream {
 			Host:     "api.example.com",
 			Port:     443,
 			Path:     "/v1/run",
-			Query:    url.Values{"debug": []string{"true"}},
-			RawQuery: "debug=true;trace=1",
+			Query:    url.Values{"tag": {"a/b", "c"}},
+			RawQuery: "tag=a%2Fb&tag=c",
 			Method:   "POST",
 			Scheme:   "https",
 			Headers: map[string]string{
+				":method":       "POST",
+				":scheme":       "https",
+				":authority":    "api.example.com",
+				":path":         "/v1/run?tag=a%2Fb&tag=c",
 				"content-type":  "application/json",
 				"x-tenant":      "demo",
 				"authorization": "Bearer caller-credential",
@@ -75,6 +109,7 @@ func testStream() *filter.Stream {
 		StreamRuntime: filter.StreamRuntime{Response: httpreq.HTTPResponse{
 			Status: 201,
 			Headers: map[string]string{
+				":status":            "201",
 				"content-type":       "text/plain",
 				"x-upstream":         "demo",
 				"set-cookie":         "session=upstream-minted",
@@ -101,7 +136,6 @@ func TestBuildRequestInvocationMapsEveryField(t *testing.T) {
 
 	inv, err := buildRequestInvocation(
 		cfg,
-		testUnitID(),
 		st,
 		filter.Body{Bytes: []byte(`{"input":"hi"}`), Complete: true},
 	)
@@ -115,18 +149,16 @@ func TestBuildRequestInvocationMapsEveryField(t *testing.T) {
 	if inv.Version != ProtocolVersion || inv.Phase != PhaseRequest {
 		t.Errorf("version/phase = %q/%q, want %q/%q", inv.Version, inv.Phase, ProtocolVersion, PhaseRequest)
 	}
-	wantSource := SourceContext{
-		Namespace: "default",
-		Workload:  "agent-0",
-		IP:        "10.0.0.8",
-		Labels:    map[string]string{"app": "agent"},
+	wantSubject := SubjectContext{
+		Workload: &WorkloadContext{
+			Namespace: "default",
+			Name:      "agent-0",
+			Labels:    map[string]string{"app": "agent"},
+		},
+		Sandbox: &SandboxContext{UID: "kruise:sbx"},
 	}
-	if !reflect.DeepEqual(inv.Source, wantSource) {
-		t.Errorf("source = %#v, want %#v", inv.Source, wantSource)
-	}
-	wantPolicy := PolicyContext{Scope: "default/profile", Rule: "inspect", Ordinal: 2}
-	if inv.Policy != wantPolicy {
-		t.Errorf("policy = %#v, want %#v", inv.Policy, wantPolicy)
+	if !reflect.DeepEqual(inv.Subject, wantSubject) || inv.Source.Address != "10.0.0.8" {
+		t.Errorf("subject = %#v, source = %#v, want %#v and address 10.0.0.8", inv.Subject, inv.Source, wantSubject)
 	}
 	if inv.Response != nil {
 		t.Errorf("request-phase invocation carried a response: %#v", inv.Response)
@@ -135,14 +167,10 @@ func TestBuildRequestInvocationMapsEveryField(t *testing.T) {
 	got := *inv.Request
 	got.Body = nil
 	want := HTTPRequest{
-		ID:          "req-123",
-		Method:      "POST",
-		Scheme:      "https",
-		Host:        "api.example.com",
-		Port:        443,
-		Path:        "/v1/run",
-		RawQuery:    "debug=true;trace=1",
-		ContentType: "application/json",
+		Method:    "POST",
+		Scheme:    "https",
+		Authority: "api.example.com",
+		Path:      "/v1/run?tag=a%2Fb&tag=c",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("request view = %#v, want %#v", got, want)
@@ -152,12 +180,28 @@ func TestBuildRequestInvocationMapsEveryField(t *testing.T) {
 	}
 }
 
+func TestBuildRequestInvocationPreservesHostAndEmptyQuery(t *testing.T) {
+	cfg := testConfig(t, Config{Request: &PhaseConfig{}})
+	st := testStream()
+	delete(st.Request.Headers, ":authority")
+	st.Request.Headers["host"] = "[2001:db8::1]:8443"
+	st.Request.Headers[":path"] = "/v1/run?"
+
+	inv, err := buildRequestInvocation(cfg, st, filter.Body{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inv.Request.Authority != "[2001:db8::1]:8443" || inv.Request.Path != "/v1/run?" {
+		t.Errorf("request authority = %q, path = %q", inv.Request.Authority, inv.Request.Path)
+	}
+}
+
 // TestBuildRequestInvocationSendsAPresentEmptyBody pins that a bodyless request
 // under a body-collecting phase still carries a body pointer, so the callout can
 // tell "the message had no body" from "the phase never collected one".
 func TestBuildRequestInvocationSendsAPresentEmptyBody(t *testing.T) {
 	cfg := testConfig(t, Config{Request: &PhaseConfig{Body: true}})
-	inv, err := buildRequestInvocation(cfg, testUnitID(), testStream(), filter.Body{Complete: true})
+	inv, err := buildRequestInvocation(cfg, testStream(), filter.Body{Complete: true})
 	if err != nil {
 		t.Fatalf("buildRequestInvocation: %v", err)
 	}
@@ -173,7 +217,7 @@ func TestBuildRequestInvocationHeaderModes(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		cfg  HeadersConfig
-		want map[string]string
+		want map[string][]string
 	}{
 		{
 			name: "none omits every header",
@@ -183,7 +227,7 @@ func TestBuildRequestInvocationHeaderModes(t *testing.T) {
 		{
 			name: "allowlist forwards only the named headers",
 			cfg:  HeadersConfig{Mode: HeaderModeAllowlist, Allowlist: []string{"X-Tenant", "x-absent"}},
-			want: map[string]string{"x-tenant": "demo"},
+			want: map[string][]string{"x-tenant": {"demo"}},
 		},
 		{
 			// "all" means all, credentials included: authorization and cookie
@@ -191,12 +235,12 @@ func TestBuildRequestInvocationHeaderModes(t *testing.T) {
 			// never-forward rule is visible rather than implied by an absence.
 			name: "all forwards every header including the caller's credentials",
 			cfg:  HeadersConfig{Mode: HeaderModeAll},
-			want: map[string]string{
-				"content-type":  "application/json",
-				"x-tenant":      "demo",
-				"authorization": "Bearer caller-credential",
-				"cookie":        "session=abc",
-				"x-request-id":  "req-123",
+			want: map[string][]string{
+				"content-type":  {"application/json"},
+				"x-tenant":      {"demo"},
+				"authorization": {"Bearer caller-credential"},
+				"cookie":        {"session=abc"},
+				"x-request-id":  {"req-123"},
 			},
 		},
 		{
@@ -205,16 +249,16 @@ func TestBuildRequestInvocationHeaderModes(t *testing.T) {
 			// denylist from an allowlist.
 			name: "denylist drops the named headers and keeps the rest",
 			cfg:  HeadersConfig{Mode: HeaderModeDenylist, Denylist: []string{"Authorization", "cookie"}},
-			want: map[string]string{
-				"content-type": "application/json",
-				"x-tenant":     "demo",
-				"x-request-id": "req-123",
+			want: map[string][]string{
+				"content-type": {"application/json"},
+				"x-tenant":     {"demo"},
+				"x-request-id": {"req-123"},
 			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig(t, Config{Request: &PhaseConfig{Headers: tc.cfg, Body: true}})
-			inv, err := buildRequestInvocation(cfg, testUnitID(), testStream(), filter.Body{Complete: true})
+			inv, err := buildRequestInvocation(cfg, testStream(), filter.Body{Complete: true})
 			if err != nil {
 				t.Fatalf("buildRequestInvocation: %v", err)
 			}
@@ -232,17 +276,17 @@ func TestBuildRequestInvocationNeverAliasesStreamHeaders(t *testing.T) {
 	st := testStream()
 	before := maps.Clone(st.Request.Headers)
 
-	inv, err := buildRequestInvocation(cfg, testUnitID(), st, filter.Body{Complete: true})
+	inv, err := buildRequestInvocation(cfg, st, filter.Body{Complete: true})
 	if err != nil {
 		t.Fatalf("buildRequestInvocation: %v", err)
 	}
-	inv.Request.Headers["x-injected"] = "value"
+	inv.Request.Headers["x-injected"] = []string{"value"}
 	if !reflect.DeepEqual(st.Request.Headers, before) {
 		t.Fatalf("stream headers = %#v, want them untouched at %#v", st.Request.Headers, before)
 	}
 }
 
-func TestBuildResponseInvocationOmitsTheRequestBodyAndHeaders(t *testing.T) {
+func TestBuildResponseInvocationOmitsRequest(t *testing.T) {
 	cfg := testConfig(t, Config{
 		Request: &PhaseConfig{Headers: HeadersConfig{Mode: HeaderModeAll}, Body: true},
 		Response: &PhaseConfig{
@@ -254,7 +298,6 @@ func TestBuildResponseInvocationOmitsTheRequestBodyAndHeaders(t *testing.T) {
 
 	inv, err := buildResponseInvocation(
 		cfg,
-		testUnitID(),
 		st,
 		filter.Body{Bytes: []byte("response text"), Complete: true},
 	)
@@ -267,23 +310,14 @@ func TestBuildResponseInvocationOmitsTheRequestBodyAndHeaders(t *testing.T) {
 	if inv.Phase != PhaseResponse {
 		t.Errorf("phase = %q, want %q", inv.Phase, PhaseResponse)
 	}
-	if inv.Request.Body != nil {
-		t.Errorf("response-phase request view carried a body: %#v", *inv.Request.Body)
-	}
-	// Header forwarding config governs the request phase only; the response
-	// phase never forwards request headers regardless of mode.
-	if inv.Request.Headers != nil {
-		t.Errorf("response-phase request view carried headers: %#v", inv.Request.Headers)
-	}
-	if inv.Request.ID != "req-123" || inv.Request.Method != "POST" || inv.Request.RawQuery != "debug=true;trace=1" {
-		t.Errorf("correlation fields lost: %#v", *inv.Request)
+	if inv.Request != nil {
+		t.Errorf("response phase carried a request: %+v", inv.Request)
 	}
 
 	want := HTTPResponse{
-		StatusCode:  201,
-		ContentType: "text/plain",
-		Headers:     map[string]string{"x-upstream": "demo"},
-		Body:        stringPointer("response text"),
+		StatusCode: 201,
+		Headers:    map[string][]string{"x-upstream": {"demo"}},
+		Body:       new("response text"),
 	}
 	if !reflect.DeepEqual(*inv.Response, want) {
 		t.Errorf("response view = %#v, want %#v", *inv.Response, want)
@@ -300,11 +334,11 @@ func TestBuildInvocationBodyPresenceFollowsThePhaseConfig(t *testing.T) {
 		collected := testConfig(t, Config{Request: &PhaseConfig{Body: true}})
 		notCollected := testConfig(t, Config{Request: &PhaseConfig{}})
 
-		with, err := buildRequestInvocation(collected, testUnitID(), testStream(), empty)
+		with, err := buildRequestInvocation(collected, testStream(), empty)
 		if err != nil {
 			t.Fatalf("buildRequestInvocation: %v", err)
 		}
-		without, err := buildRequestInvocation(notCollected, testUnitID(), testStream(), empty)
+		without, err := buildRequestInvocation(notCollected, testStream(), empty)
 		if err != nil {
 			t.Fatalf("buildRequestInvocation: %v", err)
 		}
@@ -329,11 +363,11 @@ func TestBuildInvocationBodyPresenceFollowsThePhaseConfig(t *testing.T) {
 		collected := testConfig(t, Config{Response: &PhaseConfig{Body: true}})
 		notCollected := testConfig(t, Config{Response: &PhaseConfig{}})
 
-		with, err := buildResponseInvocation(collected, testUnitID(), testStream(), empty)
+		with, err := buildResponseInvocation(collected, testStream(), empty)
 		if err != nil {
 			t.Fatalf("buildResponseInvocation: %v", err)
 		}
-		without, err := buildResponseInvocation(notCollected, testUnitID(), testStream(), empty)
+		without, err := buildResponseInvocation(notCollected, testStream(), empty)
 		if err != nil {
 			t.Fatalf("buildResponseInvocation: %v", err)
 		}
@@ -359,7 +393,7 @@ func TestBuildInvocationIgnoresTheBodyWhenThePhaseDidNotAskForIt(t *testing.T) {
 	body := filter.Body{Bytes: []byte("delivered anyway"), Complete: true}
 
 	request, err := buildRequestInvocation(
-		testConfig(t, Config{Request: &PhaseConfig{}}), testUnitID(), testStream(), body)
+		testConfig(t, Config{Request: &PhaseConfig{}}), testStream(), body)
 	if err != nil {
 		t.Fatalf("buildRequestInvocation: %v", err)
 	}
@@ -368,7 +402,7 @@ func TestBuildInvocationIgnoresTheBodyWhenThePhaseDidNotAskForIt(t *testing.T) {
 	}
 
 	response, err := buildResponseInvocation(
-		testConfig(t, Config{Response: &PhaseConfig{}}), testUnitID(), testStream(), body)
+		testConfig(t, Config{Response: &PhaseConfig{}}), testStream(), body)
 	if err != nil {
 		t.Fatalf("buildResponseInvocation: %v", err)
 	}
@@ -382,11 +416,11 @@ func TestBuildResponseInvocationNeverAliasesStreamHeaders(t *testing.T) {
 	st := testStream()
 	before := maps.Clone(st.Response.Headers)
 
-	inv, err := buildResponseInvocation(cfg, testUnitID(), st, filter.Body{Complete: true})
+	inv, err := buildResponseInvocation(cfg, st, filter.Body{Complete: true})
 	if err != nil {
 		t.Fatalf("buildResponseInvocation: %v", err)
 	}
-	inv.Response.Headers["x-injected"] = "value"
+	inv.Response.Headers["x-injected"] = []string{"value"}
 	if !reflect.DeepEqual(st.Response.Headers, before) {
 		t.Fatalf("stream headers = %#v, want them untouched at %#v", st.Response.Headers, before)
 	}
@@ -396,7 +430,7 @@ func TestBuildResponseInvocationHeaderModes(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		cfg  HeadersConfig
-		want map[string]string
+		want map[string][]string
 	}{
 		{
 			name: "unset mode omits every header",
@@ -411,7 +445,7 @@ func TestBuildResponseInvocationHeaderModes(t *testing.T) {
 		{
 			name: "allowlist forwards only the named headers",
 			cfg:  HeadersConfig{Mode: HeaderModeAllowlist, Allowlist: []string{"X-Upstream", "x-absent"}},
-			want: map[string]string{"x-upstream": "demo"},
+			want: map[string][]string{"x-upstream": {"demo"}},
 		},
 		{
 			// set-cookie is the credential the previous amendment stripped here.
@@ -420,12 +454,12 @@ func TestBuildResponseInvocationHeaderModes(t *testing.T) {
 			// outside the mesh trust boundary.
 			name: "all forwards every header including the upstream's credentials",
 			cfg:  HeadersConfig{Mode: HeaderModeAll},
-			want: map[string]string{
-				"content-type":       "text/plain",
-				"x-upstream":         "demo",
-				"set-cookie":         "session=upstream-minted",
-				"www-authenticate":   `Bearer realm="upstream"`,
-				"proxy-authenticate": `Basic realm="proxy"`,
+			want: map[string][]string{
+				"content-type":       {"text/plain"},
+				"x-upstream":         {"demo"},
+				"set-cookie":         {"session=upstream-minted"},
+				"www-authenticate":   {`Bearer realm="upstream"`},
+				"proxy-authenticate": {`Basic realm="proxy"`},
 			},
 		},
 		{
@@ -433,50 +467,27 @@ func TestBuildResponseInvocationHeaderModes(t *testing.T) {
 			// survives. A denylist drops exactly what it lists.
 			name: "denylist drops the named headers and keeps an unnamed credential",
 			cfg:  HeadersConfig{Mode: HeaderModeDenylist, Denylist: []string{"Set-Cookie", "proxy-authenticate"}},
-			want: map[string]string{
-				"content-type":     "text/plain",
-				"x-upstream":       "demo",
-				"www-authenticate": `Bearer realm="upstream"`,
+			want: map[string][]string{
+				"content-type":     {"text/plain"},
+				"x-upstream":       {"demo"},
+				"www-authenticate": {`Bearer realm="upstream"`},
 			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig(t, Config{Response: &PhaseConfig{Headers: tc.cfg, Body: true}})
-			inv, err := buildResponseInvocation(cfg, testUnitID(), testStream(), filter.Body{Complete: true})
+			inv, err := buildResponseInvocation(cfg, testStream(), filter.Body{Complete: true})
 			if err != nil {
 				t.Fatalf("buildResponseInvocation: %v", err)
 			}
 			if !reflect.DeepEqual(inv.Response.Headers, tc.want) {
 				t.Fatalf("response headers = %#v, want %#v", inv.Response.Headers, tc.want)
 			}
+			if inv.Response.StatusCode != 201 {
+				t.Errorf("statusCode = %d, want 201", inv.Response.StatusCode)
+			}
 			if err := inv.Validate(); err != nil {
 				t.Fatalf("built invocation failed Validate: %v", err)
-			}
-		})
-	}
-}
-
-// TestBuildResponseInvocationKeepsStatusAndContentTypeUnderEveryMode mirrors
-// TestInvocationOmitsHiddenRequestHeadersButKeepsContentType on the response
-// side: ContentType must be read from the raw upstream headers, not the filtered
-// map, or hiding headers would blank the one field a scanner needs.
-func TestBuildResponseInvocationKeepsStatusAndContentTypeUnderEveryMode(t *testing.T) {
-	for _, mode := range []HeaderMode{"", HeaderModeNone, HeaderModeAll} {
-		t.Run(string(mode), func(t *testing.T) {
-			cfg := testConfig(t, Config{Response: &PhaseConfig{Headers: HeadersConfig{Mode: mode}, Body: true}})
-			inv, err := buildResponseInvocation(cfg, testUnitID(), testStream(), filter.Body{Complete: true})
-			if err != nil {
-				t.Fatalf("buildResponseInvocation: %v", err)
-			}
-			if inv.Response.StatusCode != 201 {
-				t.Errorf("statusCode = %d, want 201 under mode %q", inv.Response.StatusCode, mode)
-			}
-			if inv.Response.ContentType != "text/plain" {
-				t.Errorf(
-					"contentType = %q, want it preserved independently of headers under mode %q",
-					inv.Response.ContentType,
-					mode,
-				)
 			}
 		})
 	}
@@ -490,7 +501,7 @@ func TestBuildResponseInvocationAcceptsAnUpstreamWithNoHeaders(t *testing.T) {
 	st := testStream()
 	st.Response.Headers = nil
 
-	inv, err := buildResponseInvocation(cfg, testUnitID(), st, filter.Body{Complete: true})
+	inv, err := buildResponseInvocation(cfg, st, filter.Body{Complete: true})
 	if err != nil {
 		t.Fatalf("buildResponseInvocation: %v", err)
 	}
@@ -515,11 +526,11 @@ func TestBuildInvocationRejectsOversizedBody(t *testing.T) {
 	}{
 		{
 			name:  "request",
-			build: func() (Invocation, error) { return buildRequestInvocation(cfg, testUnitID(), testStream(), body) },
+			build: func() (Invocation, error) { return buildRequestInvocation(cfg, testStream(), body) },
 		},
 		{
 			name:  "response",
-			build: func() (Invocation, error) { return buildResponseInvocation(cfg, testUnitID(), testStream(), body) },
+			build: func() (Invocation, error) { return buildResponseInvocation(cfg, testStream(), body) },
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -539,7 +550,6 @@ func TestBuildInvocationRejectsOversizedBody(t *testing.T) {
 	t.Run("at the limit", func(t *testing.T) {
 		inv, err := buildRequestInvocation(
 			cfg,
-			testUnitID(),
 			testStream(),
 			filter.Body{Bytes: []byte("12345678"), Complete: true},
 		)
@@ -557,10 +567,10 @@ func TestBuildInvocationRejectsOversizedBody(t *testing.T) {
 	// which the subtests above are.
 	t.Run("not enforced when the phase collects no body", func(t *testing.T) {
 		bodyless := testConfig(t, Config{Request: &PhaseConfig{}, Response: &PhaseConfig{}, MaxBodyBytes: 8})
-		if _, err := buildRequestInvocation(bodyless, testUnitID(), testStream(), body); err != nil {
+		if _, err := buildRequestInvocation(bodyless, testStream(), body); err != nil {
 			t.Errorf("buildRequestInvocation: %v", err)
 		}
-		if _, err := buildResponseInvocation(bodyless, testUnitID(), testStream(), body); err != nil {
+		if _, err := buildResponseInvocation(bodyless, testStream(), body); err != nil {
 			t.Errorf("buildResponseInvocation: %v", err)
 		}
 	})
@@ -580,8 +590,8 @@ func TestBuildInvocationLeavesTheUTF8ContractToValidate(t *testing.T) {
 		name  string
 		build func() (Invocation, error)
 	}{
-		{"request", func() (Invocation, error) { return buildRequestInvocation(cfg, testUnitID(), testStream(), body) }},
-		{"response", func() (Invocation, error) { return buildResponseInvocation(cfg, testUnitID(), testStream(), body) }},
+		{"request", func() (Invocation, error) { return buildRequestInvocation(cfg, testStream(), body) }},
+		{"response", func() (Invocation, error) { return buildResponseInvocation(cfg, testStream(), body) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inv, err := tc.build()
@@ -596,30 +606,21 @@ func TestBuildInvocationLeavesTheUTF8ContractToValidate(t *testing.T) {
 	}
 }
 
-// TestBuildInvocationNeverForwardsTheSandboxToken is a standing guard rather
-// than a behaviour test: SourceContext has no token field today, and this fails
-// loudly if one is ever added and populated.
 func TestBuildInvocationNeverForwardsTheSandboxToken(t *testing.T) {
 	cfg := testConfig(t, Config{Request: &PhaseConfig{Headers: HeadersConfig{Mode: HeaderModeAll}, Body: true}})
 	st := testStream()
 
-	inv, err := buildRequestInvocation(cfg, testUnitID(), st, filter.Body{Complete: true})
+	inv, err := buildRequestInvocation(cfg, st, filter.Body{Complete: true})
 	if err != nil {
 		t.Fatalf("buildRequestInvocation: %v", err)
 	}
-	rendered := marshalJSONObject(t, inv)
-	raw, ok := rendered["source"].(map[string]any)
-	if !ok {
-		t.Fatalf("source = %#v, want an object", rendered["source"])
+	raw, err := json.Marshal(inv)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for key := range raw {
-		if strings.Contains(strings.ToLower(key), "token") {
-			t.Errorf("source context exposed %q", key)
-		}
-	}
-	for _, value := range inv.Request.Headers {
-		if strings.Contains(value, st.Caller.Token.AccessToken) {
-			t.Errorf("a forwarded header carried the sandbox access token: %q", value)
+	for _, credential := range []string{st.Caller.Token.AccessToken, st.Caller.Token.SandboxClientID} {
+		if strings.Contains(string(raw), credential) {
+			t.Error("invocation included a caller credential")
 		}
 	}
 }

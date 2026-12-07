@@ -278,6 +278,8 @@ Each entry reuses the provider's timeout, failure mode, TLS, connection pool, an
 
 Additional processors see mutations already committed by EPE, including any injected credentials, and may modify that request further. Their decisions do not re-enter EPE policy evaluation. Only grant this capability to trusted services.
 
+For a runnable Go service and a comparison with policy-scoped HTTPCallout, see [Develop an additional external processor](../development/additional-ext-proc-server.md).
+
 ## Egress gateway settings
 
 Each entry in `egressGateways` matches a running gateway by verified workload identity: `name` must equal its ServiceAccount name and `namespace` must match exactly. The same rule applies to gateways registered through Gateway API. Pod-bound token and active-Pod checks still apply.

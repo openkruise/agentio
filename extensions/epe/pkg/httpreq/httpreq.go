@@ -24,9 +24,7 @@ import (
 )
 
 // HTTPRequest is the request tuple parsed from Envoy request headers: what
-// the caller asked for. Headers is the canonical lowercase-keyed header
-// map — the single holder of the request headers for the whole request
-// path.
+// the caller asked for.
 type HTTPRequest struct {
 	Host string
 	Port int32
@@ -45,11 +43,15 @@ type HTTPRequest struct {
 	RawQuery string
 	Method   string
 	Scheme   string
-	Headers  map[string]string
+	Headers  map[string]string // Last value per lowercase header name.
+	// EarlierHeaderValues holds preceding values for repeated names, in wire order.
+	EarlierHeaderValues map[string][]string
 }
 
 // HTTPResponse is the response tuple recorded from Envoy response headers.
 type HTTPResponse struct {
 	Status  int
-	Headers map[string]string
+	Headers map[string]string // Last value per lowercase header name.
+	// EarlierHeaderValues holds preceding values for repeated names, in wire order.
+	EarlierHeaderValues map[string][]string
 }

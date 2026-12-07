@@ -22,16 +22,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 )
 
-// ProtocolVersion is the callout wire-contract version implemented by this
-// package. It versions the wire format only and is independent of the EPE
-// release version, which it currently happens to match: a release that does not
-// change this contract must not bump it, because both Validate methods below
-// compare it for equality and every deployed endpoint would break at once.
-//
-// Major.minor rather than a Kubernetes-style vNalphaN: the endpoint is an
-// arbitrary HTTP service rather than a k8s API, so this follows the convention
-// CloudEvents uses for specversion. Being pre-1.0 is the version's own notice
-// that breaking changes are still expected.
+// ProtocolVersion identifies the HTTPCallout wire format.
 const ProtocolVersion = "0.1"
 
 // Phase identifies the side of the upstream exchange being intercepted.
@@ -40,92 +31,75 @@ type Phase string
 const (
 	// PhaseRequest runs before the request is sent upstream.
 	PhaseRequest Phase = "request"
-	// PhaseResponse runs after a complete upstream response is buffered.
+	// PhaseResponse runs before the upstream response is sent to the caller.
 	PhaseResponse Phase = "response"
 )
 
-// Invocation is the common request body sent to the configured callout endpoint.
+// Invocation carries the HTTP message for the current phase to the callout endpoint.
 type Invocation struct {
-	Version  string        `json:"version"`
-	Phase    Phase         `json:"phase"`
-	Source   SourceContext `json:"source"`
-	Policy   PolicyContext `json:"policy"`
-	Request  *HTTPRequest  `json:"request"`
-	Response *HTTPResponse `json:"response,omitempty"`
+	Version  string         `json:"version"`
+	Phase    Phase          `json:"phase"`
+	Subject  SubjectContext `json:"subject,omitzero"`
+	Source   SourceContext  `json:"source,omitzero"`
+	Request  *HTTPRequest   `json:"request,omitempty"`
+	Response *HTTPResponse  `json:"response,omitempty"`
 }
 
-// SourceContext identifies the untrusted workload that originated the
-// request. It intentionally has no credential or sandbox-token field.
-type SourceContext struct {
+// SubjectContext describes the original caller in both phases.
+type SubjectContext struct {
+	Workload *WorkloadContext `json:"workload,omitempty"`
+	Sandbox  *SandboxContext  `json:"sandbox,omitempty"`
+}
+
+// WorkloadContext describes the host workload. In Kubernetes, Name is the Pod name.
+type WorkloadContext struct {
 	Namespace string            `json:"namespace,omitempty"`
-	Workload  string            `json:"pod,omitempty"`
-	IP        string            `json:"ip,omitempty"`
+	Name      string            `json:"name,omitempty"`
 	Labels    map[string]string `json:"labels,omitempty"`
 }
 
-// PolicyContext identifies the policy unit that owns this invocation.
-type PolicyContext struct {
-	Scope   string `json:"scope"`
-	Rule    string `json:"rule"`
-	Ordinal int    `json:"ordinal"`
+// SandboxContext identifies the execution unit by its opaque discovery UID.
+type SandboxContext struct {
+	UID string `json:"uid"`
 }
 
-// HTTPRequest is the original request view delivered to each callout.
-// Headers is omitted when request-header forwarding is disabled.
+// SourceContext describes the network source observed by the egress gateway.
+type SourceContext struct {
+	Address string `json:"address,omitempty"` // Downstream IP address.
+}
+
+// HTTPRequest carries the request target and the headers and body selected for this phase.
 type HTTPRequest struct {
-	// ID is the stable correlation ID extracted from the original request. It
-	// remains available even when request-header forwarding hides
-	// x-request-id. Empty means the original request carried no ID.
-	ID          string            `json:"id"`
-	Method      string            `json:"method"`
-	Scheme      string            `json:"scheme"`
-	Host        string            `json:"host"`
-	Port        int32             `json:"port"`
-	Path        string            `json:"path"`
-	RawQuery    string            `json:"rawQuery"`
-	ContentType string            `json:"contentType"`
-	Headers     map[string]string `json:"headers,omitempty"`
-	// Body is a pointer because there are three states, not two: nil means the
-	// phase's config did not collect a body, a pointer to "" means it did and the
-	// message had none, and anything else is the body. A scanner must never read
-	// "never saw it" as "saw it and it was empty". The response phase always
-	// sends nil here, which is what frees EPE from retaining a request body.
-	Body *string `json:"body,omitempty"`
+	Method    string              `json:"method"`
+	Scheme    string              `json:"scheme"`
+	Authority string              `json:"authority"` // :authority or Host, including any explicit port.
+	Path      string              `json:"path"`      // Verbatim :path, including the query string.
+	Headers   map[string][]string `json:"headers,omitempty"`
+	Body      *string             `json:"body,omitempty"` // Nil when collection is disabled.
 }
 
-// HTTPResponse is the original upstream response view delivered during the
-// response phase. Headers is omitted when response-header forwarding is disabled,
-// matching HTTPRequest: an absent map and an upstream that sent no headers are
-// deliberately indistinguishable, because under none the callout learns nothing
-// either way and under all an absent map means an absent header.
+// HTTPResponse carries the upstream status and the headers and body selected for this phase.
 type HTTPResponse struct {
-	StatusCode  int               `json:"statusCode"`
-	ContentType string            `json:"contentType"`
-	Headers     map[string]string `json:"headers,omitempty"`
-	// Body is a pointer for the same three-state reason as HTTPRequest.Body: a
-	// plain string cannot express "not collected" apart from "collected and
-	// empty".
-	Body *string `json:"body,omitempty"`
+	StatusCode int                 `json:"statusCode"`
+	Headers    map[string][]string `json:"headers,omitempty"`
+	Body       *string             `json:"body,omitempty"` // Nil when collection is disabled.
 }
 
-// Validate checks the version, phase shape, and UTF-8 body contract. It holds
-// only what is unconditionally true: body collection is opt-in per phase, so
-// whether a body should be present is the config's business, not this contract's.
-// What survives is that the response phase carries a response and nothing but the
-// request correlation view, and that any body present is valid UTF-8.
+// Validate checks the protocol version, explicit Sandbox UID, phase-specific
+// HTTP message and UTF-8 encoding of any collected body.
 func (i Invocation) Validate() error {
 	if i.Version != ProtocolVersion {
 		return fmt.Errorf("unsupported callout protocol version %q", i.Version)
 	}
-	if i.Phase != PhaseRequest && i.Phase != PhaseResponse {
-		return fmt.Errorf("unknown callout phase %q", i.Phase)
-	}
-	if i.Request == nil {
-		return fmt.Errorf("callout invocation request is nil")
+	if i.Subject.Sandbox != nil && i.Subject.Sandbox.UID == "" {
+		return fmt.Errorf("callout subject.sandbox.uid is required")
 	}
 
 	switch i.Phase {
 	case PhaseRequest:
+		if i.Request == nil {
+			return fmt.Errorf("request-phase callout invocation has no request")
+		}
 		if i.Response != nil {
 			return fmt.Errorf("request-phase callout invocation contains a response")
 		}
@@ -136,18 +110,14 @@ func (i Invocation) Validate() error {
 		if i.Response == nil {
 			return fmt.Errorf("response-phase callout invocation has no response")
 		}
-		// The response-phase request object is a correlation view. Enforcing its
-		// emptiness here is what lets EPE drop the request body at the end of
-		// the request direction instead of retaining it across the exchange.
-		if i.Request.Body != nil {
-			return fmt.Errorf("response-phase callout invocation contains a request body")
-		}
-		if i.Request.Headers != nil {
-			return fmt.Errorf("response-phase callout invocation contains request headers")
+		if i.Request != nil {
+			return fmt.Errorf("response-phase callout invocation contains a request")
 		}
 		if i.Response.Body != nil && !utf8.ValidString(*i.Response.Body) {
 			return fmt.Errorf("callout response body is not valid UTF-8")
 		}
+	default:
+		return fmt.Errorf("unknown callout phase %q", i.Phase)
 	}
 	return nil
 }

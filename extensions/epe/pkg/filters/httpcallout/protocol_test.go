@@ -26,24 +26,22 @@ func TestInvocationMarshalsRequestContract(t *testing.T) {
 	invocation := Invocation{
 		Version: ProtocolVersion,
 		Phase:   PhaseRequest,
-		Source: SourceContext{
-			Namespace: "default",
-			Workload:  "agent-0",
-			IP:        "10.0.0.8",
-			Labels:    map[string]string{"app": "agent"},
+		Subject: SubjectContext{
+			Workload: &WorkloadContext{
+				Namespace: "default",
+				Name:      "agent-0",
+				Labels:    map[string]string{"app": "agent"},
+			},
+			Sandbox: &SandboxContext{UID: "kruise:sbx"},
 		},
-		Policy: PolicyContext{Scope: "default/profile", Rule: "inspect", Ordinal: 2},
+		Source: SourceContext{Address: "10.0.0.8"},
 		Request: &HTTPRequest{
-			ID:          "req-123",
-			Method:      "POST",
-			Scheme:      "https",
-			Host:        "api.example.com",
-			Port:        443,
-			Path:        "/v1/run",
-			RawQuery:    "debug=true",
-			ContentType: "application/json",
-			Headers:     map[string]string{"x-tenant": "demo"},
-			Body:        stringPointer(`{"input":"hi"}`),
+			Method:    "POST",
+			Scheme:    "https",
+			Authority: "api.example.com:8443",
+			Path:      "/v1/run?debug=true",
+			Headers:   map[string][]string{"content-type": {"application/json"}, "x-request-id": {"req-123"}},
+			Body:      new(`{"input":"hi"}`),
 		},
 	}
 
@@ -51,125 +49,68 @@ func TestInvocationMarshalsRequestContract(t *testing.T) {
 	want := unmarshalJSONObject(t, `{
 		"version":"0.1",
 		"phase":"request",
-		"source":{
-			"namespace":"default",
-			"pod":"agent-0",
-			"ip":"10.0.0.8",
-			"labels":{"app":"agent"}
+		"subject":{
+			"workload":{"namespace":"default","name":"agent-0","labels":{"app":"agent"}},
+			"sandbox":{"uid":"kruise:sbx"}
 		},
-		"policy":{"scope":"default/profile","rule":"inspect","ordinal":2},
+		"source":{"address":"10.0.0.8"},
 		"request":{
-			"id":"req-123",
 			"method":"POST",
 			"scheme":"https",
-			"host":"api.example.com",
-			"port":443,
-			"path":"/v1/run",
-			"rawQuery":"debug=true",
-			"contentType":"application/json",
-			"headers":{"x-tenant":"demo"},
+			"authority":"api.example.com:8443",
+			"path":"/v1/run?debug=true",
+			"headers":{"content-type":["application/json"],"x-request-id":["req-123"]},
 			"body":"{\"input\":\"hi\"}"
 		}
 	}`)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("marshaled invocation = %#v, want %#v", got, want)
 	}
-	if _, found := got["requestId"]; found {
-		t.Fatal("request ID remained duplicated at the invocation top level")
-	}
-
-	source := got["source"].(map[string]any)
-	if _, found := source["token"]; found {
-		t.Fatal("source context exposed a token field")
-	}
-	request := got["request"].(map[string]any)
-	if _, found := request["bodyBase64"]; found {
-		t.Fatal("request used the AWS-style bodyBase64 field")
-	}
-	if request["body"] != `{"input":"hi"}` {
-		t.Fatalf("request body = %#v, want ordinary UTF-8 JSON text", request["body"])
-	}
 }
 
-func TestInvocationOmitsHiddenRequestHeadersButKeepsContentType(t *testing.T) {
+func TestInvocationMarshalsRequestMetadataOnly(t *testing.T) {
 	got := marshalJSONObject(t, Invocation{
-		Version: ProtocolVersion,
-		Phase:   PhaseResponse,
-		Request: &HTTPRequest{
-			ContentType: "application/json; charset=utf-8",
-		},
-		Response: &HTTPResponse{
-			StatusCode:  200,
-			ContentType: "text/plain",
-			Headers:     map[string]string{"x-upstream": "demo"},
-			Body:        stringPointer("response"),
-		},
-	})
-	request := got["request"].(map[string]any)
-	if _, found := request["headers"]; found {
-		t.Fatal("nil request headers were disclosed instead of omitted")
-	}
-	if got := request["contentType"]; got != "application/json; charset=utf-8" {
-		t.Errorf("request contentType = %#v, want it preserved independently of headers", got)
-	}
-	// The two directions are independent: hiding request headers must not hide
-	// response headers the operator did ask for.
-	response := got["response"].(map[string]any)
-	if _, found := response["headers"]; !found {
-		t.Fatal("disclosed response headers were omitted")
-	}
-}
-
-// TestInvocationOmitsHiddenResponseHeadersButKeepsStatusAndContentType is the
-// wire bite for the response direction: under the default mode the header map is
-// absent from the document rather than present and empty, while the two fields a
-// scanner needs survive.
-func TestInvocationOmitsHiddenResponseHeadersButKeepsStatusAndContentType(t *testing.T) {
-	got := marshalJSONObject(t, Invocation{
-		Version: ProtocolVersion,
-		Phase:   PhaseResponse,
-		Request: &HTTPRequest{},
-		Response: &HTTPResponse{
-			StatusCode:  503,
-			ContentType: "text/plain; charset=utf-8",
-			Body:        stringPointer("upstream down"),
-		},
-	})
-	response := got["response"].(map[string]any)
-	if _, found := response["headers"]; found {
-		t.Fatalf("hidden response headers were disclosed as %#v instead of omitted", response["headers"])
-	}
-	if response["contentType"] != "text/plain; charset=utf-8" {
-		t.Errorf("response contentType = %#v, want it preserved independently of headers", response["contentType"])
-	}
-	if response["statusCode"] != float64(503) {
-		t.Errorf("response statusCode = %#v, want 503 preserved independently of headers", response["statusCode"])
-	}
-}
-
-// TestInvocationRequestBodyPresenceIsExplicit pins the pointer contract: the
-// request phase always carries a body key, including for an empty body, while
-// the response phase omits it so the correlation view cannot be mistaken for a
-// request that happened to have no body.
-func TestInvocationRequestBodyPresenceIsExplicit(t *testing.T) {
-	empty := marshalJSONObject(t, Invocation{
 		Version: ProtocolVersion,
 		Phase:   PhaseRequest,
-		Request: &HTTPRequest{Body: stringPointer("")},
+		Request: &HTTPRequest{Method: "GET", Scheme: "https", Authority: "example.com", Path: "/"},
 	})
-	body, found := empty["request"].(map[string]any)["body"]
-	if !found || body != "" {
-		t.Fatalf("request-phase empty body = (%#v, %v), want a present empty string", body, found)
+	want := unmarshalJSONObject(t, `{"method":"GET","scheme":"https","authority":"example.com","path":"/"}`)
+	if !reflect.DeepEqual(got["request"], want) {
+		t.Errorf("request = %#v, want %#v", got["request"], want)
 	}
+}
 
-	correlation := marshalJSONObject(t, Invocation{
+func TestInvocationMarshalsResponseMetadataOnly(t *testing.T) {
+	got := marshalJSONObject(t, Invocation{
 		Version:  ProtocolVersion,
 		Phase:    PhaseResponse,
-		Request:  &HTTPRequest{},
-		Response: &HTTPResponse{StatusCode: 200, Headers: map[string]string{}},
+		Response: &HTTPResponse{StatusCode: 503},
 	})
-	if _, found := correlation["request"].(map[string]any)["body"]; found {
-		t.Fatal("response-phase request view carried a body key")
+	want := unmarshalJSONObject(t, `{"statusCode":503}`)
+	if !reflect.DeepEqual(got["response"], want) {
+		t.Errorf("response = %#v, want %#v", got["response"], want)
+	}
+}
+
+func TestInvocationMarshalsResponseContract(t *testing.T) {
+	got := marshalJSONObject(t, Invocation{
+		Version: ProtocolVersion,
+		Phase:   PhaseResponse,
+		Subject: SubjectContext{Sandbox: &SandboxContext{UID: "kruise:sbx"}},
+		Source:  SourceContext{Address: "10.0.0.8"},
+		Response: &HTTPResponse{
+			StatusCode: 200,
+			Headers:    map[string][]string{"content-type": {"text/plain"}},
+			Body:       new("hello"),
+		},
+	})
+	want := unmarshalJSONObject(t, `{
+		"version":"0.1","phase":"response",
+		"subject":{"sandbox":{"uid":"kruise:sbx"}},"source":{"address":"10.0.0.8"},
+		"response":{"statusCode":200,"headers":{"content-type":["text/plain"]},"body":"hello"}
+	}`)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("marshaled invocation = %#v, want %#v", got, want)
 	}
 }
 
@@ -205,13 +146,11 @@ func TestInvocationBodyPresenceIsThreeStatedOnTheWire(t *testing.T) {
 		collected := marshalJSONObject(t, Invocation{
 			Version:  ProtocolVersion,
 			Phase:    PhaseResponse,
-			Request:  &HTTPRequest{},
 			Response: &HTTPResponse{StatusCode: 200, Body: stringPointer("")},
 		})["response"].(map[string]any)
 		notCollected := marshalJSONObject(t, Invocation{
 			Version:  ProtocolVersion,
 			Phase:    PhaseResponse,
-			Request:  &HTTPRequest{},
 			Response: &HTTPResponse{StatusCode: 200},
 		})["response"].(map[string]any)
 
@@ -252,21 +191,18 @@ func TestInvocationValidateAcceptsPhaseShapes(t *testing.T) {
 			// The same third state on the response side.
 			Version:  ProtocolVersion,
 			Phase:    PhaseResponse,
-			Request:  &HTTPRequest{},
 			Response: &HTTPResponse{StatusCode: 200},
 		},
 		{
 			Version:  ProtocolVersion,
 			Phase:    PhaseResponse,
-			Request:  &HTTPRequest{},
-			Response: &HTTPResponse{StatusCode: 200, Headers: map[string]string{}, Body: stringPointer("response")},
+			Response: &HTTPResponse{StatusCode: 200, Headers: map[string][]string{}, Body: stringPointer("response")},
 		},
 		{
 			// Hidden response headers are the default, so a nil map is a valid
 			// invocation rather than an incomplete one.
 			Version:  ProtocolVersion,
 			Phase:    PhaseResponse,
-			Request:  &HTTPRequest{},
 			Response: &HTTPResponse{StatusCode: 200, Body: stringPointer("response")},
 		},
 	}
@@ -275,34 +211,6 @@ func TestInvocationValidateAcceptsPhaseShapes(t *testing.T) {
 			t.Errorf("Validate(%s): %v", invocation.Phase, err)
 		}
 	}
-}
-
-// TestInvocationValidateEnforcesResponsePhaseRequestView pins the correlation
-// view: a response-phase invocation must not carry the request body or request
-// headers, so the response half never depends on EPE retaining them.
-func TestInvocationValidateEnforcesResponsePhaseRequestView(t *testing.T) {
-	base := func() Invocation {
-		return Invocation{
-			Version:  ProtocolVersion,
-			Phase:    PhaseResponse,
-			Request:  &HTTPRequest{ID: "req-1", Method: "POST"},
-			Response: &HTTPResponse{StatusCode: 200, Headers: map[string]string{}},
-		}
-	}
-	t.Run("body present", func(t *testing.T) {
-		inv := base()
-		inv.Request.Body = stringPointer("")
-		if err := inv.Validate(); err == nil || !strings.Contains(err.Error(), "body") {
-			t.Fatalf("Validate error = %v, want one naming the body", err)
-		}
-	})
-	t.Run("headers present", func(t *testing.T) {
-		inv := base()
-		inv.Request.Headers = map[string]string{"x-tenant": "demo"}
-		if err := inv.Validate(); err == nil || !strings.Contains(err.Error(), "header") {
-			t.Fatalf("Validate error = %v, want one naming the headers", err)
-		}
-	})
 }
 
 func TestInvocationValidateRejectsInvalidContract(t *testing.T) {
@@ -332,9 +240,14 @@ func TestInvocationValidateRejectsInvalidContract(t *testing.T) {
 			wantErr: "request",
 		},
 		{
+			name:    "sandbox without uid",
+			mutate:  func(i *Invocation) { i.Subject.Sandbox = &SandboxContext{} },
+			wantErr: "subject.sandbox.uid",
+		},
+		{
 			name: "response present in request phase",
 			mutate: func(i *Invocation) {
-				i.Response = &HTTPResponse{StatusCode: 200, Headers: map[string]string{}}
+				i.Response = &HTTPResponse{StatusCode: 200, Headers: map[string][]string{}}
 			},
 			wantErr: "response",
 		},
@@ -342,9 +255,18 @@ func TestInvocationValidateRejectsInvalidContract(t *testing.T) {
 			name: "response missing in response phase",
 			mutate: func(i *Invocation) {
 				i.Phase = PhaseResponse
-				i.Request.Body = nil
+				i.Request = nil
 			},
 			wantErr: "response",
+		},
+		{
+			name: "request present in response phase",
+			mutate: func(i *Invocation) {
+				i.Phase = PhaseResponse
+				i.Request = &HTTPRequest{}
+				i.Response = &HTTPResponse{StatusCode: 200}
+			},
+			wantErr: "contains a request",
 		},
 		{
 			name: "non utf8 request body",
@@ -357,8 +279,8 @@ func TestInvocationValidateRejectsInvalidContract(t *testing.T) {
 			name: "non utf8 response body",
 			mutate: func(i *Invocation) {
 				i.Phase = PhaseResponse
-				i.Request.Body = nil
-				i.Response = &HTTPResponse{StatusCode: 200, Headers: map[string]string{}, Body: stringPointer(string([]byte{0xff}))}
+				i.Request = nil
+				i.Response = &HTTPResponse{StatusCode: 200, Headers: map[string][]string{}, Body: stringPointer(string([]byte{0xff}))}
 			},
 			wantErr: "utf-8",
 		},

@@ -37,9 +37,8 @@ const (
 	DefaultMaxBodyBytes int64 = 1 << 20
 )
 
-// HeaderMode selects which original headers of one direction enter a callout
-// invocation. The four modes mean the same thing for requests and responses, so
-// one type serves both.
+// HeaderMode selects which ordinary HTTP headers enter the callout. Request
+// control fields and the response status are carried separately.
 type HeaderMode string
 
 const (
