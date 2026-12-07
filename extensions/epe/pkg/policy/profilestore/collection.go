@@ -154,18 +154,21 @@ func NewCollection(
 		collections = append(collections, profiles.Collection)
 	}
 
-	// Debounce derived informer events so the store copies its snapshot once per batch.
 	prepared := krt.JoinCollection(collections, opts.WithName("PreparedProfiles")...)
-	profiles.Collection = inputCollection(prepared, configMaps,
-		append(opts.WithName("CompiledProfiles"),
-			krt.WithDebounce(profileDebounceAfter, profileDebounceMax))...)
+	profiles.Collection = inputCollection(prepared, configMaps, opts.WithName("CompiledProfiles")...)
+	profiles.stop = stop
+	profiles.debounceAfter = profileDebounceAfter
+	profiles.debounceMax = profileDebounceMax
 	return profiles
 }
 
 // Collection keeps source discovery beside its asynchronous policy projection.
 type Collection struct {
 	registry.Source[securityprofile.Profile]
-	sandbox func(context.Context, subject.Subject) (sandboxSource, bool, error)
+	sandbox       func(context.Context, subject.Subject) (sandboxSource, bool, error)
+	stop          <-chan struct{}
+	debounceAfter time.Duration
+	debounceMax   time.Duration
 }
 
 // register couples derived publications and source invalidations for the store's lifetime.
@@ -175,7 +178,7 @@ func (c *Collection) register(
 ) krt.HandlerRegistration {
 	unregisterDeletes := c.Registry.RegisterDeletes(notify)
 	return profileRegistration{
-		HandlerRegistration: c.RegisterBatch(publish, true),
+		HandlerRegistration: c.registerPublication(publish),
 		unregisterDeletes:   unregisterDeletes,
 	}
 }

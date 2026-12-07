@@ -18,8 +18,6 @@ package krt
 import (
 	"fmt"
 	"reflect"
-	"time"
-
 	"sync/atomic"
 
 	"google.golang.org/protobuf/proto"
@@ -101,14 +99,6 @@ type collectionOptions struct {
 
 	indexCollectionFromString func(string) any
 	metadata                  Metadata
-	// debounceInterval, if > 0, enables debouncing of outbound events from
-	// this collection. Each new event resets the timer; events flush when no
-	// new events arrive within this interval.
-	debounceInterval time.Duration
-	// debounceMaxInterval caps the total debounce window. If events keep
-	// arriving, they will be flushed after this duration regardless. 0 means
-	// no upper bound (the after window can be reset indefinitely).
-	debounceMaxInterval time.Duration
 }
 
 type indexedDependency struct {
