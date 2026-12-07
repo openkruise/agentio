@@ -430,6 +430,9 @@ func TestExportOmitsAmbientAndSidecarInjectionFromSandboxManager(t *testing.T) {
 			t.Errorf("sandbox-manager values still expose unsupported agentio.global.%s", key)
 		}
 	}
+	if sandbox, ok := agentio["sandbox"].(map[string]any); !ok || sandbox["enabled"] != true {
+		t.Errorf("sandbox-manager values must default agentio.sandbox.enabled to true: %#v", agentio["sandbox"])
+	}
 
 	agentiod := readTestFile(t, target, "templates/agentio/agentiod/deployment.yaml")
 	if strings.Contains(agentiod, ".Values.agentio.ambient") || strings.Contains(agentiod, ".Values.agentio.sidecarInjector") {
@@ -656,22 +659,22 @@ func TestPreparedSandboxControllerBundleCreatesConsumableTrafficProxyConfig(t *t
 		!slices.Equal(security.Capabilities.Drop, []corev1.Capability{"ALL"}) {
 		t.Fatalf("firewall-enabled traffic-proxy security context = %+v, capabilities = %+v", security, security.Capabilities)
 	}
-	if slices.ContainsFunc(proxy.VolumeMounts, func(mount corev1.VolumeMount) bool {
+	if !slices.ContainsFunc(proxy.VolumeMounts, func(mount corev1.VolumeMount) bool {
 		return reflect.DeepEqual(mount, corev1.VolumeMount{
 			Name:      "agentio-sandbox-state",
 			MountPath: "/var/lib/ztunnel/sandbox",
 		})
 	}) {
-		t.Fatal("default traffic-proxy unexpectedly mounts Sandbox state")
+		t.Fatal("default traffic-proxy does not mount Sandbox state")
 	}
-	if slices.ContainsFunc(config.Volumes, func(v corev1.Volume) bool {
+	if !slices.ContainsFunc(config.Volumes, func(v corev1.Volume) bool {
 		return v.Name == "agentio-sandbox-state" && v.EmptyDir != nil
 	}) {
-		t.Fatal("default traffic-proxy unexpectedly has a Sandbox state emptyDir")
+		t.Fatal("default traffic-proxy has no Sandbox state emptyDir")
 	}
 	for _, name := range []string{"AGENTIO_SANDBOX_MODE", "ENABLE_SANDBOX_MANAGER"} {
-		if got := envValue(proxy.Env, name); got != "false" {
-			t.Fatalf("%s = %q, want false", name, got)
+		if got := envValue(proxy.Env, name); got != "true" {
+			t.Fatalf("%s = %q, want true", name, got)
 		}
 	}
 	if proxy.Name != "traffic-proxy" || proxy.Image != "docker.io/openkruise/ztunnel:latest" {

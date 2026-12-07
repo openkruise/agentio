@@ -50,8 +50,6 @@ Enable Agentio in the sandbox-manager release values:
 ```yaml
 agentio:
   enabled: true
-  sandbox:
-    enabled: true
   global:
     namespace: sandbox-system
     createNamespace: true
@@ -63,7 +61,7 @@ agentio:
       url: https://credentials.example.com
 ```
 
-When Agentio is enabled, the Helm-managed gateway is enabled by default and EPE defaults to `managed`. A catch-all egress policy routes outbound traffic to the integrated gateway. Explicit `agentio.agentiod.config.values.egressPolicies` replace that default (including an empty list); custom gateway names, namespaces, and cluster domains are reflected in the generated Service address. Setting `agentio.egressGateway.enabled: false` suppresses the generated gateway route. Existing `agentio-config-primary` routing overrides still take precedence. The Agentio namespace defaults to `sandbox-system`, independently of the manager's Helm release namespace. The chart creates and retains that namespace unless `agentio.global.createNamespace` is false or it is already the release namespace. The four policy CRDs always render, even when `agentio.enabled` is false, and carry `helm.sh/resource-policy: keep` to preserve policies on uninstall.
+When Agentio is enabled, the Helm-managed gateway is enabled by default and EPE defaults to `managed`. Sandbox discovery (`agentio.sandbox.enabled`) also defaults to true in both integration charts, because Sandboxes are their only workload source; the standalone chart defaults it to false. A catch-all egress policy routes outbound traffic to the integrated gateway. Explicit `agentio.agentiod.config.values.egressPolicies` replace that default (including an empty list); custom gateway names, namespaces, and cluster domains are reflected in the generated Service address. Setting `agentio.egressGateway.enabled: false` suppresses the generated gateway route. Existing `agentio-config-primary` routing overrides still take precedence. The Agentio namespace defaults to `sandbox-system`, independently of the manager's Helm release namespace. The chart creates and retains that namespace unless `agentio.global.createNamespace` is false or it is already the release namespace. The four policy CRDs always render, even when `agentio.enabled` is false, and carry `helm.sh/resource-policy: keep` to preserve policies on uninstall.
 
 The manager bundle omits the standalone `profile`, CNI, node ztunnel, admission webhook, and application client-trust injection settings. Sandbox injection is owned by sandbox-controller. The manager does not provide an injector ConfigMap, injector values, or gateway injection template files. Admission injection, application client-trust injection, and the gateway deployer are disabled by default. The Kruise integration does not include agentgateway templates or settings. Keep manager deployment and routing settings in its values file under `agentio.*`; use the manager release for upgrades. The standalone tasks' `helm upgrade agentio -n agentio-system` commands target a different installation.
 
@@ -73,12 +71,13 @@ When Agentio is enabled, the chart also installs a `ValidatingWebhookConfigurati
 
 Configure the sandbox-controller release separately when changing bootstrap settings in the manager:
 
-Set `agentio.sandbox.enabled: true` in **both** releases to enable Sandbox
-support. It defaults to `false` in both bundles. The manager enables Kruise
-Sandbox discovery and managed EPE's Sandbox rules; the controller enables the
-traffic proxy's Sandbox Manager and registration volume. These are separate
-Helm releases, so a manager upgrade cannot update the controller's values.
-Recreate existing Sandbox Pods to pick up changed injection settings.
+`agentio.sandbox.enabled` defaults to `true` in both bundles, because Sandboxes
+are the integration's only workload source. The manager enables Kruise Sandbox
+discovery and managed EPE's Sandbox rules; the controller enables the traffic
+proxy's Sandbox Manager and registration volume. Keep the switch consistent
+across the two releases: they are separate Helm releases, so a manager upgrade
+cannot update the controller's values. Recreate existing Sandbox Pods to pick up
+changed injection settings.
 
 | sandbox-manager value | sandbox-controller value |
 | --- | --- |
