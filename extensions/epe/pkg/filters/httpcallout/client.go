@@ -16,13 +16,14 @@ package httpcallout
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 
+	ext "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	"google.golang.org/protobuf/encoding/protojson"
 	"istio.io/istio/pkg/env"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpclient"
@@ -36,7 +37,7 @@ var maxResponseBytes = env.Register("HTTP_CALLOUT_MAX_RESPONSE_BYTES", defaultMa
 // Client performs one callout. Implementations must not retry: a retry would
 // double a side effect the callout may have already taken.
 type Client interface {
-	Call(ctx context.Context, provider string, inv Invocation) (Decision, error)
+	Call(ctx context.Context, provider, id string, event *ext.ProcessingRequest) (*ext.ProcessingResponse, error)
 }
 
 // Deps carries what the filter needs from wiring. Client is shared across all
@@ -52,8 +53,7 @@ type HTTPDoer interface {
 	Do(ctx context.Context, provider, method string, headers http.Header, body io.Reader) (*http.Response, error)
 }
 
-// HTTPClient encodes callout invocations and decodes decisions. Its providers
-// supply the HTTP connections independently of the callout protocol.
+// HTTPClient sends ext_proc ProcessingRequest messages and receives ProcessingResponse messages over HTTP.
 type HTTPClient struct {
 	providers        HTTPDoer
 	maxResponseBytes int64
@@ -69,55 +69,52 @@ func NewHTTPClient(providers HTTPDoer) *HTTPClient {
 	return &HTTPClient{providers: providers, maxResponseBytes: int64(limit)}
 }
 
-// Call sends one invocation and decodes the decision. Every failure is returned
-// as an error for the framework's fail-open/fail-closed policy to resolve.
-//
-// Errors name what went wrong but never the endpoint or the remote's response
-// text: the same hygiene tokentransform's blockReply documents. The endpoint is
-// operator configuration and the response body is third-party text, and the
-// caller reading the resulting deny is untrusted.
-func (c *HTTPClient) Call(ctx context.Context, provider string, inv Invocation) (Decision, error) {
-	payload, err := json.Marshal(inv)
+// Call sends a single event. Transport and decoding errors follow the rule's failure policy.
+func (c *HTTPClient) Call(
+	ctx context.Context,
+	provider, id string,
+	event *ext.ProcessingRequest,
+) (*ext.ProcessingResponse, error) {
+	payload, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(event)
 	if err != nil {
-		return Decision{}, fmt.Errorf("marshal callout invocation: %w", err)
+		return nil, fmt.Errorf("marshal ext_proc event: %w", err)
 	}
 
 	resp, err := c.providers.Do(ctx, provider, http.MethodPost, http.Header{
 		"Content-Type": {"application/json"},
 		"Accept":       {"application/json"},
+		"X-Request-Id": {id},
 	}, bytes.NewReader(payload))
 	if err != nil {
-		return Decision{}, fmt.Errorf("callout request failed: %w", scrubURL(err))
+		return nil, fmt.Errorf("callout request failed: %w", scrubURL(err))
 	}
 	// Drain a little so the connection can be reused, then close.
 	defer httpclient.DrainForReuse(resp)
 
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return Decision{}, fmt.Errorf("callout endpoint returned status %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("callout endpoint returned status %d", resp.StatusCode)
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, c.maxResponseBytes))
 	if err != nil {
-		return Decision{}, fmt.Errorf("read callout response: %w", scrubURL(err))
+		return nil, fmt.Errorf("read callout response: %w", scrubURL(err))
 	}
 	if int64(len(raw)) == c.maxResponseBytes {
 		// Probe one more byte so an exact-size body succeeds, but a truncated
 		// document is never accepted even if the prefix happens to be valid JSON.
 		var extra [1]byte
 		if n, readErr := io.ReadFull(resp.Body, extra[:]); n > 0 {
-			return Decision{}, fmt.Errorf("callout response body exceeds the %d byte limit", c.maxResponseBytes)
+			return nil, fmt.Errorf("callout response body exceeds the %d byte limit", c.maxResponseBytes)
 		} else if !errors.Is(readErr, io.EOF) {
-			return Decision{}, fmt.Errorf("read callout response: %w", scrubURL(readErr))
+			return nil, fmt.Errorf("read callout response: %w", scrubURL(readErr))
 		}
 	}
 
-	var decision Decision
-	if err := json.Unmarshal(raw, &decision); err != nil {
-		// The remote's body is not quoted: it is third-party text on a path that
-		// ends in a client-visible deny.
-		return Decision{}, errors.New("callout response is not a valid decision document")
+	var reply ext.ProcessingResponse
+	if err := protojson.Unmarshal(raw, &reply); err != nil {
+		return nil, errors.New("callout endpoint returned invalid ext_proc JSON")
 	}
-	return decision, nil
+	return &reply, nil
 }
 
 // scrubURL strips the URL net/http records on transport errors. *url.Error

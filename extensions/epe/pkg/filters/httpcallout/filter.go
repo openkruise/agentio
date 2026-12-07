@@ -16,25 +16,19 @@ package httpcallout
 import (
 	"context"
 	"fmt"
+	"strings"
+
+	ext "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 )
 
-// Filter delegates one rule's enabled phases to the configured endpoint.
-//
-// It holds no phase state. The engine builds a fresh Filter per direction
-// (eval.go calls reg.New inside each walk), so nothing could cross from the
-// request phase to the response phase anyway, and the body callbacks are only
-// invoked on the instance that returned NeedBody. The presence of cfg.Request and
-// cfg.Response is therefore the only guard needed.
-//
-// Each direction's PhaseConfig.Body decides where its callout runs: with a body
-// the headers phase asks for one and the callout runs in the body phase, without
-// it the callout runs in the headers phase and nothing is buffered.
+// Filter delivers events for one matched rule.
 type Filter struct {
 	filter.PassThrough
 	cfg    Config
 	client Client
+	unit   filter.UnitID
 }
 
 // NewDescriptor declares httpcallout to the framework. Every phase is declared
@@ -65,96 +59,102 @@ func NewDescriptor(deps Deps) filter.Descriptor[Config] {
 			return filter.PhaseResponseHeaders
 		},
 		New: func(rule filter.RuleConfig[Config]) filter.Filter {
-			return &Filter{cfg: rule.Cfg, client: deps.Client}
+			return &Filter{cfg: rule.Cfg, client: deps.Client, unit: rule.ID}
 		},
 	}
 }
 
-// OnRequestHeaders asks for the body only when the request phase collects one.
-// Otherwise it calls out here: returning NeedBody for a callout that never reads
-// the body would make Envoy buffer the whole message for nothing, and a
-// short-circuit from this phase happens before the body is ever read.
+// OnRequestHeaders sends the selected request headers and requests a buffered body when configured.
 func (f *Filter) OnRequestHeaders(ctx context.Context, st *filter.Stream) (filter.Action, error) {
-	if f.cfg.Request == nil {
+	cfg := f.cfg.Request
+	if cfg == nil {
 		return filter.Continue(), nil
 	}
-	if f.cfg.Request.Body {
+	// The adapter rejects CONNECT when a policy needs the tunnel's body.
+	if cfg.Body && strings.EqualFold(st.Request.Method, "CONNECT") {
 		return filter.NeedBody(), nil
 	}
-	return f.requestCallout(ctx, st, filter.Body{})
+	headers := requestHeaders(st.Request, cfg.Headers)
+	event := &ext.ProcessingRequest{Request: &ext.ProcessingRequest_RequestHeaders{RequestHeaders: headers}}
+	return f.onHeaders(ctx, st, event, cfg.Body && !headers.EndOfStream)
 }
 
-// OnResponseHeaders is the response-direction counterpart.
+// OnResponseHeaders sends the selected response headers and requests a buffered body when configured.
 func (f *Filter) OnResponseHeaders(ctx context.Context, st *filter.Stream) (filter.Action, error) {
-	if f.cfg.Response == nil {
+	cfg := f.cfg.Response
+	if cfg == nil {
 		return filter.Continue(), nil
 	}
-	if f.cfg.Response.Body {
+	if cfg.Body && strings.EqualFold(st.Request.Method, "CONNECT") {
 		return filter.NeedBody(), nil
 	}
-	return f.responseCallout(ctx, st, filter.Body{})
+	headers := responseHeaders(st.Response, cfg.Headers)
+	event := &ext.ProcessingRequest{Request: &ext.ProcessingRequest_ResponseHeaders{ResponseHeaders: headers}}
+	return f.onHeaders(ctx, st, event, cfg.Body && !headers.EndOfStream)
 }
 
-// OnRequestBody performs the request-phase callout for a body-collecting phase.
+func (f *Filter) onHeaders(
+	ctx context.Context,
+	st *filter.Stream,
+	req *ext.ProcessingRequest,
+	needBody bool,
+) (filter.Action, error) {
+	act, err := f.call(ctx, st, req)
+	if err == nil && needBody && act.Kind() == filter.KindContinue {
+		return filter.NeedBody(act.Mutations()...), nil
+	}
+	return act, err
+}
+
+// OnRequestBody sends the complete request body.
 func (f *Filter) OnRequestBody(ctx context.Context, st *filter.Stream, body filter.Body) (filter.Action, error) {
-	if f.cfg.Request == nil || !f.cfg.Request.Body {
-		return filter.Continue(), nil
-	}
-	return f.requestCallout(ctx, st, body)
+	return f.onBody(ctx, st, f.cfg.Request, body, true)
 }
 
-// OnResponseBody performs the response-phase callout for a body-collecting phase.
+// OnResponseBody sends the complete upstream response body.
 func (f *Filter) OnResponseBody(ctx context.Context, st *filter.Stream, body filter.Body) (filter.Action, error) {
-	if f.cfg.Response == nil || !f.cfg.Response.Body {
+	return f.onBody(ctx, st, f.cfg.Response, body, false)
+}
+
+func (f *Filter) onBody(
+	ctx context.Context,
+	st *filter.Stream,
+	phase *PhaseConfig,
+	body filter.Body,
+	request bool,
+) (filter.Action, error) {
+	if phase == nil || !phase.Body {
 		return filter.Continue(), nil
 	}
-	return f.responseCallout(ctx, st, body)
+	limit := phase.MaxBodyBytes
+	if limit == 0 {
+		limit = f.cfg.MaxBodyBytes
+	}
+	if !body.Complete || int64(len(body.Bytes)) > limit {
+		return filter.Action{}, fmt.Errorf("callout requires a complete body within %d bytes", limit)
+	}
+	data := &ext.HttpBody{Body: body.Bytes, EndOfStream: body.EndOfStream}
+	event := &ext.ProcessingRequest{}
+	if request {
+		event.Request = &ext.ProcessingRequest_RequestBody{RequestBody: data}
+	} else {
+		event.Request = &ext.ProcessingRequest_ResponseBody{ResponseBody: data}
+	}
+	return f.call(ctx, st, event)
 }
 
-// requestCallout is shared by the two dispatch points so the phase runs
-// identically wherever it was reached from. body is the zero Body in the headers
-// phase, which the builder ignores because that phase collects none.
-func (f *Filter) requestCallout(ctx context.Context, st *filter.Stream, body filter.Body) (filter.Action, error) {
-	inv, err := buildRequestInvocation(f.cfg, st, body)
-	if err != nil {
-		return filter.Action{}, err
-	}
-	return f.callout(ctx, inv)
-}
-
-func (f *Filter) responseCallout(ctx context.Context, st *filter.Stream, body filter.Body) (filter.Action, error) {
-	inv, err := buildResponseInvocation(f.cfg, st, body)
-	if err != nil {
-		return filter.Action{}, err
-	}
-	return f.callout(ctx, inv)
-}
-
-// callout sends one invocation and translates the answer. Every failure is
-// returned as an error so the framework's OnError policy resolves it; this
-// filter never hand-builds a deny, which is also what keeps the endpoint URL and
-// the remote's text out of anything the client can see.
-func (f *Filter) callout(ctx context.Context, inv Invocation) (filter.Action, error) {
-	// Validate what EPE built before spending a network round trip on it: a
-	// malformed invocation is an EPE bug, and the endpoint's rejection of it
-	// would be a far less specific error.
-	if err := inv.Validate(); err != nil {
-		return filter.Action{}, err
-	}
+func (f *Filter) call(ctx context.Context, st *filter.Stream, event *ext.ProcessingRequest) (filter.Action, error) {
 	if f.client == nil {
 		return filter.Action{}, fmt.Errorf("callout client is not configured")
 	}
-	decision, err := f.client.Call(ctx, f.cfg.Provider, inv)
+	metadata, err := callerMetadata(st.Caller.Subject)
 	if err != nil {
-		// Wrapping names the phase for the log; the client already scrubbed the
-		// endpoint out, and the client never sees this text because the
-		// framework generates the deny from OnError.
-		return filter.Action{}, fmt.Errorf("%s-phase callout failed: %w", inv.Phase, err)
+		return filter.Action{}, fmt.Errorf("build callout metadata: %w", err)
 	}
-	// The phase is what the answer's shape is judged against: which object it
-	// may mutate depends on the direction being intercepted.
-	if err := decision.Validate(inv.Phase); err != nil {
+	event.MetadataContext = metadata
+	response, err := f.client.Call(ctx, f.cfg.Provider, st.Info.CalloutID(f.unit), event)
+	if err != nil {
 		return filter.Action{}, err
 	}
-	return decisionAction(inv.Phase, decision)
+	return processingAction(event, response)
 }

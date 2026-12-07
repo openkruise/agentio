@@ -230,11 +230,11 @@ func (x *DefaultExtensionProviders) GetCredentialProvider() string {
 	return ""
 }
 
-// HTTPCalloutProvider defines a service implementing EPE's HTTPCallout protocol:
-// EPE posts a JSON Invocation and expects a JSON Decision in response.
-// This is distinct from the Envoy ext_proc service that EPE implements.
-// Redirects are not followed. The client's response size limit is configured by
-// HTTP_CALLOUT_MAX_RESPONSE_BYTES, independently of the rule's body disclosure limit.
+// HTTPCalloutProvider receives one Envoy ext_proc v3 ProcessingRequest per HTTP
+// POST and returns HTTP 200 with a ProcessingResponse. Both use ProtoJSON.
+// X-Request-ID correlates the header and body events for one matched rule.
+// The rule selects the events and ordinary headers EPE sends. The process-wide
+// HTTP_CALLOUT_MAX_RESPONSE_BYTES limit applies to each encoded reply.
 //
 // Example: require HTTP/2 with explicit connection and stream limits.
 // Use an http:// URL with protocol: HTTP2 for prior-knowledge h2c.
@@ -256,7 +256,8 @@ type HTTPCalloutProvider struct {
 	// Absolute HTTP(S) endpoint, without userinfo or a fragment.
 	Url string `protobuf:"bytes,1,opt,name=url,proto3" json:"url,omitempty"`
 	// Positive Go duration, such as "500ms" or "2s". Defaults to 500ms.
-	// Includes pool queueing, connection/SETTINGS establishment and response body reads.
+	// Applies to each event POST, including pool queueing, connection/SETTINGS
+	// establishment and response body reads.
 	// An earlier caller deadline takes precedence.
 	Timeout string `protobuf:"bytes,2,opt,name=timeout,proto3" json:"timeout,omitempty"`
 	// HTTPS transport settings. Omission uses system roots without a client certificate.

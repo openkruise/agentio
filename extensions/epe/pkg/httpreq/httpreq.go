@@ -46,6 +46,7 @@ type HTTPRequest struct {
 	Headers  map[string]string // Last value per lowercase header name.
 	// EarlierHeaderValues holds preceding values for repeated names, in wire order.
 	EarlierHeaderValues map[string][]string
+	EndOfStream         bool
 }
 
 // HTTPResponse is the response tuple recorded from Envoy response headers.
@@ -54,4 +55,5 @@ type HTTPResponse struct {
 	Headers map[string]string // Last value per lowercase header name.
 	// EarlierHeaderValues holds preceding values for repeated names, in wire order.
 	EarlierHeaderValues map[string][]string
+	EndOfStream         bool
 }

@@ -17,6 +17,8 @@ import (
 	"context"
 	"net/netip"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // Disposition is both the engine's per-walk control-flow verdict and the
@@ -92,6 +94,7 @@ type AuthorizationDecision struct {
 
 // StreamInfo accumulates observations for the stream-end loggers.
 type StreamInfo struct {
+	calloutIDs    map[UnitID]string
 	Matched       []UnitRecord
 	Filters       []FilterRecord
 	Authorization *AuthorizationDecision
@@ -106,6 +109,19 @@ type StreamInfo struct {
 	Outcome Disposition
 	// Error records the failure that resolved the stream, when one did.
 	Error string
+}
+
+// CalloutID correlates independently delivered events for one rule on this stream.
+func (s *StreamInfo) CalloutID(unit UnitID) string {
+	if id := s.calloutIDs[unit]; id != "" {
+		return id
+	}
+	if s.calloutIDs == nil {
+		s.calloutIDs = make(map[UnitID]string)
+	}
+	id := uuid.NewString()
+	s.calloutIDs[unit] = id
+	return id
 }
 
 // NewStreamInfo builds an empty info for one stream.

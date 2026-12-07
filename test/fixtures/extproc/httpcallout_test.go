@@ -24,10 +24,17 @@ import (
 
 func TestHTTPCalloutObservation(t *testing.T) {
 	handler := newCalloutFixture()
-	raw := `{"version":"0.1","phase":"request","request":{"method":"POST","path":"/origin/test","body":"original"}}`
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/mutate?case=test", strings.NewReader(raw)))
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "changed by callout") {
+	const requestBody = `{"request_body":{"body":"b3JpZ2luYWw=","end_of_stream":true}}`
+	const responseHeaders = `{"response_headers":{}}`
+	postEvent := func(raw string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/mutate?case=test", strings.NewReader(raw))
+		req.Header.Set("X-Request-ID", "exchange-1")
+		reply := httptest.NewRecorder()
+		handler.ServeHTTP(reply, req)
+		return reply
+	}
+	response := postEvent(requestBody)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "body_mutation") {
 		t.Fatalf("shared handler response: %d %s", response.Code, response.Body)
 	}
 	request := httptest.NewRequest(http.MethodPost, "/origin/test", strings.NewReader("changed by callout"))
@@ -37,9 +44,7 @@ func TestHTTPCalloutObservation(t *testing.T) {
 	if response.Body.String() != "12345" || response.Header().Get("X-Origin-Policy") != "test-profile" {
 		t.Fatalf("origin response: %s", response.Body)
 	}
-	raw = `{"version":"0.1","phase":"response","response":{"statusCode":200,"body":"12345"}}`
-	response = httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/mutate?case=test", strings.NewReader(raw)))
+	response = postEvent(responseHeaders)
 	if response.Code != http.StatusOK {
 		t.Fatalf("response-phase callout: %d %s", response.Code, response.Body)
 	}
@@ -49,13 +54,9 @@ func TestHTTPCalloutObservation(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &observation); err != nil {
 		t.Fatal(err)
 	}
-	invocation := observation.Invocations["request"]
-	if invocation.Request == nil || invocation.Request.Body == nil || *invocation.Request.Body != "original" {
-		t.Fatalf("observed invocation: %+v", invocation)
-	}
-	invocation = observation.Invocations["response"]
-	if invocation.Request != nil || invocation.Response == nil || invocation.Response.StatusCode != http.StatusOK {
-		t.Fatalf("observed response invocation: %+v", invocation)
+	if observation.RequestID != "exchange-1" || len(observation.Events) != 2 ||
+		string(observation.Events[0]) != requestBody || string(observation.Events[1]) != responseHeaders {
+		t.Fatalf("observed events: %+v", observation)
 	}
 	if observation.OriginCalls != 1 || observation.OriginBody != "changed by callout" ||
 		observation.OriginHeaders.Get("X-Policy") != "test-profile" {

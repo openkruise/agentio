@@ -64,7 +64,8 @@ for trial in range(1, 4):
    assert len(lines)==1, path
    record=json.loads(lines[0])
    stats=record['transport']
-   assert stats['http2_requests' if mode=='h2c' else 'http1_requests']==count, stats
+   expected_posts = count if phase == 'headers' or size == 0 else 2 * count
+   assert stats['http2_requests' if mode=='h2c' else 'http1_requests']==expected_posts, stats
    assert stats['http1_requests' if mode=='h2c' else 'http2_requests']==0, stats
    assert record['result']['errors']==0 and record['active_callouts']==0, record
    assert stats['refused_streams']==0, stats

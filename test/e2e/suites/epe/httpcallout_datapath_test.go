@@ -27,6 +27,9 @@ import (
 	"testing"
 	"time"
 
+	ext "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	"google.golang.org/protobuf/encoding/protojson"
+
 	"github.com/openkruise/agentio/test/e2e"
 	e2econfig "github.com/openkruise/agentio/test/e2e/config"
 	"github.com/openkruise/agentio/test/e2e/kube"
@@ -44,37 +47,58 @@ func TestEPEHTTPCallout(t *testing.T) {
 	defer cancel()
 	// A per-case provider URL lets the fixture identify a response-only callout.
 	cases := []struct {
-		Name           string
-		kind           string
-		Endpoint       string
-		request        string
-		response       string
-		strategy       string
-		status         int
-		body           string
-		requestCalled  bool
-		responseCalled bool
-		originCalled   bool
+		Name         string
+		kind         string
+		Endpoint     string
+		request      string
+		response     string
+		strategy     string
+		status       int
+		body         string
+		events       string
+		originCalled bool
 	}{
 		{
 			"dual-body", "SecurityProfile", "mutate",
 			`{"headers":{"enabled":true,"filter":{"allowList":["X-Visible"]}},"body":{"enabled":true,"maxBytes":3}}`,
 			`{"headers":{"enabled":true,"filter":{"denyList":["Set-Cookie"]}},"body":{"enabled":true,"maxBytes":5}}`,
-			"Block", 200, "changed by callout", true, true, true,
+			"Block", 200, "changed by callout", "request_headers,request_body,response_headers,response_body", true,
 		},
-		{"global-metadata", "GlobalSecurityProfile", "continue", `{}`, `{}`, "Block", 200, "12345", true, true, true},
-		{"response-only", "SecurityProfile", "continue", "", `{}`, "Block", 200, "12345", false, true, true},
-		{"deny", "SecurityProfile", "respond", `{}`, "", "Allow", 403, "blocked by callout", true, false, false},
-		{"error-block", "SecurityProfile", "status", `{}`, "", "Block", 500, "", true, false, false},
-		{"error-allow", "SecurityProfile", "status", `{}`, "", "Allow", 200, "12345", true, false, true},
-		{"error-ignore", "SecurityProfile", "status", `{}`, "", "Ignore", 200, "12345", true, false, true},
+		{
+			"global-metadata",
+			"GlobalSecurityProfile",
+			"continue",
+			`{}`,
+			`{}`,
+			"Block",
+			200,
+			"12345",
+			"request_headers,response_headers",
+			true,
+		},
+		{"response-only", "SecurityProfile", "continue", "", `{}`, "Block", 200, "12345", "response_headers", true},
+		{
+			"deny",
+			"SecurityProfile",
+			"respond",
+			`{"body":{"enabled":true}}`,
+			`{}`,
+			"Allow",
+			403,
+			"blocked by callout",
+			"request_headers",
+			false,
+		},
+		{"error-block", "SecurityProfile", "status", `{}`, "", "Block", 500, "", "request_headers", false},
+		{"error-allow", "SecurityProfile", "status", `{}`, "", "Allow", 200, "12345", "request_headers", true},
+		{"error-ignore", "SecurityProfile", "status", `{}`, "", "Ignore", 200, "12345", "request_headers", true},
 		{
 			"request-limit", "SecurityProfile", "mutate", `{"body":{"enabled":true,"maxBytes":2}}`, "",
-			"Block", 500, "", false, false, false,
+			"Block", 500, "", "request_headers", false,
 		},
 		{
 			"response-limit", "SecurityProfile", "continue", `{}`, `{"body":{"enabled":true,"maxBytes":4}}`,
-			"Block", 500, "", true, false, true,
+			"Block", 500, "", "request_headers,response_headers", true,
 		},
 	}
 	e2econfig.New(scope).Eval(namespace, map[string]any{
@@ -190,64 +214,51 @@ func TestEPEHTTPCallout(t *testing.T) {
 				t.Fatal(err)
 			}
 			var observation struct {
-				Invocations map[string]struct {
-					Request *struct {
-						Headers map[string][]string `json:"headers"`
-						Body    *string             `json:"body"`
-					} `json:"request"`
-					Response *struct {
-						Headers map[string][]string `json:"headers"`
-						Body    *string             `json:"body"`
-					} `json:"response"`
-				} `json:"invocations"`
-				OriginCalls   int         `json:"originCalls"`
-				OriginBody    string      `json:"originBody"`
-				OriginHeaders http.Header `json:"originHeaders"`
+				RequestID     string            `json:"requestId"`
+				Events        []json.RawMessage `json:"events"`
+				OriginCalls   int               `json:"originCalls"`
+				OriginBody    string            `json:"originBody"`
+				OriginHeaders http.Header       `json:"originHeaders"`
 			}
 			if err := readCalloutJSON(ctx, observer+"/observations/"+tc.Name, &observation); err != nil {
 				t.Fatal(err)
 			}
-			_, requestSeen := observation.Invocations["request"]
-			_, responseSeen := observation.Invocations["response"]
-			if requestSeen != tc.requestCalled || responseSeen != tc.responseCalled ||
-				(observation.OriginCalls > 0) != tc.originCalled {
+			if observation.RequestID == "" || (observation.OriginCalls > 0) != tc.originCalled {
 				t.Fatalf(
-					"HTTP hops: request=%t response=%t origin=%d; want %t/%t/%t",
-					requestSeen,
-					responseSeen,
+					"X-Request-ID=%q origin calls=%d, wanted origin=%t",
+					observation.RequestID,
 					observation.OriginCalls,
-					tc.requestCalled,
-					tc.responseCalled,
 					tc.originCalled,
 				)
 			}
+			names := strings.Split(tc.events, ",")
+			if len(observation.Events) != len(names) {
+				t.Fatalf("event sequence = %s, want %v", observation.Events, names)
+			}
+			for i, raw := range observation.Events {
+				event := new(ext.ProcessingRequest)
+				if err := protojson.Unmarshal(raw, event); err != nil {
+					t.Fatal(err)
+				}
+				msg := event.ProtoReflect()
+				kind := msg.WhichOneof(msg.Descriptor().Oneofs().ByName("request"))
+				if kind == nil || string(kind.Name()) != names[i] {
+					t.Fatalf("event %d = %s, want %s", i, raw, names[i])
+				}
+				who := event.GetMetadataContext().GetFilterMetadata()["agentio.callout"].GetFields()["subject"].GetStructValue()
+				workload := who.GetFields()["workload"].GetStructValue()
+				if workload.GetFields()["namespace"].GetStringValue() != trafficFixture.Namespace.Name() {
+					t.Fatalf("workload metadata = %v", workload)
+				}
+				verifyCalloutDisclosure(t, tc.Name == "dual-body", event)
+			}
 			if tc.Name == "dual-body" {
-				request := observation.Invocations["request"].Request
-				response := observation.Invocations["response"]
-				if request == nil || len(request.Headers) != 1 || !slices.Equal(request.Headers["x-visible"], []string{"visible"}) ||
-					request.Body == nil || *request.Body != "abc" {
-					t.Fatalf("request disclosure: %+v", request)
-				}
-				if response.Request != nil || response.Response == nil || response.Response.Body == nil ||
-					*response.Response.Body != "12345" || response.Response.Headers["set-cookie"] != nil ||
-					!slices.Equal(response.Response.Headers["x-public"], []string{"public"}) {
-					t.Fatalf("response disclosure: %+v", response)
-				}
 				if observation.OriginBody != "changed by callout" ||
 					observation.OriginHeaders.Get("X-Callout-Verdict") != "clean" {
 					t.Fatalf("origin did not receive request mutations: %+v", observation)
 				}
-			} else {
-				for phase, invocation := range observation.Invocations {
-					req, resp := invocation.Request, invocation.Response
-					if req != nil && (len(req.Headers) != 0 || req.Body != nil) ||
-						resp != nil && (len(resp.Headers) != 0 || resp.Body != nil) {
-						t.Fatalf("%s disclosed content in a metadata-only callout: %+v", phase, invocation)
-					}
-				}
-				if tc.originCalled && observation.OriginBody != "abc" {
-					t.Fatalf("origin body=%q, want unchanged abc", observation.OriginBody)
-				}
+			} else if tc.originCalled && observation.OriginBody != "abc" {
+				t.Fatalf("origin body=%q, want unchanged abc", observation.OriginBody)
 			}
 		}) {
 			t.FailNow()
@@ -257,6 +268,44 @@ func TestEPEHTTPCallout(t *testing.T) {
 		"transport-lifecycle",
 		func(t *testing.T) { testDeployedCalloutTransport(t, environment, scope, name, admin, observer, origin) },
 	)
+}
+
+func verifyCalloutDisclosure(t *testing.T, dualBody bool, event *ext.ProcessingRequest) {
+	t.Helper()
+	var headers *ext.HttpHeaders
+	switch value := event.Request.(type) {
+	case *ext.ProcessingRequest_RequestHeaders:
+		headers = value.RequestHeaders
+	case *ext.ProcessingRequest_ResponseHeaders:
+		headers = value.ResponseHeaders
+	case *ext.ProcessingRequest_RequestBody:
+		if string(value.RequestBody.Body) != "abc" || !value.RequestBody.EndOfStream {
+			t.Errorf("request body = %v", value.RequestBody)
+		}
+		return
+	case *ext.ProcessingRequest_ResponseBody:
+		if string(value.ResponseBody.Body) != "12345" || !value.ResponseBody.EndOfStream {
+			t.Errorf("response body = %v", value.ResponseBody)
+		}
+		return
+	}
+	ordinary := make(http.Header)
+	for _, h := range headers.GetHeaders().GetHeaders() {
+		if !strings.HasPrefix(h.Key, ":") {
+			ordinary.Add(h.Key, string(h.RawValue))
+		}
+	}
+	if !dualBody && len(ordinary) != 0 {
+		t.Fatalf("metadata-only event disclosed ordinary headers: %v", ordinary)
+	}
+	if dualBody && event.GetRequestHeaders() != nil &&
+		(len(ordinary) != 1 || !slices.Equal(ordinary.Values("X-Visible"), []string{"visible"})) {
+		t.Errorf("request allowlist disclosed %v", ordinary)
+	}
+	if dualBody && event.GetResponseHeaders() != nil &&
+		(ordinary.Values("Set-Cookie") != nil || !slices.Equal(ordinary.Values("X-Public"), []string{"public"})) {
+		t.Errorf("response denylist disclosed %v", ordinary)
+	}
 }
 
 func readCalloutJSON(ctx context.Context, endpoint string, out any) (err error) {

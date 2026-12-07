@@ -25,6 +25,8 @@ type Body struct {
 	// The field lets a filter that must not decide on a fragment reject one
 	// explicitly rather than assuming.
 	Complete bool
+	// EndOfStream is false when HTTP trailers follow the buffered body.
+	EndOfStream bool
 }
 
 // RequestContext is prepared before filters run and remains fixed for the stream.

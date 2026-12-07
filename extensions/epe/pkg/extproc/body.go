@@ -55,7 +55,8 @@ func (s *Server) HandleRequestBody(
 		// headers phase requests — delivers the whole body in one message, and
 		// the trailer-flush variant delivers it with EndOfStream clear. Copying
 		// the flag would tell filters that a complete body was partial.
-		Complete: true,
+		Complete:    true,
+		EndOfStream: body.GetEndOfStream(),
 	})
 	if err != nil {
 		return nil, err

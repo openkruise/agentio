@@ -22,17 +22,17 @@ import (
 	"strings"
 	"sync"
 
-	protocol "github.com/openkruise/agentio/extensions/epe/pkg/filters/httpcallout"
 	"github.com/openkruise/agentio/test/fixtures/httpcallout"
 )
 
 // The fixture records what crossed each real HTTP hop. Tests read observations
 // through port-forwarding, independently of the gateway under test.
 type calloutObservation struct {
-	Invocations   map[string]protocol.Invocation `json:"invocations"`
-	OriginCalls   int                            `json:"originCalls"`
-	OriginBody    string                         `json:"originBody"`
-	OriginHeaders http.Header                    `json:"originHeaders"`
+	RequestID     string            `json:"requestId"`
+	Events        []json.RawMessage `json:"events"`
+	OriginCalls   int               `json:"originCalls"`
+	OriginBody    string            `json:"originBody"`
+	OriginHeaders http.Header       `json:"originHeaders"`
 }
 
 type calloutFixture struct {
@@ -52,14 +52,21 @@ func newCalloutFixture() *calloutFixture {
 		transport:    map[string]*calloutConnection{},
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/", &httpcallout.Handler{Observe: func(r *http.Request, inv protocol.Invocation) {
+	mux.Handle("/", &httpcallout.Handler{Observe: func(r *http.Request, raw json.RawMessage) {
 		name := r.URL.Query().Get("case")
 		if name == "" {
 			return
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		f.observation(name).Invocations[string(inv.Phase)] = inv
+		observation := f.observation(name)
+		id := r.Header.Get("X-Request-ID")
+		if id != observation.RequestID {
+			// The E2E retries requests while the gateway config converges.
+			observation.RequestID = id
+			observation.Events = nil
+		}
+		observation.Events = append(observation.Events, raw)
 	}})
 	mux.HandleFunc("POST /origin/{name}", f.origin)
 	mux.HandleFunc("GET /observations/{name}", func(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +83,7 @@ func newCalloutFixture() *calloutFixture {
 func (f *calloutFixture) observation(name string) *calloutObservation {
 	observation := f.observations[name]
 	if observation == nil {
-		observation = &calloutObservation{Invocations: map[string]protocol.Invocation{}}
+		observation = &calloutObservation{}
 		f.observations[name] = observation
 	}
 	return observation

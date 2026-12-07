@@ -7,9 +7,9 @@ This guide connects a Go gRPC service to an Agentio Envoy egress gateway. The se
 | What you want to do | Where to implement it |
 | --- | --- |
 | The platform team wants to mark responses for inspected egress traffic across workloads. The mark depends on the original request. | Use `additionalExtProcs`. The gateway calls the processor directly. Each HTTP exchange has its own bidirectional gRPC stream, so the handler can keep the request's mark in a local variable until the response arrives. |
-| The uploads team wants to check the text body only when a workload labeled `app=writer` calls `/upload`, and return 403 if the check fails. | Use a `SecurityProfile` with an `httpCallout` action. EPE matches the workload and request before calling the team's HTTP endpoint. A function with an HTTP endpoint can implement the JSON contract and return a decision in the same call. |
+| The uploads team wants to check the body only when a workload labeled `app=writer` calls `/upload`, and return 403 if the check fails. | Use a `SecurityProfile` with an `httpCallout` action. EPE matches the workload and request before calling the team's HTTP endpoint. A function with an HTTP endpoint can read each Envoy `ProcessingRequest` as JSON and return the corresponding `ProcessingResponse`. |
 
-An additional processor runs after EPE on the request path and can see changes EPE has already made, including injected credentials. Give this role to a service trusted to handle that traffic. For HTTPCallout, the rule chooses the ordinary headers and body disclosed to the endpoint. Request and response phases use separate POSTs, each with the configured data for that phase and the available caller context. [Develop an HTTPCallout server](httpcallout-server.md)
+An additional processor runs after EPE on the request path and can see changes EPE has already made, including injected credentials. Give this role to a service trusted to handle that traffic. For HTTPCallout, the rule chooses the ordinary headers and body disclosed to the endpoint. For each enabled direction, EPE posts a header event and optionally a separate buffered body event. The rule's events share an outer `X-Request-ID`. [Develop an HTTPCallout server](httpcallout-server.md)
 
 ## Implement the processor
 

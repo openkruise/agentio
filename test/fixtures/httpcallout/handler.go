@@ -23,7 +23,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/openkruise/agentio/extensions/epe/pkg/filters/httpcallout"
+	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	ext "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	envoytype "github.com/envoyproxy/go-control-plane/envoy/type/v3"
+	"google.golang.org/protobuf/encoding/protojson"
+
 	"github.com/openkruise/agentio/pkg/log"
 )
 
@@ -32,9 +36,8 @@ var logger = log.New("httpcallout-test")
 // Handler supports /continue, /mutate, /respond, /status, /malformed,
 // /oversize, /delay and /reset. Counters exclude health and stats requests.
 type Handler struct {
-	// Observe receives each validated invocation synchronously, before the decision.
-	// Tests can inspect disclosure without duplicating the protocol handler.
-	Observe func(*http.Request, httpcallout.Invocation)
+	// Observe receives the original JSON of each accepted event.
+	Observe func(*http.Request, json.RawMessage)
 
 	Calls    atomic.Int64
 	Active   atomic.Int64
@@ -73,24 +76,25 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var inv httpcallout.Invocation
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
-	if err := decoder.Decode(&inv); err != nil {
-		http.Error(w, "invalid invocation", 400)
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<20))
+	if err != nil {
+		http.Error(w, "cannot read event", http.StatusBadRequest)
 		return
 	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		http.Error(w, "one JSON document required", 400)
+	var event ext.ProcessingRequest
+	if err := protojson.Unmarshal(raw, &event); err != nil {
+		http.Error(w, "invalid processing request", http.StatusBadRequest)
 		return
 	}
-	if err := inv.Validate(); err != nil {
-		http.Error(w, err.Error(), 400)
+	response := reply(&event, r.URL.Path)
+	if response == nil {
+		http.Error(w, "expected request or response headers or body", http.StatusBadRequest)
 		return
 	}
 	if h.Observe != nil {
-		h.Observe(r, inv)
+		h.Observe(r, raw)
 	}
-	if err := h.respond(w, r, inv, delay); err != nil {
+	if err := h.respond(w, r, response, delay); err != nil {
 		logger.Debug("callout response interrupted", "error", err)
 	}
 }
@@ -98,7 +102,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) respond(
 	w http.ResponseWriter,
 	r *http.Request,
-	inv httpcallout.Invocation,
+	response *ext.ProcessingResponse,
 	delay time.Duration,
 ) error {
 	h.Calls.Add(1)
@@ -120,7 +124,7 @@ func (h *Handler) respond(
 		http.Error(w, "injected failure", 503)
 		return nil
 	case "/malformed":
-		_, err := io.WriteString(w, `{"version":`)
+		_, err := io.WriteString(w, `{"request_headers":`)
 		return err
 	case "/oversize":
 		_, err := io.WriteString(w, strings.Repeat(" ", (1<<20)+1))
@@ -136,16 +140,51 @@ func (h *Handler) respond(
 		}
 		return conn.Close()
 	}
-	builder := httpcallout.Continue(inv.Phase)
-	switch r.URL.Path {
-	case "/mutate":
-		builder.SetHeader("x-callout-verdict", "clean").Body("changed by callout")
-	case "/respond":
-		builder = httpcallout.Respond(inv.Phase, http.StatusForbidden).Body("blocked by callout")
-	}
-	d, err := builder.Build()
+	raw, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(response)
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(w).Encode(d)
+	_, err = w.Write(raw)
+	return err
+}
+
+func reply(event *ext.ProcessingRequest, path string) *ext.ProcessingResponse {
+	var common *ext.CommonResponse
+	if path == "/mutate" {
+		common = &ext.CommonResponse{}
+	}
+	var result ext.ProcessingResponse
+	switch event.Request.(type) {
+	case *ext.ProcessingRequest_RequestHeaders:
+		result.Response = &ext.ProcessingResponse_RequestHeaders{RequestHeaders: &ext.HeadersResponse{Response: common}}
+	case *ext.ProcessingRequest_ResponseHeaders:
+		result.Response = &ext.ProcessingResponse_ResponseHeaders{
+			ResponseHeaders: &ext.HeadersResponse{Response: common},
+		}
+	case *ext.ProcessingRequest_RequestBody:
+		result.Response = &ext.ProcessingResponse_RequestBody{RequestBody: &ext.BodyResponse{Response: common}}
+	case *ext.ProcessingRequest_ResponseBody:
+		result.Response = &ext.ProcessingResponse_ResponseBody{ResponseBody: &ext.BodyResponse{Response: common}}
+	default:
+		return nil
+	}
+	switch path {
+	case "/respond":
+		result.Response = &ext.ProcessingResponse_ImmediateResponse{ImmediateResponse: &ext.ImmediateResponse{
+			Status: &envoytype.HttpStatus{Code: envoytype.StatusCode_Forbidden},
+			Body:   []byte("blocked by callout"),
+		}}
+	case "/mutate":
+		if event.GetRequestHeaders() != nil || event.GetResponseHeaders() != nil {
+			common.HeaderMutation = &ext.HeaderMutation{SetHeaders: []*core.HeaderValueOption{{
+				Header:       &core.HeaderValue{Key: "x-callout-verdict", RawValue: []byte("clean")},
+				AppendAction: core.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD,
+			}}}
+		} else {
+			common.BodyMutation = &ext.BodyMutation{
+				Mutation: &ext.BodyMutation_Body{Body: []byte("changed by callout")},
+			}
+		}
+	}
+	return &result
 }
