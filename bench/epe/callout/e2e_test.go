@@ -370,8 +370,8 @@ func TestEnvoyCalloutPhases(t *testing.T) {
 					t.Fatalf("%s X-Request-ID = %q, exchange ID = %q, previous = %q", phase, call.id, id, previousID)
 				}
 				inv := call.inv
-				if inv.Phase != phase || inv.Version != httpcallout.ProtocolVersion {
-					t.Fatalf("invocation = %+v, want %s phase 0.1", inv, phase)
+				if inv.Phase() != phase {
+					t.Fatalf("invocation = %+v, want %s invocation", inv, phase)
 				}
 				if w := inv.Subject.Workload; w == nil || w.Name != "bench" || w.Namespace != "default" {
 					t.Fatalf("%s workload = %+v", phase, w)

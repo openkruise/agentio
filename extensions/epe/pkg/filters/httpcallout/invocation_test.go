@@ -57,13 +57,13 @@ func TestInvocationContextFields(t *testing.T) {
 				}
 				got := marshalJSONObject(t, inv)
 				if _, ok := got["policy"]; ok {
-					t.Errorf("%s phase included a policy field", inv.Phase)
+					t.Errorf("%s phase included a policy field", inv.Phase())
 				}
 				for _, key := range []string{"subject", "source"} {
 					value, present := got[key]
 					expected, wantPresent := want[key]
 					if present != wantPresent || !reflect.DeepEqual(value, expected) {
-						t.Errorf("%s phase %s = %#v, want %#v", inv.Phase, key, value, expected)
+						t.Errorf("%s phase %s = %#v, want %#v", inv.Phase(), key, value, expected)
 					}
 				}
 			}
@@ -146,8 +146,8 @@ func TestBuildRequestInvocationMapsEveryField(t *testing.T) {
 		t.Fatalf("built invocation failed Validate: %v", err)
 	}
 
-	if inv.Version != ProtocolVersion || inv.Phase != PhaseRequest {
-		t.Errorf("version/phase = %q/%q, want %q/%q", inv.Version, inv.Phase, ProtocolVersion, PhaseRequest)
+	if inv.Phase() != PhaseRequest {
+		t.Errorf("phase = %q, want %q", inv.Phase(), PhaseRequest)
 	}
 	wantSubject := SubjectContext{
 		Workload: &WorkloadContext{
@@ -307,8 +307,8 @@ func TestBuildResponseInvocationOmitsRequest(t *testing.T) {
 	if err := inv.Validate(); err != nil {
 		t.Fatalf("built invocation failed Validate: %v", err)
 	}
-	if inv.Phase != PhaseResponse {
-		t.Errorf("phase = %q, want %q", inv.Phase, PhaseResponse)
+	if inv.Phase() != PhaseResponse {
+		t.Errorf("phase = %q, want %q", inv.Phase(), PhaseResponse)
 	}
 	if inv.Request != nil {
 		t.Errorf("response phase carried a request: %+v", inv.Request)

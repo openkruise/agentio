@@ -24,9 +24,6 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 )
 
-// ProtocolVersion identifies the HTTPCallout wire format.
-const ProtocolVersion = "0.1"
-
 // Phase identifies the side of the upstream exchange being intercepted.
 type Phase string
 
@@ -39,8 +36,6 @@ const (
 
 // Invocation carries the HTTP message for the current phase to the callout endpoint.
 type Invocation struct {
-	Version  string         `json:"version"`
-	Phase    Phase          `json:"phase"`
 	Subject  SubjectContext `json:"subject,omitzero"`
 	Source   SourceContext  `json:"source,omitzero"`
 	Request  *HTTPRequest   `json:"request,omitempty"`
@@ -104,32 +99,21 @@ type HTTPResponse struct {
 	Body       *Body               `json:"bodyBase64,omitempty"` // Nil when collection is disabled.
 }
 
-// Validate checks the version, Sandbox UID and phase-specific HTTP message.
+// Phase returns the direction of a validated invocation.
+func (i Invocation) Phase() Phase {
+	if i.Request != nil {
+		return PhaseRequest
+	}
+	return PhaseResponse
+}
+
+// Validate requires exactly one HTTP message and checks the caller context.
 func (i Invocation) Validate() error {
-	if i.Version != ProtocolVersion {
-		return fmt.Errorf("unsupported callout protocol version %q", i.Version)
+	if (i.Request == nil) == (i.Response == nil) {
+		return fmt.Errorf("callout invocation must contain exactly one of request or response")
 	}
 	if i.Subject.Sandbox != nil && i.Subject.Sandbox.UID == "" {
 		return fmt.Errorf("callout subject.sandbox.uid is required")
-	}
-
-	switch i.Phase {
-	case PhaseRequest:
-		if i.Request == nil {
-			return fmt.Errorf("request-phase callout invocation has no request")
-		}
-		if i.Response != nil {
-			return fmt.Errorf("request-phase callout invocation contains a response")
-		}
-	case PhaseResponse:
-		if i.Response == nil {
-			return fmt.Errorf("response-phase callout invocation has no response")
-		}
-		if i.Request != nil {
-			return fmt.Errorf("response-phase callout invocation contains a request")
-		}
-	default:
-		return fmt.Errorf("unknown callout phase %q", i.Phase)
 	}
 	return nil
 }
@@ -184,19 +168,9 @@ type ResponseMutation struct {
 	Body       *Body            `json:"bodyBase64,omitempty"`
 }
 
-// Decision is the versioned callout result.
+// Decision is the callout result for the current HTTP message.
 type Decision struct {
-	// Version is the only required field. It is not an echo but the contract
-	// guard: if an absent version meant "assume current", an endpoint written
-	// against 0.1 would keep working silently after 0.2 changes a meaning.
-	Version string `json:"version"`
-	// Action is optional: an absent action means continue. The endpoint is a
-	// third-party service, and its ergonomics outrank strictness we can afford
-	// internally — an observing callout should not have to restate the only
-	// answer it ever gives. Omission can only ever reach the permissive outcome:
-	// respond still requires an explicit action plus a status, so nothing is
-	// denied, mutated, or terminated by silence.
-	Action *Action `json:"action,omitempty"`
+	Action Action `json:"action"`
 	// Reason is an optional audit note, legal only with respond. It feeds
 	// RESPONSE_CODE_DETAILS, which lands in one access log line per blocked
 	// request; reasonMaxBytes bounds it because nothing downstream does.
@@ -209,36 +183,16 @@ type Decision struct {
 // ImmediateResponse.details.
 const reasonMaxBytes = 256
 
-// action resolves the optional field. Every reader must go through this rather
-// than dereferencing, so the absent-means-continue rule lives in one place.
-func (d Decision) action() Action {
-	if d.Action == nil {
-		return ActionContinue
-	}
-	return *d.Action
-}
-
-// Validate enforces the result shape allowed by the phase being answered. The
-// phase comes from the caller because a decision no longer restates it; the
-// unknown-phase guard stays as cheap insurance for a caller that forgot.
-//
-// The normalized header names ValidateHeaderName returns are discarded here: a
-// value receiver cannot rewrite the decision, so case folding happens where
-// filter.HeaderOp values are built. Rejection is unaffected — every check runs
-// against the lower-cased form.
+// Validate checks the action and allowed mutations for the invocation phase.
 func (d Decision) Validate(phase Phase) error {
 	if phase != PhaseRequest && phase != PhaseResponse {
 		return fmt.Errorf("unknown callout phase %q", phase)
 	}
-	if d.Version != ProtocolVersion {
-		return fmt.Errorf("unsupported callout protocol version %q", d.Version)
-	}
-	action := d.action()
-	if action != ActionContinue && action != ActionRespond {
-		return fmt.Errorf("unknown callout action %q", action)
+	if d.Action != ActionContinue && d.Action != ActionRespond {
+		return fmt.Errorf("callout action must be continue or respond, got %q", d.Action)
 	}
 
-	if action == ActionRespond {
+	if d.Action == ActionRespond {
 		if d.Request != nil {
 			return fmt.Errorf("respond action must not contain a request mutation")
 		}

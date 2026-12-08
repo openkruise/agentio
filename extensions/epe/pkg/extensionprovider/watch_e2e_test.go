@@ -323,8 +323,6 @@ func liveCredentialRef(provider string) tokentransform.Ref {
 
 func liveInvocation() httpcallout.Invocation {
 	return httpcallout.Invocation{
-		Version: "0.1",
-		Phase:   httpcallout.PhaseRequest,
 		Request: &httpcallout.HTTPRequest{Method: "GET", Path: "/resource"},
 	}
 }
@@ -339,7 +337,7 @@ func writeCalloutDecision(t *testing.T, w http.ResponseWriter, req *http.Request
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).
-		Encode(map[string]any{"version": "0.1", "request": map[string][]byte{"bodyBase64": []byte(value)}}); err != nil {
+		Encode(map[string]any{"action": "continue", "request": map[string][]byte{"bodyBase64": []byte(value)}}); err != nil {
 		t.Error(err)
 	}
 }

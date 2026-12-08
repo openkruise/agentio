@@ -32,8 +32,6 @@ func buildRequestInvocation(cfg Config, st *filter.Stream, body filter.Body) (In
 	}
 	caller, source := callerContexts(st.Caller.Subject)
 	return Invocation{
-		Version: ProtocolVersion,
-		Phase:   PhaseRequest,
 		Subject: caller,
 		Source:  source,
 		Request: &HTTPRequest{
@@ -56,8 +54,6 @@ func buildResponseInvocation(cfg Config, st *filter.Stream, body filter.Body) (I
 	}
 	caller, source := callerContexts(st.Caller.Subject)
 	return Invocation{
-		Version: ProtocolVersion,
-		Phase:   PhaseResponse,
 		Subject: caller,
 		Source:  source,
 		Response: &HTTPResponse{

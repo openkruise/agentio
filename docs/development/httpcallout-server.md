@@ -2,7 +2,7 @@
 
 An HTTPCallout lets a SecurityProfile send selected traffic to an HTTP service for a synchronous decision. This example inspects uploads from Pods labeled `app=writer`, rejects a body containing a marker, and adds a verdict header to the upstream response.
 
-EPE sends a JSON `Invocation` and expects HTTP 200 with a JSON `Decision`. Both use `version: "0.1"`. Each enabled direction gets one POST when the exchange reaches it. The POST contains the selected headers and, when enabled, the full buffered body. [Egress gateway extensions](../concepts/egress-gateway-extensions.md)
+In HTTPCallout 0.1, EPE sends a JSON `Invocation` and expects HTTP 200 with a JSON `Decision`. The invocation contains exactly one of `request` or `response`. The decision requires `action`. Each enabled direction gets one POST when the exchange reaches it. The POST contains the selected headers and, when enabled, the full buffered body. [Egress gateway extensions](../concepts/egress-gateway-extensions.md)
 
 ## Run the example
 
@@ -36,10 +36,11 @@ func callout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	reply := httpcallout.Continue(inv.Phase)
-	if inv.Phase == httpcallout.PhaseRequest {
+	phase := inv.Phase()
+	reply := httpcallout.Continue(phase)
+	if inv.Request != nil {
 		if body := inv.Request.Body; body != nil && bytes.Contains(*body, []byte("do-not-upload")) {
-			reply = httpcallout.Respond(inv.Phase, http.StatusForbidden).Body("blocked by scanner\n")
+			reply = httpcallout.Respond(phase, http.StatusForbidden).Reason("blocked_upload").Body("blocked by scanner\n")
 		}
 	} else {
 		reply.SetHeader("x-upload-verdict", "checked")
@@ -102,9 +103,10 @@ This POST represents a request containing `{"ok":true}`. The scanner can use `co
 ```sh
 post_callout <<'JSON'
 {
-  "version": "0.1",
-  "phase": "request",
-  "subject": {"workload": {"namespace": "demo", "name": "writer", "labels": {"app": "writer"}}},
+  "subject": {
+    "workload": {"namespace": "demo", "name": "writer", "labels": {"app": "writer"}},
+    "sandbox": {"uid": "kruise:sbx-demo"}
+  },
   "source": {"address": "10.0.0.8"},
   "request": {
     "method": "POST",
@@ -118,14 +120,14 @@ post_callout <<'JSON'
 JSON
 ```
 
-The handler returns `{"version":"0.1"}`. An omitted `action` defaults to `continue`, so EPE forwards the upload.
+The handler returns `{"action":"continue"}` and EPE forwards the upload.
 
 Send the same invocation with `bodyBase64` set to `ZG8tbm90LXVwbG9hZA==` to test a denial. The webhook returns HTTP 200 and this decision. EPE sends the 403 and decoded body to the original caller before forwarding.
 
 ```json
 {
-  "version": "0.1",
   "action": "respond",
+  "reason": "blocked_upload",
   "response": {"statusCode": 403, "bodyBase64": "YmxvY2tlZCBieSBzY2FubmVyCg=="}
 }
 ```
@@ -137,9 +139,10 @@ For an upload that reaches the backend, EPE sends the upstream `response` and th
 ```sh
 post_callout <<'JSON'
 {
-  "version": "0.1",
-  "phase": "response",
-  "subject": {"workload": {"namespace": "demo", "name": "writer", "labels": {"app": "writer"}}},
+  "subject": {
+    "workload": {"namespace": "demo", "name": "writer", "labels": {"app": "writer"}},
+    "sandbox": {"uid": "kruise:sbx-demo"}
+  },
   "source": {"address": "10.0.0.8"},
   "response": {
     "statusCode": 200,
@@ -154,7 +157,7 @@ The handler returns a response mutation. EPE adds the verdict header to the orig
 
 ```json
 {
-  "version": "0.1",
+  "action": "continue",
   "response": {
     "headers": [{"operation": "set", "name": "x-upload-verdict", "value": "checked"}]
   }
@@ -211,6 +214,6 @@ Use `response: {}` to receive the upstream status and caller context. Omit `resp
 
 When body collection is enabled, EPE buffers the complete body before making the POST. Each direction's `body.maxBytes` counts the original bytes (1 MiB by default, 8 MiB maximum). An oversized or incomplete body is a callout failure. Size the server's request limit for the encoded JSON. The example accepts 16 MiB. EPE separately limits encoded decisions to 1 MiB by default through `HTTP_CALLOUT_MAX_RESPONSE_BYTES`.
 
-HTTP status codes other than 200, timeouts, invalid JSON, and invalid decisions follow the rule's `failStrategy`. `Block` is the default. `Allow` and `Ignore` let the exchange continue after a failed callout. [SecurityProfile HTTP callouts](../reference/security-profile.md#http-callouts)
+EPE applies the rule's `failStrategy` to non-200 HTTP responses, timeouts, invalid JSON, and invalid decisions such as an empty JSON object. `Block` is the default. `Allow` and `Ignore` let the exchange continue after a failed callout. [SecurityProfile HTTP callouts](../reference/security-profile.md#http-callouts)
 
 The [HTTPCallout test server](../../test/fixtures/httpcallout/README.md) also provides mutation, denial, delay, and malformed-response endpoints.

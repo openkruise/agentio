@@ -44,7 +44,7 @@ func TestScenario_HTTPCalloutPublicAPI(t *testing.T) {
 				if r.Header.Get("X-Request-ID") == "" {
 					t.Error("missing X-Request-ID")
 				}
-				if inv.Phase == httpcallout.PhaseRequest {
+				if inv.Phase() == httpcallout.PhaseRequest {
 					if inv.Request == nil || inv.Request.Body == nil ||
 						!slices.Equal(*inv.Request.Body, []byte{0xff, 'b', 'c'}) ||
 						!slices.Equal(inv.Request.Headers["x-id"], []string{"first", "", "123"}) ||
@@ -53,7 +53,7 @@ func TestScenario_HTTPCalloutPublicAPI(t *testing.T) {
 					}
 					if _, err := fmt.Fprint(
 						w,
-						`{"version":"0.1","action":"continue","request":{"headers":[{"operation":"set","name":"x-scanned","value":"yes"}]}}`,
+						`{"action":"continue","request":{"headers":[{"operation":"set","name":"x-scanned","value":"yes"}]}}`,
 					); err != nil {
 						t.Error(err)
 					}
@@ -65,7 +65,7 @@ func TestScenario_HTTPCalloutPublicAPI(t *testing.T) {
 					}
 					if _, err := fmt.Fprint(
 						w,
-						`{"version":"0.1","action":"continue","response":{"headers":[{"operation":"set","name":"x-scanned","value":"yes"}]}}`,
+						`{"action":"continue","response":{"headers":[{"operation":"set","name":"x-scanned","value":"yes"}]}}`,
 					); err != nil {
 						t.Error(err)
 					}

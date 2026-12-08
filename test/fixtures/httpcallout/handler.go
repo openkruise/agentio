@@ -121,7 +121,7 @@ func (h *Handler) respond(
 		http.Error(w, "injected failure", 503)
 		return nil
 	case "/malformed":
-		_, err := io.WriteString(w, `{"version":`)
+		_, err := io.WriteString(w, `{"action":`)
 		return err
 	case "/oversize":
 		_, err := io.WriteString(w, strings.Repeat(" ", (1<<20)+1))
@@ -137,12 +137,13 @@ func (h *Handler) respond(
 		}
 		return conn.Close()
 	}
-	builder := httpcallout.Continue(inv.Phase)
+	phase := inv.Phase()
+	builder := httpcallout.Continue(phase)
 	switch r.URL.Path {
 	case "/mutate":
 		builder.SetHeader("x-callout-verdict", "clean").Body("changed by callout")
 	case "/respond":
-		builder = httpcallout.Respond(inv.Phase, http.StatusForbidden).Body("blocked by callout")
+		builder = httpcallout.Respond(phase, http.StatusForbidden).Body("blocked by callout")
 	}
 	d, err := builder.Build()
 	if err != nil {

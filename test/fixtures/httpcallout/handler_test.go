@@ -30,7 +30,7 @@ func TestHandler(t *testing.T) {
 	s := httptest.NewServer(h)
 	defer s.Close()
 	for _, phase := range []protocol.Phase{protocol.PhaseRequest, protocol.PhaseResponse} {
-		inv := protocol.Invocation{Version: protocol.ProtocolVersion, Phase: phase}
+		var inv protocol.Invocation
 		if phase == protocol.PhaseRequest {
 			inv.Request = &protocol.HTTPRequest{Method: "POST"}
 		} else {
@@ -59,7 +59,7 @@ func TestHandler(t *testing.T) {
 			}
 		}
 	}
-	for _, body := range []string{`{}`, `{"version":"0.1","phase":"request","request":{}} {}`} {
+	for _, body := range []string{`{}`, `{"request":{},"response":{}}`, `{"request":{}} {}`} {
 		resp, err := http.Post(s.URL+"/continue", "application/json", bytes.NewBufferString(body))
 		if err != nil {
 			t.Fatal(err)

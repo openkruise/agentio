@@ -185,8 +185,7 @@ func newBenchClient(b *testing.B, phase Phase, mutate, serialize bool) *benchCli
 // Response in the response phase, and Decision.Validate rejects the other.
 func (c *benchClient) decision(phase Phase) Decision {
 	d := Decision{
-		Version: ProtocolVersion,
-		Action:  actionPtr(ActionContinue),
+		Action: ActionContinue,
 	}
 	if !c.mutate {
 		return d
@@ -203,7 +202,7 @@ func (c *benchClient) decision(phase Phase) Decision {
 
 func (c *benchClient) Call(_ context.Context, _, _ string, inv Invocation) (Decision, error) {
 	if !c.serialize {
-		return c.decision(inv.Phase), nil
+		return c.decision(inv.Phase()), nil
 	}
 	payload, err := json.Marshal(inv)
 	if err != nil {
@@ -410,8 +409,7 @@ func BenchmarkDecisionValidate(b *testing.B) {
 		status := 403
 		body := Body("blocked by policy")
 		d := Decision{
-			Version:  ProtocolVersion,
-			Action:   actionPtr(ActionRespond),
+			Action:   ActionRespond,
 			Reason:   "callout denied the request",
 			Response: &ResponseMutation{StatusCode: &status, Body: &body},
 		}
@@ -512,8 +510,7 @@ func benchHeadersPath(b *testing.B, ctx context.Context, client Client) {
 // each with a distinct name so headerOps cannot benefit from repetition.
 func benchContinueDecision(phase Phase, n int) Decision {
 	d := Decision{
-		Version: ProtocolVersion,
-		Action:  actionPtr(ActionContinue),
+		Action: ActionContinue,
 	}
 	if n == 0 {
 		return d

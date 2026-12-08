@@ -145,17 +145,18 @@ func (f *Filter) callout(ctx context.Context, st *filter.Stream, inv Invocation)
 	if f.client == nil {
 		return filter.Action{}, fmt.Errorf("callout client is not configured")
 	}
+	phase := inv.Phase()
 	decision, err := f.client.Call(ctx, f.cfg.Provider, st.Info.CalloutID(f.unit), inv)
 	if err != nil {
 		// Wrapping names the phase for the log; the client already scrubbed the
 		// endpoint out, and the client never sees this text because the
 		// framework generates the deny from OnError.
-		return filter.Action{}, fmt.Errorf("%s-phase callout failed: %w", inv.Phase, err)
+		return filter.Action{}, fmt.Errorf("%s-phase callout failed: %w", phase, err)
 	}
 	// The phase is what the answer's shape is judged against: which object it
 	// may mutate depends on the direction being intercepted.
-	if err := decision.Validate(inv.Phase); err != nil {
+	if err := decision.Validate(phase); err != nil {
 		return filter.Action{}, err
 	}
-	return decisionAction(inv.Phase, decision)
+	return decisionAction(phase, decision)
 }

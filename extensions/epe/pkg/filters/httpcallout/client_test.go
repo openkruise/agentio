@@ -50,8 +50,7 @@ func calloutInvocation(t *testing.T) Invocation {
 // invocation: a decision restates nothing from the exchange it answers.
 func decisionFor() Decision {
 	return Decision{
-		Version: ProtocolVersion,
-		Action:  actionPtr(ActionContinue),
+		Action: ActionContinue,
 	}
 }
 
@@ -222,10 +221,10 @@ func TestHTTPClientRejectsInvalidDecisionJSON(t *testing.T) {
 		name, response string
 	}{
 		{"non-JSON", "<html>scanner-internal.corp.example.com is down</html>"},
-		{"malformed base64", `{"version":"0.1","request":{"bodyBase64":"*"}}`},
-		{"non-string body", `{"version":"0.1","request":{"bodyBase64":[255]}}`},
-		{"unknown field", `{"version":"0.1","request":{"body":"stale contract"}}`},
-		{"extra document", `{"version":"0.1"} {}`},
+		{"malformed base64", `{"action":"continue","request":{"bodyBase64":"*"}}`},
+		{"non-string body", `{"action":"continue","request":{"bodyBase64":[255]}}`},
+		{"unknown field", `{"action":"continue","request":{"body":"stale contract"}}`},
+		{"extra document", `{"action":"continue"} {}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := serveDecision(t, func(w http.ResponseWriter, _ *http.Request) {

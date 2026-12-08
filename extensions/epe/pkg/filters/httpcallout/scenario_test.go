@@ -40,10 +40,6 @@ import (
 // concurrently, so it must not close over mutable state.
 type decisionFunc func(t *testing.T, inv httpcallout.Invocation) httpcallout.Decision
 
-// actionPtr spells out an action the wire contract lets a callout omit. These
-// scenarios state it so the endpoint's answer stays legible at the call site.
-func actionPtr(a httpcallout.Action) *httpcallout.Action { return &a }
-
 // newEndpoint starts a callout endpoint that decodes each invocation, hands it
 // to decide, and writes the returned decision. Assertions happen per
 // invocation: the harness may drive several requests through one endpoint, and
@@ -127,8 +123,8 @@ func TestScenario_RequestContinueMutationReachesExtProcWire(t *testing.T) {
 	const authority = "api.example.com:8443"
 	const path = "/v1/chat?tag=a%2Fb&tag=c"
 	endpoint := newEndpoint(t, func(t *testing.T, inv httpcallout.Invocation) httpcallout.Decision {
-		if inv.Phase != httpcallout.PhaseRequest {
-			t.Errorf("phase = %q, want request", inv.Phase)
+		if inv.Phase() != httpcallout.PhaseRequest {
+			t.Errorf("phase = %q, want request", inv.Phase())
 		}
 		if inv.Request.Body == nil || string(*inv.Request.Body) != `{"prompt":"hello"}` {
 			t.Errorf("request body = %v, want the posted document", inv.Request.Body)
@@ -147,8 +143,7 @@ func TestScenario_RequestContinueMutationReachesExtProcWire(t *testing.T) {
 			t.Errorf("source address = %q, want 10.0.0.8", inv.Source.Address)
 		}
 		return httpcallout.Decision{
-			Version: httpcallout.ProtocolVersion,
-			Action:  actionPtr(httpcallout.ActionContinue),
+			Action: httpcallout.ActionContinue,
 			Request: &httpcallout.RequestMutation{
 				Headers: []httpcallout.HeaderMutation{
 					{Operation: httpcallout.HeaderSet, Name: "X-Scan-Verdict", Value: strptr("clean")},
@@ -200,8 +195,8 @@ func TestScenario_RequestContinueMutationReachesExtProcWire(t *testing.T) {
 // happen, from the headers phase, with no body attached to the invocation.
 func TestScenario_BodylessRequestCalloutBuffersNothing(t *testing.T) {
 	endpoint := newEndpoint(t, func(t *testing.T, inv httpcallout.Invocation) httpcallout.Decision {
-		if inv.Phase != httpcallout.PhaseRequest {
-			t.Errorf("phase = %q, want request", inv.Phase)
+		if inv.Phase() != httpcallout.PhaseRequest {
+			t.Errorf("phase = %q, want request", inv.Phase())
 		}
 		// nil rather than a pointer to "": the phase never collected a body, and
 		// a scanner must be able to tell that from an empty one.
@@ -212,8 +207,7 @@ func TestScenario_BodylessRequestCalloutBuffersNothing(t *testing.T) {
 			t.Errorf("request view = %+v, want the metadata a bodyless callout still sees", inv.Request)
 		}
 		return httpcallout.Decision{
-			Version: httpcallout.ProtocolVersion,
-			Action:  actionPtr(httpcallout.ActionContinue),
+			Action: httpcallout.ActionContinue,
 			Request: &httpcallout.RequestMutation{
 				Headers: []httpcallout.HeaderMutation{
 					{Operation: httpcallout.HeaderSet, Name: "X-Scan-Verdict", Value: strptr("clean")},
@@ -254,9 +248,8 @@ func TestScenario_BodylessRequestCalloutBuffersNothing(t *testing.T) {
 func TestScenario_RequestRespondBlocksOnExtProcWire(t *testing.T) {
 	endpoint := newEndpoint(t, func(_ *testing.T, _ httpcallout.Invocation) httpcallout.Decision {
 		return httpcallout.Decision{
-			Version: httpcallout.ProtocolVersion,
-			Action:  actionPtr(httpcallout.ActionRespond),
-			Reason:  "prompt-injection",
+			Action: httpcallout.ActionRespond,
+			Reason: "prompt-injection",
 			Response: &httpcallout.ResponseMutation{
 				StatusCode: intptr(http.StatusForbidden),
 				Body:       new(httpcallout.Body("blocked by scanner")),
@@ -290,8 +283,8 @@ func TestScenario_RequestRespondBlocksOnExtProcWire(t *testing.T) {
 func TestScenario_ResponsePhaseCalloutReachesExtProcWire(t *testing.T) {
 	const cookie = "theme=dark; Expires=Wed, 09 Jun 2027 10:18:14 GMT"
 	endpoint := newEndpoint(t, func(t *testing.T, inv httpcallout.Invocation) httpcallout.Decision {
-		if inv.Phase != httpcallout.PhaseResponse {
-			t.Errorf("phase = %q, want response", inv.Phase)
+		if inv.Phase() != httpcallout.PhaseResponse {
+			t.Errorf("phase = %q, want response", inv.Phase())
 		}
 		if inv.Response == nil {
 			t.Fatalf("response-phase invocation has no response")
@@ -309,8 +302,7 @@ func TestScenario_ResponsePhaseCalloutReachesExtProcWire(t *testing.T) {
 			t.Errorf("set-cookie = %q", values)
 		}
 		return httpcallout.Decision{
-			Version: httpcallout.ProtocolVersion,
-			Action:  actionPtr(httpcallout.ActionContinue),
+			Action: httpcallout.ActionContinue,
 			Response: &httpcallout.ResponseMutation{
 				Headers: []httpcallout.HeaderMutation{
 					{Operation: httpcallout.HeaderSet, Name: "X-Scan-Verdict", Value: strptr("clean")},
@@ -360,13 +352,12 @@ func TestScenario_ResponsePhaseCalloutReachesExtProcWire(t *testing.T) {
 // body to the caller the scanner just rejected.
 func TestScenario_ResponseRespondBlocksOnExtProcWire(t *testing.T) {
 	endpoint := newEndpoint(t, func(t *testing.T, inv httpcallout.Invocation) httpcallout.Decision {
-		if inv.Phase != httpcallout.PhaseResponse {
-			t.Errorf("phase = %q, want response", inv.Phase)
+		if inv.Phase() != httpcallout.PhaseResponse {
+			t.Errorf("phase = %q, want response", inv.Phase())
 		}
 		return httpcallout.Decision{
-			Version: httpcallout.ProtocolVersion,
-			Action:  actionPtr(httpcallout.ActionRespond),
-			Reason:  "leaked-secret",
+			Action: httpcallout.ActionRespond,
+			Reason: "leaked-secret",
 			Response: &httpcallout.ResponseMutation{
 				StatusCode: intptr(http.StatusBadGateway),
 				Body:       new(httpcallout.Body("response blocked by scanner")),
@@ -408,10 +399,9 @@ func TestScenario_BothPhasesInOneExchange(t *testing.T) {
 	const wantID = "req-8"
 	endpoint := newEndpoint(t, func(t *testing.T, inv httpcallout.Invocation) httpcallout.Decision {
 		decision := httpcallout.Decision{
-			Version: httpcallout.ProtocolVersion,
-			Action:  actionPtr(httpcallout.ActionContinue),
+			Action: httpcallout.ActionContinue,
 		}
-		switch inv.Phase {
+		switch inv.Phase() {
 		case httpcallout.PhaseRequest:
 			if inv.Request == nil || !slices.Equal(inv.Request.Headers["x-request-id"], []string{wantID}) ||
 				inv.Request.Body == nil ||
@@ -436,7 +426,7 @@ func TestScenario_BothPhasesInOneExchange(t *testing.T) {
 				},
 			}
 		default:
-			t.Errorf("phase = %q, want request or response", inv.Phase)
+			t.Errorf("phase = %q, want request or response", inv.Phase())
 		}
 		return decision
 	})
@@ -490,13 +480,12 @@ func TestScenario_RequestRespondSkipsResponseCallout(t *testing.T) {
 	var calls atomic.Int64
 	endpoint := newEndpoint(t, func(t *testing.T, inv httpcallout.Invocation) httpcallout.Decision {
 		calls.Add(1)
-		if inv.Phase != httpcallout.PhaseRequest {
-			t.Errorf("phase = %q, want only the request phase to be invoked", inv.Phase)
+		if inv.Phase() != httpcallout.PhaseRequest {
+			t.Errorf("phase = %q, want only the request phase to be invoked", inv.Phase())
 		}
 		return httpcallout.Decision{
-			Version: httpcallout.ProtocolVersion,
-			Action:  actionPtr(httpcallout.ActionRespond),
-			Reason:  "prompt-injection",
+			Action: httpcallout.ActionRespond,
+			Reason: "prompt-injection",
 			Response: &httpcallout.ResponseMutation{
 				StatusCode: intptr(http.StatusForbidden),
 				Body:       new(httpcallout.Body("blocked by scanner")),
@@ -539,8 +528,7 @@ func TestScenario_RequestBodyReplacementCorrectsContentLength(t *testing.T) {
 			t.Fatalf("request-phase invocation has no body to replace")
 		}
 		return httpcallout.Decision{
-			Version: httpcallout.ProtocolVersion,
-			Action:  actionPtr(httpcallout.ActionContinue),
+			Action: httpcallout.ActionContinue,
 			Request: &httpcallout.RequestMutation{
 				Body: new(httpcallout.Body(replacement)),
 			},
@@ -573,6 +561,40 @@ func TestScenario_RequestBodyReplacementCorrectsContentLength(t *testing.T) {
 			verdict.RequireHeader(t, "content-length", strconv.Itoa(len(replacement)))
 		},
 	)
+}
+
+func TestScenario_EmptyDecisionFollowsFailurePolicy(t *testing.T) {
+	var calls atomic.Int32
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := fmt.Fprint(w, `{}`); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(endpoint.Close)
+
+	for _, tc := range []struct {
+		name     string
+		failOpen bool
+	}{
+		{"block", false},
+		{"allow", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWireHarness(t, endpoint.URL, requestPayload(tc.failOpen))
+			v := h.Run(t, enginetest.NewRequest("POST", "api.example.com", "/upload").
+				Workload("default", "writer", nil).Body([]byte("upload")))
+			if !tc.failOpen {
+				v.RequireBlocked(t, http.StatusInternalServerError)
+			} else if v.Kind != enginetest.VerdictPassthrough || v.Err != nil {
+				t.Fatalf("empty decision with fail-open: kind=%s err=%v", v.Kind, v.Err)
+			}
+		})
+	}
+	if calls.Load() != 2 {
+		t.Errorf("callout POSTs = %d, want 2", calls.Load())
+	}
 }
 
 // TestScenario_EndpointFailurePolarity is the polarity check: the same broken

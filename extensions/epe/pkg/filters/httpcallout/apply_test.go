@@ -25,8 +25,7 @@ func TestDecisionActionContinueWithoutMutations(t *testing.T) {
 	for _, phase := range []Phase{PhaseRequest, PhaseResponse} {
 		t.Run(string(phase), func(t *testing.T) {
 			act, err := decisionAction(phase, Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
+				Action: ActionContinue,
 			})
 			if err != nil {
 				t.Fatalf("decisionAction: %v", err)
@@ -43,8 +42,7 @@ func TestDecisionActionContinueWithoutMutations(t *testing.T) {
 // engine would fold for nothing.
 func TestDecisionActionEmptyMutationObjectIsStillANoOp(t *testing.T) {
 	act, err := decisionAction(PhaseRequest, Decision{
-		Version: ProtocolVersion,
-		Action:  actionPtr(ActionContinue),
+		Action:  ActionContinue,
 		Request: &RequestMutation{},
 	})
 	if err != nil {
@@ -59,8 +57,7 @@ func TestDecisionActionRequestContinueMutates(t *testing.T) {
 	value := "true"
 	body := Body(`{"input":"rewritten"}`)
 	act, err := decisionAction(PhaseRequest, Decision{
-		Version: ProtocolVersion,
-		Action:  actionPtr(ActionContinue),
+		Action: ActionContinue,
 		Request: &RequestMutation{
 			Headers: []HeaderMutation{
 				{Operation: HeaderSet, Name: "X-Reviewed", Value: &value},
@@ -94,8 +91,7 @@ func TestDecisionActionBodyPointerSemantics(t *testing.T) {
 	value := "x"
 	t.Run("omitted body leaves the message unchanged", func(t *testing.T) {
 		act, err := decisionAction(PhaseRequest, Decision{
-			Version: ProtocolVersion,
-			Action:  actionPtr(ActionContinue),
+			Action:  ActionContinue,
 			Request: &RequestMutation{Headers: []HeaderMutation{{Operation: HeaderSet, Name: "x-a", Value: &value}}},
 		})
 		if err != nil {
@@ -109,8 +105,7 @@ func TestDecisionActionBodyPointerSemantics(t *testing.T) {
 	t.Run("empty body clears it", func(t *testing.T) {
 		empty := Body("")
 		act, err := decisionAction(PhaseRequest, Decision{
-			Version: ProtocolVersion,
-			Action:  actionPtr(ActionContinue),
+			Action:  ActionContinue,
 			Request: &RequestMutation{Body: &empty},
 		})
 		if err != nil {
@@ -127,8 +122,7 @@ func TestDecisionActionResponseContinueCarriesStatus(t *testing.T) {
 	status := 418
 	value := "demo"
 	act, err := decisionAction(PhaseResponse, Decision{
-		Version: ProtocolVersion,
-		Action:  actionPtr(ActionContinue),
+		Action: ActionContinue,
 		Response: &ResponseMutation{
 			StatusCode: &status,
 			Headers:    []HeaderMutation{{Operation: HeaderSet, Name: "X-Reviewed", Value: &value}},
@@ -155,8 +149,7 @@ func TestDecisionActionResponseContinueCarriesStatus(t *testing.T) {
 func TestDecisionActionStatusOnlyResponseContinue(t *testing.T) {
 	status := 503
 	act, err := decisionAction(PhaseResponse, Decision{
-		Version:  ProtocolVersion,
-		Action:   actionPtr(ActionContinue),
+		Action:   ActionContinue,
 		Response: &ResponseMutation{StatusCode: &status},
 	})
 	if err != nil {
@@ -178,9 +171,8 @@ func TestDecisionActionRespondStopsWithTheReason(t *testing.T) {
 	for _, phase := range []Phase{PhaseRequest, PhaseResponse} {
 		t.Run(string(phase), func(t *testing.T) {
 			act, err := decisionAction(phase, Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionRespond),
-				Reason:  "secret detected in prompt",
+				Action: ActionRespond,
+				Reason: "secret detected in prompt",
 				Response: &ResponseMutation{
 					StatusCode: &status,
 					Headers:    []HeaderMutation{{Operation: HeaderSet, Name: "Content-Type", Value: &contentType}},
@@ -216,8 +208,7 @@ func TestDecisionActionRespondStopsWithTheReason(t *testing.T) {
 func TestDecisionActionRespondWithoutOptionalFields(t *testing.T) {
 	status := 429
 	act, err := decisionAction(PhaseRequest, Decision{
-		Version:  ProtocolVersion,
-		Action:   actionPtr(ActionRespond),
+		Action:   ActionRespond,
 		Response: &ResponseMutation{StatusCode: &status},
 	})
 	if err != nil {
@@ -240,32 +231,32 @@ func TestDecisionActionRejectsUntranslatableDecisions(t *testing.T) {
 		{
 			name:     "respond without a response",
 			phase:    PhaseRequest,
-			decision: Decision{Action: actionPtr(ActionRespond)},
+			decision: Decision{Action: ActionRespond},
 			wantErr:  "response",
 		},
 		{
 			name:     "respond without a status",
 			phase:    PhaseRequest,
-			decision: Decision{Action: actionPtr(ActionRespond), Response: &ResponseMutation{}},
+			decision: Decision{Action: ActionRespond, Response: &ResponseMutation{}},
 			wantErr:  "status",
 		},
 		{
 			name:     "unknown action",
 			phase:    PhaseRequest,
-			decision: Decision{Action: actionPtr(Action("allow"))},
+			decision: Decision{Action: Action("allow")},
 			wantErr:  "action",
 		},
 		{
 			name:     "unknown phase",
 			phase:    Phase("trailers"),
-			decision: Decision{Action: actionPtr(ActionContinue)},
+			decision: Decision{Action: ActionContinue},
 			wantErr:  "phase",
 		},
 		{
 			name:  "unknown header operation",
 			phase: PhaseRequest,
 			decision: Decision{
-				Action: actionPtr(ActionContinue),
+				Action: ActionContinue,
 				Request: &RequestMutation{Headers: []HeaderMutation{
 					{Operation: HeaderOperation("replace"), Name: "x-a", Value: &value},
 				}},

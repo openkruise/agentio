@@ -234,14 +234,13 @@ func TestEPEHTTPCallout(t *testing.T) {
 			}
 			for i, inv := range observation.Invocations {
 				phase := phases[i]
-				if inv.Version != "0.1" || inv.Phase != phase ||
-					(inv.Request != nil) != (phase == "request") || (inv.Response != nil) != (phase == "response") {
-					t.Fatalf("invocation %d = %+v, want %s phase 0.1", i, inv, phase)
+				if (inv.Request != nil) != (phase == "request") || (inv.Response != nil) != (phase == "response") {
+					t.Fatalf("invocation %d = %+v, want %s invocation", i, inv, phase)
 				}
 				if inv.Subject.Workload.Namespace != trafficFixture.Namespace.Name() {
 					t.Fatalf("workload metadata = %+v", inv.Subject.Workload)
 				}
-				verifyCalloutDisclosure(t, tc.Name, inv)
+				verifyCalloutDisclosure(t, tc.Name, phase, inv)
 			}
 			if tc.Name == "dual-body" {
 				if observation.OriginBody != "changed by callout" ||
@@ -267,8 +266,6 @@ type calloutMessage struct {
 }
 
 type calloutInvocation struct {
-	Version  string          `json:"version"`
-	Phase    string          `json:"phase"`
 	Request  *calloutMessage `json:"request"`
 	Response *calloutMessage `json:"response"`
 	Subject  struct {
@@ -278,7 +275,7 @@ type calloutInvocation struct {
 	} `json:"subject"`
 }
 
-func verifyCalloutDisclosure(t *testing.T, name string, inv calloutInvocation) {
+func verifyCalloutDisclosure(t *testing.T, name, phase string, inv calloutInvocation) {
 	t.Helper()
 	message := inv.Response
 	if inv.Request != nil {
@@ -286,23 +283,23 @@ func verifyCalloutDisclosure(t *testing.T, name string, inv calloutInvocation) {
 	}
 	if name != "dual-body" && name != "deny" {
 		if message.Body != nil {
-			t.Errorf("%s disclosed a body: %q", inv.Phase, *message.Body)
+			t.Errorf("%s disclosed a body: %q", phase, *message.Body)
 		}
 		return
 	}
 	wantBody := "abc"
-	if inv.Phase == "response" {
+	if phase == "response" {
 		wantBody = "12345"
 	}
 	if message.Body == nil || string(*message.Body) != wantBody {
-		t.Errorf("%s body = %v, want %q", inv.Phase, message.Body, wantBody)
+		t.Errorf("%s body = %v, want %q", phase, message.Body, wantBody)
 	}
 	if name == "dual-body" {
-		if inv.Phase == "request" && (len(message.Headers) != 1 ||
+		if phase == "request" && (len(message.Headers) != 1 ||
 			!slices.Equal(message.Headers["x-visible"], []string{"visible"})) {
 			t.Errorf("forwarded request headers = %v", message.Headers)
 		}
-		if inv.Phase == "response" && (message.Headers["set-cookie"] != nil ||
+		if phase == "response" && (message.Headers["set-cookie"] != nil ||
 			!slices.Equal(message.Headers["x-public"], []string{"public"})) {
 			t.Errorf("forwarded response headers = %v", message.Headers)
 		}

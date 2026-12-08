@@ -19,7 +19,7 @@ import "slices"
 // the result using the same contract as EPE. Builders are not concurrency-safe.
 type DecisionBuilder struct {
 	phase   Phase
-	action  *Action
+	action  Action
 	headers []HeaderMutation
 	body    *Body
 	status  *int
@@ -28,13 +28,12 @@ type DecisionBuilder struct {
 
 // Continue starts a decision that modifies the current phase and continues.
 func Continue(phase Phase) *DecisionBuilder {
-	return &DecisionBuilder{phase: phase}
+	return &DecisionBuilder{phase: phase, action: ActionContinue}
 }
 
 // Respond starts a local response in either phase, replacing the exchange.
 func Respond(phase Phase, statusCode int) *DecisionBuilder {
-	action := ActionRespond
-	return &DecisionBuilder{phase: phase, action: &action, status: &statusCode}
+	return &DecisionBuilder{phase: phase, action: ActionRespond, status: &statusCode}
 }
 
 // SetHeader replaces a header on the current phase or local response.
@@ -76,11 +75,11 @@ func (b *DecisionBuilder) Reason(reason string) *DecisionBuilder {
 	return b
 }
 
-// Build supplies the protocol version and validates the decision. Later builder
+// Build validates the decision. Later builder
 // calls do not modify a previously built decision.
 func (b *DecisionBuilder) Build() (Decision, error) {
-	d := Decision{Version: ProtocolVersion, Action: b.action, Reason: b.reason}
-	if b.action != nil || b.phase == PhaseResponse || b.status != nil {
+	d := Decision{Action: b.action, Reason: b.reason}
+	if b.action == ActionRespond || b.phase == PhaseResponse || b.status != nil {
 		if len(b.headers) > 0 || b.body != nil || b.status != nil {
 			d.Response = &ResponseMutation{Headers: slices.Clone(b.headers), Body: b.body, StatusCode: b.status}
 		}

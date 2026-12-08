@@ -8,10 +8,10 @@ From the repository root:
 go run ./test/fixtures/httpcallout/server -listen 127.0.0.1:18080
 curl -sS http://127.0.0.1:18080/continue -H 'Content-Type: application/json' \
   -H 'X-Request-ID: test-1' \
-  -d '{"version":"0.1","phase":"request","request":{"method":"POST","headers":{"x-tag":["first","second"]},"bodyBase64":"aGVsbG8="}}'
+  -d '{"request":{"method":"POST","headers":{"x-tag":["first","second"]},"bodyBase64":"aGVsbG8="}}'
 ```
 
-The `/continue` example returns `{"version":"0.1"}`. A response invocation uses `phase: "response"` and a `response` object.
+The `/continue` example returns `{"action":"continue"}`. The top-level `request` or `response` identifies the direction.
 
 | Path | Behavior |
 | --- | --- |
