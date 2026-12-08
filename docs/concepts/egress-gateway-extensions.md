@@ -1,6 +1,6 @@
 # Egress gateway extensions
 
-Agentio's Envoy egress gateway and its Egress Policy Enforcer (EPE) can call external services for traffic processing and credential retrieval. These extensions apply to HTTP that the gateway inspects, including HTTPS after TLS termination.
+Agentio's Envoy egress gateway and its Egress Policy Enforcer (EPE) can call external services to process HTTP requests and responses, including HTTPS traffic after TLS termination.
 
 ## Supported extensions
 
@@ -8,7 +8,6 @@ Agentio's Envoy egress gateway and its Egress Policy Enforcer (EPE) can call ext
 | --- | --- | --- |
 | Additional external processor | Register it in `AgentioConfig.additionalExtProcs`. Envoy calls it after the primary processor on the request path. | Inspect or modify requests and responses, or return an immediate response, using Envoy's gRPC ext_proc API. |
 | HTTPCallout | Register an `extensionProviders[].httpCallout` endpoint in `AgentioConfig`. EPE calls it when a profile rule reaches its `actions.httpCallout` action. | Inspect or modify one direction of an HTTP exchange, or return an immediate response, through an HTTP webhook. |
-| Custom credential provider | Register an `extensionProviders[].credentialProvider` endpoint in `AgentioConfig`. EPE calls it as needed when a `tokenTransformation` action uses `credentialRef.credentialProvider`. | Resolve credentials for a Sandbox identity. For example, return an API key for that Sandbox's SaaS account. EPE caches credentials and uses them to inject a header or sign the upstream request. |
 
 ## Choose a traffic processor
 
@@ -30,4 +29,3 @@ Envoy attaches `additionalExtProcs` to the inspected HTTP chain on gateways with
 
 - [Develop an additional external processor](../development/additional-ext-proc-server.md)
 - [Develop an HTTPCallout server](../development/httpcallout-server.md)
-- [Implement the credential provider contract](../reference/credential-provider.md) and configure [outbound credential transformation](../tasks/transform-outbound-credentials.md).
