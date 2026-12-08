@@ -218,7 +218,8 @@ func TestHTTPClientRequiresStatusOK(t *testing.T) {
 func TestHTTPClientRejectsInvalidDecisionJSON(t *testing.T) {
 	inv := calloutInvocation(t)
 	for _, tc := range []struct {
-		name, response string
+		name     string
+		response string
 	}{
 		{"non-JSON", "<html>scanner-internal.corp.example.com is down</html>"},
 		{"malformed base64", `{"action":"continue","request":{"bodyBase64":"*"}}`},

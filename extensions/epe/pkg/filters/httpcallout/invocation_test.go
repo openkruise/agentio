@@ -106,17 +106,20 @@ func testStream() *filter.Stream {
 				"x-request-id":  "req-123",
 			},
 		}},
-		StreamRuntime: filter.StreamRuntime{Info: filter.NewStreamInfo(), Response: httpreq.HTTPResponse{
-			Status: 201,
-			Headers: map[string]string{
-				":status":            "201",
-				"content-type":       "text/plain",
-				"x-upstream":         "demo",
-				"set-cookie":         "session=upstream-minted",
-				"www-authenticate":   `Bearer realm="upstream"`,
-				"proxy-authenticate": `Basic realm="proxy"`,
+		StreamRuntime: filter.StreamRuntime{
+			Info: filter.NewStreamInfo(),
+			Response: httpreq.HTTPResponse{
+				Status: 201,
+				Headers: map[string]string{
+					":status":            "201",
+					"content-type":       "text/plain",
+					"x-upstream":         "demo",
+					"set-cookie":         "session=upstream-minted",
+					"www-authenticate":   `Bearer realm="upstream"`,
+					"proxy-authenticate": `Basic realm="proxy"`,
+				},
 			},
-		}},
+		},
 	}
 }
 

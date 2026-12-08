@@ -188,9 +188,14 @@ func TestInvocationValidateRequiresOneMessage(t *testing.T) {
 	}{
 		{"missing message", Invocation{}, "exactly one"},
 		{"both messages", Invocation{Request: &HTTPRequest{}, Response: &HTTPResponse{}}, "exactly one"},
-		{"missing sandbox UID", Invocation{Request: &HTTPRequest{}, Subject: SubjectContext{
-			Sandbox: &SandboxContext{},
-		}}, "subject.sandbox.uid"},
+		{
+			name: "missing sandbox UID",
+			inv: Invocation{
+				Request: &HTTPRequest{},
+				Subject: SubjectContext{Sandbox: &SandboxContext{}},
+			},
+			want: "subject.sandbox.uid",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := tc.inv.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
