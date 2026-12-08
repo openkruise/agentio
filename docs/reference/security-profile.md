@@ -291,7 +291,7 @@ EPE sends one JSON `Invocation` per enabled direction, with `request` on the req
 
 `failStrategy` defaults to `Block`. Provider lookup, transport, timeout, disclosure, and protocol errors follow this strategy; `Allow` and `Ignore` skip the failed callout's mutations and continue. A valid immediate response is always honored. Missing or wrong-type providers fail at execution time without fallback. Invalid phase, header-filter, or action configuration rejects the profile version during compilation and retains its last valid version.
 
-For a runnable server, wire examples and EPE integration, see [Develop an HTTPCallout server](../development/httpcallout-server.md).
+For the fields in each message, see the [HTTPCallout JSON field reference](../development/httpcallout-server.md#json-field-reference). For a runnable server and EPE integration steps, see [Develop an HTTPCallout server](../development/httpcallout-server.md).
 
 ## Audit configuration
 
