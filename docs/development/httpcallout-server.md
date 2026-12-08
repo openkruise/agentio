@@ -2,7 +2,7 @@
 
 An HTTPCallout lets a SecurityProfile send selected traffic to an HTTP service for a synchronous decision. This guide deploys an upload scanner, connects it to EPE, and verifies that the gateway adds a verdict header to allowed responses and rejects uploads containing a test marker.
 
-In HTTPCallout 0.1, EPE sends a JSON `Invocation` and expects HTTP 200 with a JSON `Decision`. See the [JSON field reference](#json-field-reference) for both messages and [Egress gateway extensions](../concepts/egress-gateway-extensions.md) for help choosing an integration.
+In HTTPCallout 0.1, EPE sends a JSON `Invocation` and expects HTTP 200 with a JSON `Decision`. See the [HTTPCallout API reference](../reference/httpcallout-api.md) for both messages and [Egress gateway extensions](../concepts/egress-gateway-extensions.md) for help choosing an integration.
 
 ## Before you begin
 
@@ -12,7 +12,7 @@ In HTTPCallout 0.1, EPE sends a JSON `Invocation` and expects HTTP 200 with a JS
 
 ## Implement the webhook
 
-Save this example as `/tmp/httpcallout-example.go`. The handler uses the same Go message definitions as EPE. Services can implement the JSON contract in any language.
+Save this example as `/tmp/httpcallout-example.go`. The handler uses the same Go message definitions as EPE and accepts up to 16 MiB of encoded JSON. Services can implement the JSON contract in any language.
 
 ```go
 package main
@@ -276,72 +276,5 @@ The handler returns a response mutation. EPE adds the verdict header to the orig
   }
 }
 ```
-
-## JSON field reference
-
-### Invocation
-
-EPE sends one JSON `Invocation` per matched rule and enabled direction that the exchange reaches. Each invocation contains exactly one of `request` or `response`. The two POSTs for the same rule and exchange share an EPE-generated `X-Request-ID` HTTP header. The original client's `x-request-id` follows the rule's header disclosure settings. If you store state across POSTs, expire it because the exchange can end before the response invocation.
-
-| Field | JSON type | When EPE sends it |
-| --- | --- | --- |
-| `request` | Object | Request invocation. Contains the request fields below. |
-| `response` | Object | Response invocation. Contains the response fields below. |
-| `subject` | Object | At least one workload or Sandbox identity field is available. |
-| `source` | Object | The caller IP is available. |
-
-#### Caller context
-
-| Field | JSON type | Meaning |
-| --- | --- | --- |
-| `subject.workload` | Object | Workload information, when available. |
-| `subject.workload.namespace` | String | Workload namespace, when available. |
-| `subject.workload.name` | String | Workload name. In Kubernetes this is the Pod name. |
-| `subject.workload.labels` | Object of strings | Workload labels. Omitted when empty. |
-| `subject.sandbox` | Object | Sandbox identity, when available. |
-| `subject.sandbox.uid` | String | The Sandbox's opaque discovery UID. Required when `subject.sandbox` is present. |
-| `source.address` | String | Caller IP observed by the gateway. |
-
-#### HTTP message
-
-| Field | JSON type | Meaning |
-| --- | --- | --- |
-| `request.method` | String | HTTP method. |
-| `request.scheme` | String | Request scheme, such as `http` or `https`. |
-| `request.authority` | String | Request authority, including an explicit port when present. |
-| `request.path` | String | Request path including the original encoded query string, when present. |
-| `response.statusCode` | Integer | Status of the upstream response. |
-| `request.headers`, `response.headers` | Object of string arrays | Lowercase header names and their values in gateway order. Omitted when the rule selects no header values for this direction. |
-| `request.bodyBase64`, `response.bodyBase64` | String | The complete original body encoded with standard Base64. Omitted when the rule does not collect the body. An empty string represents a collected body of zero bytes. |
-
-### Decision
-
-The webhook returns HTTP 200 with one JSON `Decision`. To let the exchange proceed without applying changes from the webhook, return `{"action":"continue"}`.
-
-| Field | JSON type | Presence and meaning |
-| --- | --- | --- |
-| `action` | String | Required. `continue` applies any mutations and proceeds. `respond` returns a local response in either phase. |
-| `request` | Object | Optional with `continue` for a request invocation. Contains request mutations. |
-| `response` | Object | Optional with `continue` for a response invocation. Required with `respond` in either phase. |
-| `reason` | String | Optional audit note for `respond`. Up to 256 UTF-8 bytes, excluding ASCII control characters. |
-| `request.headers`, `response.headers` | Array of objects | Optional header operations. EPE applies them in the given order. |
-| `request.bodyBase64`, `response.bodyBase64` | String | Optional replacement body in standard Base64. Send an empty string to clear the body. EPE sets the new `Content-Length` when it replaces the body. |
-| `response.statusCode` | Integer | HTTP status from 200 through 599. Required for `respond`. With `continue`, omit it to keep the upstream status. |
-
-#### Header operations
-
-| Field | JSON type | Presence and meaning |
-| --- | --- | --- |
-| `operation` | String | Required. `set` replaces all values, `append` adds one value, and `remove` deletes all values. For `respond`, use `set` or `append`. |
-| `name` | String | Required HTTP header name. |
-| `value` | String | Required for `set` or `append`, including when the value is an empty string. Omit for `remove`. |
-
-EPE rejects mutations to protected headers such as `Host`, pseudo-headers, `x-envoy*`, and `Content-Encoding`. It rejects attempts to set or append `Content-Length` or `Transfer-Encoding`.
-
-### Body limits and failure handling
-
-When body collection is enabled, EPE buffers the complete body before making the POST. Each direction's `body.maxBytes` counts the original bytes (1 MiB by default, 8 MiB maximum). An oversized or incomplete body is a callout failure. Size the server's request limit for the encoded JSON. The example accepts 16 MiB. EPE separately limits encoded decisions to 1 MiB by default through `HTTP_CALLOUT_MAX_RESPONSE_BYTES`.
-
-To deny an upload, return HTTP 200 with a `respond` decision and the status to send to the caller. EPE applies the rule's `failStrategy` to failures such as a webhook HTTP 403, a timeout, or a `Decision` with unknown fields. The default `Block` returns HTTP 500 to the caller. `Allow` and `Ignore` let the exchange continue after a failed callout. [SecurityProfile HTTP callouts](../reference/security-profile.md#http-callouts)
 
 The [HTTPCallout test server](../../test/fixtures/httpcallout/README.md) also provides mutation, denial, delay, and malformed-response endpoints.

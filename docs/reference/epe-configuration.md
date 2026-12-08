@@ -20,7 +20,7 @@ An `httpCallout` provider owns its URL, timeout, TLS settings, protocol selectio
 
 ## HTTPCallout transport
 
-For a runnable server, wire examples and EPE integration, see [Develop an HTTPCallout server](../development/httpcallout-server.md).
+See the [HTTPCallout API reference](httpcallout-api.md) for the webhook messages and [Develop an HTTPCallout server](../development/httpcallout-server.md) for a runnable server and integration steps.
 
 Protocol selection is separate from HTTP/2 tuning:
 
