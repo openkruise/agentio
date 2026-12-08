@@ -281,9 +281,11 @@ httpCallout:
   failStrategy: Block
 ```
 
-Omitting a phase disables it. An empty phase (`{}`) sends caller context and the HTTP method, scheme, authority and path for a request, or the status code for a response. The authority retains an explicit port and the path includes the query string.
+Configure at least one of `request` or `response`. Omitting a phase disables it. An empty phase (`{}`) sends caller context and the HTTP method, scheme, authority and path for a request, or the status code for a response. The authority retains an explicit port and the path includes the query string.
 
 Forwarded headers use lowercase names and arrays of values in gateway order, including for single-value headers. Ordinary headers and bodies are hidden by default. With headers enabled, omitting `filter` sends all ordinary headers, including credentials and cookies. A filter must contain exactly one non-empty `allowList` or `denyList`. Matching is case-insensitive and applies to `content-type` and `x-request-id` like any other header. Disabled headers ignore their filter.
+
+The invocation uses the headers and body EPE received for that direction. EPE applies pending changes after evaluation, so a webhook does not receive headers queued by an earlier action in the same evaluation.
 
 EPE sends one JSON `Invocation` per enabled direction, with `request` on the request path or `response` on the response path. When body disclosure is enabled, EPE buffers the complete body and includes `bodyBase64` alongside the selected headers. The `maxBytes` limit counts original bytes independently for each direction (default 1 MiB, maximum 8 MiB). EPE treats oversized or incomplete content as a callout failure before sending that direction's POST. The two invocations for a matched rule share an outer `X-Request-ID`. The provider returns HTTP 200 with a JSON `Decision` that specifies `action: continue` or `action: respond`.
 
