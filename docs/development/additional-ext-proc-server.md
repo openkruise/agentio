@@ -2,14 +2,7 @@
 
 This guide connects a Go gRPC service to an Agentio Envoy egress gateway. The service reads a traffic class from the request and adds it to the upstream response. You can check the result with `curl -i`, even when several requests use the gateway at once.
 
-## Choose an integration
-
-| What you want to do | Where to implement it |
-| --- | --- |
-| The platform team wants to mark responses for inspected egress traffic across workloads. The mark depends on the original request. | Use `additionalExtProcs`. The gateway calls the processor directly. Each HTTP exchange has its own bidirectional gRPC stream, so the handler can keep the request's mark in a local variable until the response arrives. |
-| The uploads team wants to check the body only when a workload labeled `app=writer` calls `/upload`, and return 403 if the check fails. | Use a `SecurityProfile` with an `httpCallout` action. EPE matches the workload and request before calling the team's HTTP endpoint. A function with an HTTP endpoint can read each Envoy `ProcessingRequest` as JSON and return the corresponding `ProcessingResponse`. |
-
-An additional processor runs after EPE on the request path and can see changes EPE has already made, including injected credentials. Give this role to a service trusted to handle that traffic. For HTTPCallout, the rule chooses the ordinary headers and body disclosed to the endpoint. For each enabled direction, EPE posts a header event and optionally a separate buffered body event. The rule's events share an outer `X-Request-ID`. [Develop an HTTPCallout server](httpcallout-server.md)
+For help choosing an integration, see [Egress gateway extensions](../concepts/egress-gateway-extensions.md).
 
 ## Implement the processor
 

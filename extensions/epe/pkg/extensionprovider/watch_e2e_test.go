@@ -20,7 +20,6 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -29,10 +28,8 @@ import (
 	"testing"
 	"time"
 
-	ext "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
-	"google.golang.org/protobuf/encoding/protojson"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -232,7 +229,7 @@ defaultProviders: {credentialProvider: a}
 		before := liveProvider(r, "scanner")
 		update(t, strings.Replace(strings.Replace(base, "/two", "/slow", 1), "timeout: 2s", "timeout: 1ms", 1))
 		waitProviderChange(t, r, "scanner", before)
-		if _, err := httpcallout.NewHTTPClient(r).Call(ctx, "scanner", "watch-e2e", watchBodyEvent()); err == nil {
+		if _, err := httpcallout.NewHTTPClient(r).Call(ctx, "scanner", "watch-e2e", liveInvocation()); err == nil {
 			t.Fatal("updated callout timeout was not enforced")
 		}
 		before = liveProvider(r, "scanner")
@@ -276,7 +273,7 @@ defaultProviders: {credentialProvider: a}
 		if _, err := r.Fetch(ctx, liveCredentialRef("")); err == nil {
 			t.Fatal("deleted configured default fell back")
 		}
-		if _, err := httpcallout.NewHTTPClient(r).Call(ctx, "scanner", "watch-e2e", watchBodyEvent()); err == nil {
+		if _, err := httpcallout.NewHTTPClient(r).Call(ctx, "scanner", "watch-e2e", liveInvocation()); err == nil {
 			t.Fatal("deleted callout is still usable")
 		}
 		update(t, base)
@@ -324,39 +321,40 @@ func liveCredentialRef(provider string) tokentransform.Ref {
 	}
 }
 
-func watchBodyEvent() *ext.ProcessingRequest {
-	return &ext.ProcessingRequest{
-		Request: &ext.ProcessingRequest_RequestBody{RequestBody: &ext.HttpBody{EndOfStream: true}},
+func liveInvocation() httpcallout.Invocation {
+	return httpcallout.Invocation{
+		Version: "0.1",
+		Phase:   httpcallout.PhaseRequest,
+		Request: &httpcallout.HTTPRequest{Method: "GET", Path: "/resource"},
 	}
 }
 
 func writeCalloutDecision(t *testing.T, w http.ResponseWriter, req *http.Request, value string) {
 	t.Helper()
-	raw, err := io.ReadAll(req.Body)
-	if err != nil {
-		t.Error(err)
-		return
-	}
-	var event ext.ProcessingRequest
-	if err := protojson.Unmarshal(raw, &event); err != nil || event.GetRequestBody() == nil {
-		t.Errorf("invalid callout body event: %s (%v)", raw, err)
-		http.Error(w, "invalid event", http.StatusBadRequest)
+	var invocation httpcallout.Invocation
+	if err := json.NewDecoder(req.Body).Decode(&invocation); err != nil || invocation.Validate() != nil {
+		t.Error("invalid callout invocation on the wire")
+		http.Error(w, "invalid invocation", http.StatusBadRequest)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]any{"request_body": map[string]any{"response": map[string]any{"body_mutation": map[string][]byte{"body": []byte(value)}}}}); err != nil {
+	if err := json.NewEncoder(w).
+		Encode(map[string]any{"version": "0.1", "request": map[string][]byte{"bodyBase64": []byte(value)}}); err != nil {
 		t.Error(err)
 	}
 }
 
 func checkCallout(t *testing.T, r *Registry, ctx context.Context, want string) {
 	t.Helper()
-	resp, err := httpcallout.NewHTTPClient(r).Call(ctx, "scanner", "watch-e2e", watchBodyEvent())
+	d, err := httpcallout.NewHTTPClient(r).Call(ctx, "scanner", "watch-e2e", liveInvocation())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := string(resp.GetRequestBody().GetResponse().GetBodyMutation().GetBody()); got != want {
-		t.Fatalf("callout body = %q, want %q", got, want)
+	if err := d.Validate(httpcallout.PhaseRequest); err != nil {
+		t.Fatal(err)
+	}
+	if d.Request == nil || d.Request.Body == nil || string(*d.Request.Body) != want {
+		t.Fatalf("callout = %+v, want body %q", d, want)
 	}
 }
 
@@ -480,7 +478,7 @@ defaultProviders: {credentialProvider: a}
 			if _, err := r.Fetch(ctx, liveCredentialRef("")); err == nil {
 				return fmt.Errorf("credential still usable with revoked/missing TLS material")
 			}
-			if _, err := httpcallout.NewHTTPClient(r).Call(ctx, "scanner", "watch-e2e", watchBodyEvent()); err == nil {
+			if _, err := httpcallout.NewHTTPClient(r).Call(ctx, "scanner", "watch-e2e", liveInvocation()); err == nil {
 				return fmt.Errorf("callout still usable with revoked/missing TLS material")
 			}
 			return nil

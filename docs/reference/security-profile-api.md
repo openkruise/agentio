@@ -743,9 +743,9 @@ for credentials.
 <td>object</td>
 <td>
 
-HTTPCallout sends Envoy v3 processing events for a matching request,
-its upstream response, or both to the named HTTP provider. An immediate
-response or a fail-closed error stops processing. For example:
+HTTPCallout delegates the request, the upstream response, or both to a
+named HTTP callout provider. Non-terminal unless the provider returns an
+immediate response or a fail-closed error occurs. For example:
 
     httpCallout:
       provider:
@@ -1187,9 +1187,9 @@ Value is stored and injected verbatim. NOT for credentials.
 
 ### GlobalSecurityProfile.spec.rules[].actions.httpCallout
 
-HTTPCallout sends Envoy v3 processing events for a matching request,
-its upstream response, or both to the named HTTP provider. An immediate
-response or a fail-closed error stops processing. For example:
+HTTPCallout delegates the request, the upstream response, or both to a
+named HTTP callout provider. Non-terminal unless the provider returns an
+immediate response or a fail-closed error occurs. For example:
 
     httpCallout:
       provider:
@@ -1219,9 +1219,10 @@ response or a fail-closed error stops processing. For example:
 <td>object</td>
 <td>
 
-Provider identifies the HTTP endpoint, timeout and TLS settings. The
-process-wide HTTP_CALLOUT_MAX_RESPONSE_BYTES setting limits each encoded
-reply. A missing, unavailable or wrong-type provider follows FailStrategy.
+Provider identifies the HTTP callout provider. The provider owns the
+URL, timeout, TLS, and decision-response size limit. A missing, unavailable,
+or wrong-type provider is an execution failure handled by FailStrategy;
+no other provider is used as a fallback.
 
 </td>
 <td>true</td>
@@ -1246,8 +1247,7 @@ A valid immediate response from the provider is always honored.
 <td>object</td>
 <td>
 
-Request enables a request_headers event and, when body collection is
-enabled, a separate request_body event before upstream forwarding.
+Request enables a callout before the request is forwarded upstream.
 
 </td>
 <td>false</td>
@@ -1257,8 +1257,8 @@ enabled, a separate request_body event before upstream forwarding.
 <td>object</td>
 <td>
 
-Response enables a response_headers event and, when body collection is
-enabled, a separate response_body event for the upstream response.
+Response enables a callout on the upstream response. The response
+is the only HTTP message in this phase's invocation.
 
 </td>
 <td>false</td>
@@ -1268,9 +1268,10 @@ enabled, a separate response_body event for the upstream response.
 
 ### GlobalSecurityProfile.spec.rules[].actions.httpCallout.provider
 
-Provider identifies the HTTP endpoint, timeout and TLS settings. The
-process-wide HTTP_CALLOUT_MAX_RESPONSE_BYTES setting limits each encoded
-reply. A missing, unavailable or wrong-type provider follows FailStrategy.
+Provider identifies the HTTP callout provider. The provider owns the
+URL, timeout, TLS, and decision-response size limit. A missing, unavailable,
+or wrong-type provider is an execution failure handled by FailStrategy;
+no other provider is used as a fallback.
 
 <table>
 <thead>
@@ -1298,8 +1299,7 @@ It is required and has no default.
 
 ### GlobalSecurityProfile.spec.rules[].actions.httpCallout.request
 
-Request enables a request_headers event and, when body collection is
-enabled, a separate request_body event before upstream forwarding.
+Request enables a callout before the request is forwarded upstream.
 
 <table>
 <thead>
@@ -1353,9 +1353,10 @@ Body controls body disclosure. Omission disables body disclosure.
 <td>boolean</td>
 <td>
 
-Enabled requests a separate event with the complete buffered body after
-the header event. Defaults to false. A direction that ends at the headers
-has no body event. EPE encodes the original bytes in base64.
+Enabled buffers and sends the complete body when true. The callout then
+runs after buffering, instead of at the headers phase. Defaults to false.
+The POST includes the full body as bodyBase64, including an empty body.
+The original bytes must fit within MaxBytes.
 
 <i>Default</i>: false<br/>
 </td>
@@ -1366,9 +1367,11 @@ has no body event. EPE encodes the original bytes in base64.
 <td>integer</td>
 <td>
 
-MaxBytes limits original body bytes before base64 encoding. Defaults to
-1 MiB and may not exceed 8 MiB. An oversized body is an execution
-failure. Envoy buffering and the encoded response have separate limits.
+MaxBytes limits the body disclosed in this phase. Defaults to 1 MiB and
+may not exceed 8 MiB. Oversized content is an execution failure, not
+truncated input. This has no effect when Enabled is false and does not
+configure Envoy's buffering limit or the provider's decision-response
+size limit.
 
 <i>Format</i>: int64<br/>
 <i>Default</i>: 1048576<br/>
@@ -1399,9 +1402,10 @@ Headers controls header disclosure. Omission disables header disclosure.
 <td>boolean</td>
 <td>
 
-Enabled adds ordinary HTTP headers to this direction's header event.
-Defaults to false. When false, Filter has no effect. The header event
-includes the available pseudo-headers regardless of this setting.
+Enabled forwards ordinary HTTP headers, including Content-Type. Defaults
+to false. When false, Filter has no effect. The request method, scheme,
+authority and path, or the response status code, are always sent for
+their respective phase.
 
 <i>Default</i>: false<br/>
 </td>
@@ -1464,8 +1468,8 @@ Credentials are sent unless explicitly excluded.
 
 ### GlobalSecurityProfile.spec.rules[].actions.httpCallout.response
 
-Response enables a response_headers event and, when body collection is
-enabled, a separate response_body event for the upstream response.
+Response enables a callout on the upstream response. The response
+is the only HTTP message in this phase's invocation.
 
 <table>
 <thead>
@@ -1519,9 +1523,10 @@ Body controls body disclosure. Omission disables body disclosure.
 <td>boolean</td>
 <td>
 
-Enabled requests a separate event with the complete buffered body after
-the header event. Defaults to false. A direction that ends at the headers
-has no body event. EPE encodes the original bytes in base64.
+Enabled buffers and sends the complete body when true. The callout then
+runs after buffering, instead of at the headers phase. Defaults to false.
+The POST includes the full body as bodyBase64, including an empty body.
+The original bytes must fit within MaxBytes.
 
 <i>Default</i>: false<br/>
 </td>
@@ -1532,9 +1537,11 @@ has no body event. EPE encodes the original bytes in base64.
 <td>integer</td>
 <td>
 
-MaxBytes limits original body bytes before base64 encoding. Defaults to
-1 MiB and may not exceed 8 MiB. An oversized body is an execution
-failure. Envoy buffering and the encoded response have separate limits.
+MaxBytes limits the body disclosed in this phase. Defaults to 1 MiB and
+may not exceed 8 MiB. Oversized content is an execution failure, not
+truncated input. This has no effect when Enabled is false and does not
+configure Envoy's buffering limit or the provider's decision-response
+size limit.
 
 <i>Format</i>: int64<br/>
 <i>Default</i>: 1048576<br/>
@@ -1565,9 +1572,10 @@ Headers controls header disclosure. Omission disables header disclosure.
 <td>boolean</td>
 <td>
 
-Enabled adds ordinary HTTP headers to this direction's header event.
-Defaults to false. When false, Filter has no effect. The header event
-includes the available pseudo-headers regardless of this setting.
+Enabled forwards ordinary HTTP headers, including Content-Type. Defaults
+to false. When false, Filter has no effect. The request method, scheme,
+authority and path, or the response status code, are always sent for
+their respective phase.
 
 <i>Default</i>: false<br/>
 </td>
@@ -3824,9 +3832,9 @@ for credentials.
 <td>object</td>
 <td>
 
-HTTPCallout sends Envoy v3 processing events for a matching request,
-its upstream response, or both to the named HTTP provider. An immediate
-response or a fail-closed error stops processing. For example:
+HTTPCallout delegates the request, the upstream response, or both to a
+named HTTP callout provider. Non-terminal unless the provider returns an
+immediate response or a fail-closed error occurs. For example:
 
     httpCallout:
       provider:
@@ -4268,9 +4276,9 @@ Value is stored and injected verbatim. NOT for credentials.
 
 ### SecurityProfile.spec.rules[].actions.httpCallout
 
-HTTPCallout sends Envoy v3 processing events for a matching request,
-its upstream response, or both to the named HTTP provider. An immediate
-response or a fail-closed error stops processing. For example:
+HTTPCallout delegates the request, the upstream response, or both to a
+named HTTP callout provider. Non-terminal unless the provider returns an
+immediate response or a fail-closed error occurs. For example:
 
     httpCallout:
       provider:
@@ -4300,9 +4308,10 @@ response or a fail-closed error stops processing. For example:
 <td>object</td>
 <td>
 
-Provider identifies the HTTP endpoint, timeout and TLS settings. The
-process-wide HTTP_CALLOUT_MAX_RESPONSE_BYTES setting limits each encoded
-reply. A missing, unavailable or wrong-type provider follows FailStrategy.
+Provider identifies the HTTP callout provider. The provider owns the
+URL, timeout, TLS, and decision-response size limit. A missing, unavailable,
+or wrong-type provider is an execution failure handled by FailStrategy;
+no other provider is used as a fallback.
 
 </td>
 <td>true</td>
@@ -4327,8 +4336,7 @@ A valid immediate response from the provider is always honored.
 <td>object</td>
 <td>
 
-Request enables a request_headers event and, when body collection is
-enabled, a separate request_body event before upstream forwarding.
+Request enables a callout before the request is forwarded upstream.
 
 </td>
 <td>false</td>
@@ -4338,8 +4346,8 @@ enabled, a separate request_body event before upstream forwarding.
 <td>object</td>
 <td>
 
-Response enables a response_headers event and, when body collection is
-enabled, a separate response_body event for the upstream response.
+Response enables a callout on the upstream response. The response
+is the only HTTP message in this phase's invocation.
 
 </td>
 <td>false</td>
@@ -4349,9 +4357,10 @@ enabled, a separate response_body event for the upstream response.
 
 ### SecurityProfile.spec.rules[].actions.httpCallout.provider
 
-Provider identifies the HTTP endpoint, timeout and TLS settings. The
-process-wide HTTP_CALLOUT_MAX_RESPONSE_BYTES setting limits each encoded
-reply. A missing, unavailable or wrong-type provider follows FailStrategy.
+Provider identifies the HTTP callout provider. The provider owns the
+URL, timeout, TLS, and decision-response size limit. A missing, unavailable,
+or wrong-type provider is an execution failure handled by FailStrategy;
+no other provider is used as a fallback.
 
 <table>
 <thead>
@@ -4379,8 +4388,7 @@ It is required and has no default.
 
 ### SecurityProfile.spec.rules[].actions.httpCallout.request
 
-Request enables a request_headers event and, when body collection is
-enabled, a separate request_body event before upstream forwarding.
+Request enables a callout before the request is forwarded upstream.
 
 <table>
 <thead>
@@ -4434,9 +4442,10 @@ Body controls body disclosure. Omission disables body disclosure.
 <td>boolean</td>
 <td>
 
-Enabled requests a separate event with the complete buffered body after
-the header event. Defaults to false. A direction that ends at the headers
-has no body event. EPE encodes the original bytes in base64.
+Enabled buffers and sends the complete body when true. The callout then
+runs after buffering, instead of at the headers phase. Defaults to false.
+The POST includes the full body as bodyBase64, including an empty body.
+The original bytes must fit within MaxBytes.
 
 <i>Default</i>: false<br/>
 </td>
@@ -4447,9 +4456,11 @@ has no body event. EPE encodes the original bytes in base64.
 <td>integer</td>
 <td>
 
-MaxBytes limits original body bytes before base64 encoding. Defaults to
-1 MiB and may not exceed 8 MiB. An oversized body is an execution
-failure. Envoy buffering and the encoded response have separate limits.
+MaxBytes limits the body disclosed in this phase. Defaults to 1 MiB and
+may not exceed 8 MiB. Oversized content is an execution failure, not
+truncated input. This has no effect when Enabled is false and does not
+configure Envoy's buffering limit or the provider's decision-response
+size limit.
 
 <i>Format</i>: int64<br/>
 <i>Default</i>: 1048576<br/>
@@ -4480,9 +4491,10 @@ Headers controls header disclosure. Omission disables header disclosure.
 <td>boolean</td>
 <td>
 
-Enabled adds ordinary HTTP headers to this direction's header event.
-Defaults to false. When false, Filter has no effect. The header event
-includes the available pseudo-headers regardless of this setting.
+Enabled forwards ordinary HTTP headers, including Content-Type. Defaults
+to false. When false, Filter has no effect. The request method, scheme,
+authority and path, or the response status code, are always sent for
+their respective phase.
 
 <i>Default</i>: false<br/>
 </td>
@@ -4545,8 +4557,8 @@ Credentials are sent unless explicitly excluded.
 
 ### SecurityProfile.spec.rules[].actions.httpCallout.response
 
-Response enables a response_headers event and, when body collection is
-enabled, a separate response_body event for the upstream response.
+Response enables a callout on the upstream response. The response
+is the only HTTP message in this phase's invocation.
 
 <table>
 <thead>
@@ -4600,9 +4612,10 @@ Body controls body disclosure. Omission disables body disclosure.
 <td>boolean</td>
 <td>
 
-Enabled requests a separate event with the complete buffered body after
-the header event. Defaults to false. A direction that ends at the headers
-has no body event. EPE encodes the original bytes in base64.
+Enabled buffers and sends the complete body when true. The callout then
+runs after buffering, instead of at the headers phase. Defaults to false.
+The POST includes the full body as bodyBase64, including an empty body.
+The original bytes must fit within MaxBytes.
 
 <i>Default</i>: false<br/>
 </td>
@@ -4613,9 +4626,11 @@ has no body event. EPE encodes the original bytes in base64.
 <td>integer</td>
 <td>
 
-MaxBytes limits original body bytes before base64 encoding. Defaults to
-1 MiB and may not exceed 8 MiB. An oversized body is an execution
-failure. Envoy buffering and the encoded response have separate limits.
+MaxBytes limits the body disclosed in this phase. Defaults to 1 MiB and
+may not exceed 8 MiB. Oversized content is an execution failure, not
+truncated input. This has no effect when Enabled is false and does not
+configure Envoy's buffering limit or the provider's decision-response
+size limit.
 
 <i>Format</i>: int64<br/>
 <i>Default</i>: 1048576<br/>
@@ -4646,9 +4661,10 @@ Headers controls header disclosure. Omission disables header disclosure.
 <td>boolean</td>
 <td>
 
-Enabled adds ordinary HTTP headers to this direction's header event.
-Defaults to false. When false, Filter has no effect. The header event
-includes the available pseudo-headers regardless of this setting.
+Enabled forwards ordinary HTTP headers, including Content-Type. Defaults
+to false. When false, Filter has no effect. The request method, scheme,
+authority and path, or the response status code, are always sent for
+their respective phase.
 
 <i>Default</i>: false<br/>
 </td>

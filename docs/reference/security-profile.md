@@ -281,13 +281,11 @@ httpCallout:
   failStrategy: Block
 ```
 
-Each enabled direction sends a header event. An empty phase (`{}`) sends only its header event, with the available pseudo-headers and caller context. Omit the phase to disable it. The request's `:authority` retains an explicit port, `:path` includes the query string, and the upstream status is `:status` in `response_headers`.
+Omitting a phase disables it. An empty phase (`{}`) sends caller context and the HTTP method, scheme, authority and path for a request, or the status code for a response. The authority retains an explicit port and the path includes the query string.
 
-The `headers.headers` list contains one `{key, raw_value}` entry per value, with lowercase names and base64-encoded bytes. Repeated fields such as `set-cookie` have separate entries. Ordinary headers and bodies are hidden by default. With ordinary headers enabled, omitting `filter` forwards all of them, including credentials and cookies. A filter must contain exactly one non-empty `allowList` or `denyList`. Matching is case-insensitive and applies to the original client's `x-request-id` like any other ordinary header.
+Forwarded headers use lowercase names and arrays of values in gateway order, including for single-value headers. Ordinary headers and bodies are hidden by default. With headers enabled, omitting `filter` sends all ordinary headers, including credentials and cookies. A filter must contain exactly one non-empty `allowList` or `denyList`. Matching is case-insensitive and applies to `content-type` and `x-request-id` like any other header. Disabled headers ignore their filter.
 
-Enabling a body requests a second POST carrying the complete buffered bytes as base64. If the headers already end that direction, or a local response terminates the exchange, EPE skips the body event. Each phase has its own `maxBytes` limit on original body bytes (default 1 MiB, maximum 8 MiB). An oversized or incomplete body is a callout failure. Envoy buffering and the maximum encoded `ProcessingResponse` size have separate limits.
-
-EPE sends an Envoy `ProcessingRequest` with one `request_headers`, `request_body`, `response_headers` or `response_body` event per POST. The outer `X-Request-ID` correlates the POSTs for a matched rule. Available subject and source data accompany each event in `metadata_context.filter_metadata["agentio.callout"]`.
+EPE sends one JSON `Invocation` per enabled direction, with `request` on the request path or `response` on the response path. When body disclosure is enabled, EPE buffers the complete body and includes `bodyBase64` alongside the selected headers. The `maxBytes` limit counts original bytes independently for each direction (default 1 MiB, maximum 8 MiB). EPE treats oversized or incomplete content as a callout failure before sending that direction's POST. The two invocations for a matched rule share an outer `X-Request-ID`.
 
 `failStrategy` defaults to `Block`. Provider lookup, transport, timeout, disclosure, and protocol errors follow this strategy; `Allow` and `Ignore` skip the failed callout's mutations and continue. A valid immediate response is always honored. Missing or wrong-type providers fail at execution time without fallback. Invalid phase, header-filter, or action configuration rejects the profile version during compilation and retains its last valid version.
 

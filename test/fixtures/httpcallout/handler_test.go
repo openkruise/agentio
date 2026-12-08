@@ -16,58 +16,50 @@ package httpcallout
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
-	ext "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
-	"google.golang.org/protobuf/encoding/protojson"
+	protocol "github.com/openkruise/agentio/extensions/epe/pkg/filters/httpcallout"
 )
 
 func TestHandler(t *testing.T) {
 	h := &Handler{}
 	s := httptest.NewServer(h)
 	defer s.Close()
-	for _, event := range []string{"request_headers", "request_body", "response_headers", "response_body"} {
-		raw := []byte(`{"` + event + `":{}}`)
+	for _, phase := range []protocol.Phase{protocol.PhaseRequest, protocol.PhaseResponse} {
+		inv := protocol.Invocation{Version: protocol.ProtocolVersion, Phase: phase}
+		if phase == protocol.PhaseRequest {
+			inv.Request = &protocol.HTTPRequest{Method: "POST"}
+		} else {
+			inv.Response = &protocol.HTTPResponse{StatusCode: 200}
+		}
+		raw, err := json.Marshal(inv)
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, mode := range []string{"continue", "mutate", "respond", "delay?duration=1ms"} {
 			resp, err := http.Post(s.URL+"/"+mode, "application/json", bytes.NewReader(raw))
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := io.ReadAll(resp.Body)
+			var d protocol.Decision
+			err = json.NewDecoder(resp.Body).Decode(&d)
 			closeBody(t, resp.Body)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var reply ext.ProcessingResponse
-			if err := protojson.Unmarshal(got, &reply); err != nil {
-				t.Fatal(err)
+			if err := d.Validate(phase); err != nil {
+				t.Fatalf("%s: %v", mode, err)
 			}
-			if mode == "respond" {
-				if reply.GetImmediateResponse().GetStatus().GetCode() != http.StatusForbidden {
-					t.Fatalf("%s: want immediate 403, got %s", event, got)
-				}
-				continue
-			}
-			msg := reply.ProtoReflect()
-			kind := msg.WhichOneof(msg.Descriptor().Oneofs().ByName("response"))
-			if kind == nil || string(kind.Name()) != event {
-				t.Fatalf("%s: missing %s reply: %s", mode, event, got)
-			}
-			common := map[string]*ext.CommonResponse{
-				"request_headers":  reply.GetRequestHeaders().GetResponse(),
-				"request_body":     reply.GetRequestBody().GetResponse(),
-				"response_headers": reply.GetResponseHeaders().GetResponse(),
-				"response_body":    reply.GetResponseBody().GetResponse(),
-			}[event]
-			if mode == "mutate" && common.GetHeaderMutation() == nil && common.GetBodyMutation() == nil {
-				t.Fatalf("%s: missing mutation", event)
+			if mode == "mutate" && d.Request == nil && d.Response == nil {
+				t.Fatal("missing mutation")
 			}
 		}
 	}
-	for _, body := range []string{`{}`, `{"request_headers":{}} {}`, `{"request_trailers":{}}`} {
+	for _, body := range []string{`{}`, `{"version":"0.1","phase":"request","request":{}} {}`} {
 		resp, err := http.Post(s.URL+"/continue", "application/json", bytes.NewBufferString(body))
 		if err != nil {
 			t.Fatal(err)
@@ -80,7 +72,7 @@ func TestHandler(t *testing.T) {
 			t.Fatalf("invalid input status=%d", resp.StatusCode)
 		}
 	}
-	if h.Calls.Load() != 16 || h.Active.Load() != 0 {
+	if h.Calls.Load() != 8 || h.Active.Load() != 0 {
 		t.Fatalf("calls=%d active=%d", h.Calls.Load(), h.Active.Load())
 	}
 }

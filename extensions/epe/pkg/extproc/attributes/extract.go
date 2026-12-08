@@ -129,7 +129,6 @@ func Extract(
 	last, earlier := ExtractHeaders(headers)
 	req := parseHTTPRequest(ctx, last)
 	req.EarlierHeaderValues = earlier
-	req.EndOfStream = headers.GetEndOfStream()
 
 	// For ordinary requests, prefer the real TCP destination port observed by
 	// Envoy. A CONNECT authority is different: it is the RFC-defined tunnel

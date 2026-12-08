@@ -28,7 +28,11 @@ import (
 // HandleResponseBody resumes the response walk that requested Envoy's
 // complete buffered body. BUFFERED may flush from trailers with EndOfStream
 // unset, so the delivered message is complete regardless of that flag.
-func (s *Server) HandleResponseBody(ctx context.Context, body *extProcPb.HttpBody, state *streamState) ([]*extProcPb.ProcessingResponse, error) {
+func (s *Server) HandleResponseBody(
+	ctx context.Context,
+	body *extProcPb.HttpBody,
+	state *streamState,
+) ([]*extProcPb.ProcessingResponse, error) {
 	if state == nil || state.lifecycle == lifecycleIdle || state.responseBodyContinuation == nil {
 		return nil, status.Error(codes.FailedPrecondition,
 			"received response body without an outstanding response-body obligation")
@@ -43,9 +47,8 @@ func (s *Server) HandleResponseBody(ctx context.Context, body *extProcPb.HttpBod
 	prior := state.responseBodyContinuation
 	state.responseBodyContinuation = nil
 	result, err := s.eng.EvalResponseBody(ctx, state.stream, prior, filter.Body{
-		Bytes:       body.Body,
-		Complete:    true,
-		EndOfStream: body.GetEndOfStream(),
+		Bytes:    body.Body,
+		Complete: true,
 	})
 	if err != nil {
 		return nil, err

@@ -28,6 +28,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -35,7 +36,6 @@ import (
 
 	extpb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"google.golang.org/grpc"
-	"google.golang.org/protobuf/encoding/protojson"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/bench/load"
@@ -90,7 +90,7 @@ func newFixture(t *testing.T) *fixture {
 func newFixtureWithEndpoints(
 	t *testing.T,
 	endpointURL, upstreamURL string,
-	observe func(*http.Request, json.RawMessage),
+	observe func(*http.Request, httpcallout.Invocation),
 ) *fixture {
 	t.Helper()
 	if *envoyImage == "" && *envoyBinary == "" {
@@ -182,6 +182,7 @@ func newFixtureWithEndpoints(
 				phaseConfig := fmt.Sprintf(`{"body":%t,"headers":{"mode":%q}}`, phase != "headers", headerMode)
 				directions := fmt.Sprintf(`%q:%s`, direction, phaseConfig)
 				if phase == "both" {
+					phaseConfig = `{"body":true,"headers":{"mode":"allowlist","allowlist":["content-type","x-upstream"]}}`
 					directions = fmt.Sprintf(`"request":%s,"response":%s`, phaseConfig, phaseConfig)
 				}
 				payload := fmt.Sprintf(`{"provider":%q,%s,"maxBodyBytes":2097152,"failOpen":%t}`,
@@ -316,32 +317,31 @@ func startEnvoy(t *testing.T, configPath string, port int) {
 	})
 }
 
-func TestEnvoyCalloutEvents(t *testing.T) {
-	type observedEvent struct {
+func TestEnvoyCalloutPhases(t *testing.T) {
+	type observedCall struct {
 		id  string
-		raw json.RawMessage
+		inv httpcallout.Invocation
 	}
-	events := make(chan observedEvent, 8)
-	f := newFixtureWithEndpoints(t, "", "", func(r *http.Request, raw json.RawMessage) {
-		events <- observedEvent{r.Header.Get("X-Request-ID"), raw}
+	calls := make(chan observedCall, 8)
+	f := newFixtureWithEndpoints(t, "", "", func(r *http.Request, inv httpcallout.Invocation) {
+		calls <- observedCall{r.Header.Get("X-Request-ID"), inv}
 	})
 	original := []byte{0, 0xff, 'a'}
 	previousID := ""
 	for _, tc := range []struct {
-		mode   string
-		status int
-		events []string
+		name        string
+		path        string
+		status      int
+		phases      []httpcallout.Phase
+		collectBody bool
 	}{
-		{"mutate", 200, []string{"request_headers", "request_body", "response_headers", "response_body"}},
-		{"respond", 403, []string{"request_headers"}},
+		{"mutate", "/both/mutate/closed", 200, []httpcallout.Phase{httpcallout.PhaseRequest, httpcallout.PhaseResponse}, true},
+		{"deny-body", "/both/respond/closed", 403, []httpcallout.Phase{httpcallout.PhaseRequest}, true},
+		{"deny-headers", "/headers/respond/closed", 403, []httpcallout.Phase{httpcallout.PhaseRequest}, false},
 	} {
-		t.Run(tc.mode, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			before := f.upstream.Load()
-			resp, err := f.client.Post(
-				f.url+"/both/"+tc.mode+"/closed",
-				"application/octet-stream",
-				bytes.NewReader(original),
-			)
+			resp, err := f.client.Post(f.url+tc.path, "application/octet-stream", bytes.NewReader(original))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -350,67 +350,54 @@ func TestEnvoyCalloutEvents(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if resp.StatusCode != tc.status || len(events) != len(tc.events) {
+			if resp.StatusCode != tc.status || len(calls) != len(tc.phases) {
 				t.Fatalf(
-					"HTTP %d body %q, events=%d; want HTTP %d and %v",
+					"HTTP %d body %q, POSTs=%d, want HTTP %d and %v",
 					resp.StatusCode,
 					body,
-					len(events),
+					len(calls),
 					tc.status,
-					tc.events,
+					tc.phases,
 				)
 			}
 			var id string
-			for i, name := range tc.events {
-				observed := <-events
+			for i, phase := range tc.phases {
+				call := <-calls
 				if i == 0 {
-					id = observed.id
+					id = call.id
 				}
-				if id == "" || id == previousID || observed.id != id {
-					t.Fatalf("%s X-Request-ID = %q, exchange ID = %q, previous = %q", name, observed.id, id, previousID)
+				if id == "" || id == previousID || call.id != id {
+					t.Fatalf("%s X-Request-ID = %q, exchange ID = %q, previous = %q", phase, call.id, id, previousID)
 				}
-				var event extpb.ProcessingRequest
-				if err := protojson.Unmarshal(observed.raw, &event); err != nil {
-					t.Fatal(err)
+				inv := call.inv
+				if inv.Phase != phase || inv.Version != httpcallout.ProtocolVersion {
+					t.Fatalf("invocation = %+v, want %s phase 0.1", inv, phase)
 				}
-				message := event.ProtoReflect()
-				if got := message.WhichOneof(
-					message.Descriptor().Oneofs().ByName("request"),
-				); got == nil ||
-					string(got.Name()) != name {
-					t.Fatalf("expected %s, got %s", name, observed.raw)
+				if w := inv.Subject.Workload; w == nil || w.Name != "bench" || w.Namespace != "default" {
+					t.Fatalf("%s workload = %+v", phase, w)
 				}
-				metadata := event.GetMetadataContext().GetFilterMetadata()["agentio.callout"]
-				subject := metadata.GetFields()["subject"].GetStructValue()
-				workload := subject.GetFields()["workload"].GetStructValue()
-				if workload.GetFields()["name"].GetStringValue() != "bench" ||
-					workload.GetFields()["namespace"].GetStringValue() != "default" {
-					t.Fatalf("%s workload metadata = %v", name, metadata)
-				}
-				switch name {
-				case "request_body":
-					if !bytes.Equal(event.GetRequestBody().GetBody(), original) ||
-						!event.GetRequestBody().GetEndOfStream() {
-						t.Fatalf("request body = %v", event.GetRequestBody())
+				if phase == httpcallout.PhaseRequest {
+					if inv.Response != nil || inv.Request == nil || (inv.Request.Body != nil) != tc.collectBody {
+						t.Fatalf("request invocation = %+v", inv)
 					}
-				case "response_body":
-					if string(event.GetResponseBody().GetBody()) != "origin:changed by callout" ||
-						!event.GetResponseBody().GetEndOfStream() {
-						t.Fatalf("response body = %v", event.GetResponseBody())
+					if tc.collectBody && (!bytes.Equal(*inv.Request.Body, original) ||
+						!slices.Equal(inv.Request.Headers["content-type"], []string{"application/octet-stream"})) {
+						t.Fatalf("request must carry the original body and content type together: %+v", inv.Request)
 					}
+				} else if inv.Request != nil || inv.Response == nil || inv.Response.Body == nil ||
+					string(*inv.Response.Body) != "origin:changed by callout" ||
+					!slices.Equal(inv.Response.Headers["x-upstream"], []string{"reached"}) {
+					t.Fatalf("response must carry only the upstream headers and body: %+v", inv)
 				}
 			}
 			previousID = id
-			switch tc.mode {
-			case "mutate":
+			if tc.status == 200 {
 				if string(body) != "changed by callout" || resp.Header.Get("x-request-verdict") != "clean" ||
 					resp.Header.Get("x-callout-verdict") != "clean" || f.upstream.Load()-before != 1 {
 					t.Fatalf("mutations: headers=%v body=%q upstream=%d", resp.Header, body, f.upstream.Load()-before)
 				}
-			case "respond":
-				if string(body) != "blocked by callout" || f.upstream.Load() != before {
-					t.Fatalf("header-stage denial: body=%q upstream=%d", body, f.upstream.Load()-before)
-				}
+			} else if string(body) != "blocked by callout" || f.upstream.Load() != before {
+				t.Fatalf("denial: body=%q upstream=%d", body, f.upstream.Load()-before)
 			}
 		})
 	}
@@ -446,9 +433,6 @@ func TestEnvoyE2E(t *testing.T) {
 						t.Fatalf("status=%d want=%d body=%s", resp.StatusCode, want, body)
 					}
 					wantCalls := int64(1)
-					if mode == "continue" || mode == "mutate" {
-						wantCalls = 2
-					}
 					if delta := f.handler.Calls.Load() - beforeCalls; delta != wantCalls {
 						t.Fatalf("callout events=%d, want %d", delta, wantCalls)
 					}
@@ -561,9 +545,6 @@ func TestEnvoyLoad(t *testing.T) {
 		} else if len(parts) == 3 {
 			phase, mode, failurePolicy := parts[0], parts[1], parts[2]
 			continues := mode == "continue" || mode == "mutate"
-			if phase != "headers" && *loadBody > 0 && continues {
-				expectedCalls *= 2
-			}
 			if phase == "both" && (continues || mode != "respond" && failurePolicy == "open") {
 				expectedCalls *= 2
 			}

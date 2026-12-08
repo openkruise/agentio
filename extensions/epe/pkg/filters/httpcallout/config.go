@@ -12,7 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package httpcallout delegates policy-selected ext_proc events over HTTP using ProtoJSON.
+// Package httpcallout defines the contract for delegating one HTTP exchange to
+// an external service: the Invocation EPE sends, the Decision it accepts back,
+// and the per-unit Config bounding the call. It is deliberately independent of
+// policy APIs and ext_proc protobufs; adapters translate at those edges.
+//
+// The name marks which hop this is. Envoy calls EPE over gRPC ext_proc; from
+// here EPE calls out over HTTP/JSON to a third party. Naming this half
+// "ext_proc" too would collapse two distinct hops into one word.
 package httpcallout
 
 import (
@@ -30,8 +37,8 @@ const (
 	DefaultMaxBodyBytes int64 = 1 << 20
 )
 
-// HeaderMode selects ordinary HTTP headers. Header events also carry the
-// request pseudo-headers or response :status.
+// HeaderMode selects which ordinary HTTP headers enter the callout. Request
+// control fields and the response status are carried separately.
 type HeaderMode string
 
 const (
@@ -71,7 +78,9 @@ type HeadersConfig struct {
 type PhaseConfig struct {
 	// Headers defaults to none: disclosure is opt-in in either direction.
 	Headers HeadersConfig
-	// Body enables a second event for the complete buffered body.
+	// Body opts into buffering. It also moves the callout's dispatch point —
+	// false runs it in the headers phase, so Envoy buffers nothing for a
+	// header-only callout. See Filter.
 	Body bool
 	// MaxBodyBytes overrides the shared limit for this direction.
 	MaxBodyBytes int64

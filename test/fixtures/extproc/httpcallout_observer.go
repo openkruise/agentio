@@ -22,17 +22,18 @@ import (
 	"strings"
 	"sync"
 
+	protocol "github.com/openkruise/agentio/extensions/epe/pkg/filters/httpcallout"
 	"github.com/openkruise/agentio/test/fixtures/httpcallout"
 )
 
 // The fixture records what crossed each real HTTP hop. Tests read observations
 // through port-forwarding, independently of the gateway under test.
 type calloutObservation struct {
-	RequestID     string            `json:"requestId"`
-	Events        []json.RawMessage `json:"events"`
-	OriginCalls   int               `json:"originCalls"`
-	OriginBody    string            `json:"originBody"`
-	OriginHeaders http.Header       `json:"originHeaders"`
+	RequestID     string                `json:"requestId"`
+	Invocations   []protocol.Invocation `json:"invocations"`
+	OriginCalls   int                   `json:"originCalls"`
+	OriginBody    string                `json:"originBody"`
+	OriginHeaders http.Header           `json:"originHeaders"`
 }
 
 type calloutFixture struct {
@@ -52,7 +53,7 @@ func newCalloutFixture() *calloutFixture {
 		transport:    map[string]*calloutConnection{},
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/", &httpcallout.Handler{Observe: func(r *http.Request, raw json.RawMessage) {
+	mux.Handle("/", &httpcallout.Handler{Observe: func(r *http.Request, inv protocol.Invocation) {
 		name := r.URL.Query().Get("case")
 		if name == "" {
 			return
@@ -64,9 +65,9 @@ func newCalloutFixture() *calloutFixture {
 		if id != observation.RequestID {
 			// The E2E retries requests while the gateway config converges.
 			observation.RequestID = id
-			observation.Events = nil
+			observation.Invocations = nil
 		}
-		observation.Events = append(observation.Events, raw)
+		observation.Invocations = append(observation.Invocations, inv)
 	}})
 	mux.HandleFunc("POST /origin/{name}", f.origin)
 	mux.HandleFunc("GET /observations/{name}", func(w http.ResponseWriter, r *http.Request) {

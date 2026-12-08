@@ -111,7 +111,7 @@ type StreamInfo struct {
 	Error string
 }
 
-// CalloutID correlates independently delivered events for one rule on this stream.
+// CalloutID correlates request and response POSTs for one rule on this stream.
 func (s *StreamInfo) CalloutID(unit UnitID) string {
 	if id := s.calloutIDs[unit]; id != "" {
 		return id

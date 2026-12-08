@@ -81,14 +81,8 @@ for case in cases:
     record = dict(case=case, exit_code=result.returncode, rounds=rows)
     records.append(record)
     (out / 'summary.json').write_text(json.dumps(records, indent=2) + '\n')
-    operations = 0
     for row in rows:
         r, t = row['result'], row['transport']
-        operations += r['operations']
-        if not r['errors']:
-            posted = t['http2_requests'] if case['protocol'] == 'http2' else t['http1_requests']
-            if posted != 2 * operations:
-                raise RuntimeError(f'Expected {2 * operations} header/body event POSTs, got {posted}: {logpath}')
         print(case['name'], row['round'], round(r['ops_per_second'], 1),
               'p99', round(r['p99_ms'], 1), 'errors', r['errors'],
               'connections', t['peak_connections'], 'refused', t['refused_streams'], flush=True)

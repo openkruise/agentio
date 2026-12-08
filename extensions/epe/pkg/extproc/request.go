@@ -205,12 +205,7 @@ func (s *Server) requestHeadersResponse(
 		}
 	}
 	if bodyAvailable && reqHeadersRes.NeedsBody() {
-		bodyResult, err := s.eng.EvalRequestBody(
-			ctx,
-			state.stream,
-			reqHeadersRes,
-			filter.Body{Complete: true, EndOfStream: true},
-		)
+		bodyResult, err := s.eng.EvalRequestBody(ctx, state.stream, reqHeadersRes, filter.Body{Complete: true})
 		if err != nil {
 			return nil, err
 		}
@@ -285,14 +280,13 @@ func (s *Server) HandleResponseHeaders(
 		Status:              responseStatus,
 		Headers:             respHeaders,
 		EarlierHeaderValues: earlier,
-		EndOfStream:         headers.GetEndOfStream(),
 	}
 	// End-of-stream response headers are the complete bodyless response. Satisfy
 	// any NeedBody action inline because no response-body message will follow.
 	var evalOpts []engine.ResponseOption
 	isConnect := strings.EqualFold(state.stream.Request.Method, "CONNECT")
 	if headers.GetEndOfStream() && !isConnect {
-		evalOpts = append(evalOpts, engine.WithAvailableResponseBody(filter.Body{Complete: true, EndOfStream: true}))
+		evalOpts = append(evalOpts, engine.WithAvailableResponseBody(filter.Body{Complete: true}))
 	}
 	// Dispatch only to subscribed pairs within the request walk's response scope.
 	respHeadersRes, evalErr := s.eng.EvalResponseHeaders(

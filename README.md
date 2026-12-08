@@ -34,6 +34,8 @@ Install Agentio, enroll a workload, and apply your first traffic policy with the
 
 Inspect the policies published for a Pod and its bound Sandboxes and trace an HTTP request using the [read-only policy workbench](docs/design/policy-admin-workbench.md).
 
+Connect external processors, HTTP webhooks, or custom credential services as described in [Egress gateway extensions](docs/concepts/egress-gateway-extensions.md).
+
 ## License & Attribution
 
 Agentio is licensed under the [Apache License 2.0](LICENSE). Copyright 2026 The Kruise Authors.

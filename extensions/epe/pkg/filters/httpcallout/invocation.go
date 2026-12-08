@@ -15,122 +15,121 @@ package httpcallout
 
 import (
 	"cmp"
-	"maps"
+	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
-	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
-	ext "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
-	"google.golang.org/protobuf/types/known/structpb"
-
-	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
+	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 )
 
-func requestHeaders(req httpreq.HTTPRequest, cfg HeadersConfig) *ext.HttpHeaders {
-	headers := &core.HeaderMap{}
-	for _, field := range []struct {
-		name  string
-		value string
-	}{
-		{":method", req.Method},
-		{":scheme", req.Scheme},
-		{":authority", cmp.Or(req.Headers[":authority"], req.Headers["host"])},
-		{":path", req.Headers[":path"]},
-	} {
-		if field.value != "" {
-			appendHeader(headers, field.name, field.value)
+// buildRequestInvocation renders the enabled request phase.
+func buildRequestInvocation(cfg Config, st *filter.Stream, body filter.Body) (Invocation, error) {
+	phase := *cfg.Request
+	payload, err := collectedBody(cfg, phase, body, "request")
+	if err != nil {
+		return Invocation{}, err
+	}
+	caller, source := callerContexts(st.Caller.Subject)
+	return Invocation{
+		Version: ProtocolVersion,
+		Phase:   PhaseRequest,
+		Subject: caller,
+		Source:  source,
+		Request: &HTTPRequest{
+			Method:    st.Request.Method,
+			Scheme:    st.Request.Scheme,
+			Authority: cmp.Or(st.Request.Headers[":authority"], st.Request.Headers["host"]),
+			Path:      st.Request.Headers[":path"],
+			Headers:   forwardedHeaders(phase.Headers, st.Request.Headers, st.Request.EarlierHeaderValues),
+			Body:      payload,
+		},
+	}, nil
+}
+
+// buildResponseInvocation renders the upstream response and original caller context.
+func buildResponseInvocation(cfg Config, st *filter.Stream, body filter.Body) (Invocation, error) {
+	phase := *cfg.Response
+	payload, err := collectedBody(cfg, phase, body, "response")
+	if err != nil {
+		return Invocation{}, err
+	}
+	caller, source := callerContexts(st.Caller.Subject)
+	return Invocation{
+		Version: ProtocolVersion,
+		Phase:   PhaseResponse,
+		Subject: caller,
+		Source:  source,
+		Response: &HTTPResponse{
+			StatusCode: st.Response.Status,
+			Headers:    forwardedHeaders(phase.Headers, st.Response.Headers, st.Response.EarlierHeaderValues),
+			Body:       payload,
+		},
+	}, nil
+}
+
+func callerContexts(s subject.Subject) (SubjectContext, SourceContext) {
+	var caller SubjectContext
+	workload := s.Workload
+	if workload.Namespace != "" || workload.Name != "" || len(workload.Labels) > 0 {
+		caller.Workload = &WorkloadContext{
+			Namespace: workload.Namespace,
+			Name:      workload.Name,
+			Labels:    workload.Labels,
 		}
 	}
-	appendOrdinaryHeaders(headers, cfg, req.Headers, req.EarlierHeaderValues)
-	return &ext.HttpHeaders{Headers: headers, EndOfStream: req.EndOfStream}
-}
-
-func responseHeaders(resp httpreq.HTTPResponse, cfg HeadersConfig) *ext.HttpHeaders {
-	headers := &core.HeaderMap{}
-	if resp.Status != 0 {
-		appendHeader(headers, ":status", strconv.Itoa(resp.Status))
+	if s.Sandbox != nil && s.Sandbox.UID != "" {
+		caller.Sandbox = &SandboxContext{UID: s.Sandbox.UID}
 	}
-	appendOrdinaryHeaders(headers, cfg, resp.Headers, resp.EarlierHeaderValues)
-	return &ext.HttpHeaders{Headers: headers, EndOfStream: resp.EndOfStream}
+	return caller, SourceContext{Address: workload.IP}
 }
 
-func appendHeader(out *core.HeaderMap, key, value string) {
-	out.Headers = append(out.Headers, &core.HeaderValue{Key: key, RawValue: []byte(value)})
-}
-
-// Values for a repeated name retain their original order.
-func appendOrdinaryHeaders(
-	out *core.HeaderMap,
-	cfg HeadersConfig,
-	values map[string]string,
-	earlier map[string][]string,
-) {
-	var names []string
+// forwardedHeaders returns an owned map of the ordinary headers selected for this phase.
+func forwardedHeaders(cfg HeadersConfig, headers map[string]string, earlier map[string][]string) map[string][]string {
 	switch cfg.Mode {
 	case HeaderModeAllowlist:
-		names = cfg.Allowlist
+		out := make(map[string][]string, len(cfg.Allowlist))
+		for _, name := range cfg.Allowlist {
+			if value, found := headers[name]; found {
+				out[name] = slices.Concat(earlier[name], []string{value})
+			}
+		}
+		return out
 	case HeaderModeAll, HeaderModeDenylist:
-		names = slices.Sorted(maps.Keys(values))
+		out := make(map[string][]string, len(headers))
+		for name, value := range headers {
+			if !strings.HasPrefix(name, ":") {
+				out[name] = slices.Concat(earlier[name], []string{value})
+			}
+		}
+		for _, name := range cfg.Denylist {
+			delete(out, name)
+		}
+		return out
 	default:
-		return
-	}
-	denied := make(map[string]struct{}, len(cfg.Denylist))
-	for _, key := range cfg.Denylist {
-		denied[key] = struct{}{}
-	}
-	for _, key := range names {
-		if _, excluded := denied[key]; excluded || strings.HasPrefix(key, ":") {
-			continue
-		}
-		last, present := values[key]
-		if !present {
-			continue
-		}
-		for _, v := range earlier[key] {
-			appendHeader(out, key, v)
-		}
-		appendHeader(out, key, last)
+		// none, including an unset mode that never reached Effective.
+		return nil
 	}
 }
 
-// callerMetadata exposes the public workload, sandbox and source fields.
-func callerMetadata(caller subject.Subject) (*core.Metadata, error) {
-	workload := map[string]any{}
-	if caller.Workload.Name != "" {
-		workload["name"] = caller.Workload.Name
-	}
-	if caller.Workload.Namespace != "" {
-		workload["namespace"] = caller.Workload.Namespace
-	}
-	if len(caller.Workload.Labels) != 0 {
-		labels := make(map[string]any, len(caller.Workload.Labels))
-		for k, v := range caller.Workload.Labels {
-			labels[k] = v
-		}
-		workload["labels"] = labels
-	}
-	subjectFields := map[string]any{}
-	if len(workload) != 0 {
-		subjectFields["workload"] = workload
-	}
-	if caller.Sandbox != nil && caller.Sandbox.UID != "" {
-		subjectFields["sandbox"] = map[string]any{"uid": caller.Sandbox.UID}
-	}
-	fields := map[string]any{}
-	if len(subjectFields) != 0 {
-		fields["subject"] = subjectFields
-	}
-	if caller.Workload.IP != "" {
-		fields["source"] = map[string]any{"address": caller.Workload.IP}
-	}
-	if len(fields) == 0 {
+// collectedBody validates the full body before EPE discloses it to the webhook.
+func collectedBody(cfg Config, phase PhaseConfig, body filter.Body, direction string) (*Body, error) {
+	if !phase.Body {
 		return nil, nil
 	}
-	m, err := structpb.NewStruct(fields)
-	if err != nil {
-		return nil, err
+	if !body.Complete {
+		return nil, fmt.Errorf("callout %s body is incomplete", direction)
 	}
-	return &core.Metadata{FilterMetadata: map[string]*structpb.Struct{"agentio.callout": m}}, nil
+	limit := phase.MaxBodyBytes
+	if limit == 0 {
+		limit = cfg.MaxBodyBytes
+	}
+	if int64(len(body.Bytes)) > limit {
+		return nil, fmt.Errorf("callout %s body is %d bytes, over the %d byte limit", direction, len(body.Bytes), limit)
+	}
+	payload := Body(body.Bytes)
+	if payload == nil {
+		payload = Body{}
+	}
+	return &payload, nil
 }

@@ -19,13 +19,13 @@ go test -v ./bench/epe/callout -run '^TestEnvoy(E2E|CalloutEvents)$' \
 For a kind test Pod with Envoy installed, copy in the Linux test binary built for the Pod's architecture and run:
 
 ```sh
-/tmp/callout.test -test.v -test.run '^TestEnvoyCalloutEvents$' -envoy-binary /usr/local/bin/envoy
-/tmp/callout.test -test.v -test.run '^TestEnvoyCalloutEvents$' -envoy-binary /usr/local/bin/envoy -callout-http2
+/tmp/callout.test -test.v -test.run '^TestEnvoyCalloutPhases$' -envoy-binary /usr/local/bin/envoy
+/tmp/callout.test -test.v -test.run '^TestEnvoyCalloutPhases$' -envoy-binary /usr/local/bin/envoy -callout-http2
 ```
 
 The test starts a dedicated Envoy listener, EPE ext_proc server, HTTPCallout endpoint and HTTP origin on ephemeral loopback ports. EPE policy projection, buffering and mutations use production code. The fixture uses a static policy resolver and sets workload identity through Envoy filter state. The integration tests skip when both Envoy flags are omitted.
 
-`TestEnvoyCalloutEvents` checks all four ProtoJSON events on one exchange, a shared outer `X-Request-ID`, caller metadata, binary body transport, and header and body mutations in both directions. It also checks that a request-header denial stops all later events and keeps the request from the origin. `TestEnvoyE2E` covers failure policies, endpoint modes, event counts and same-provider recovery.
+`TestEnvoyCalloutPhases` checks the request and response POSTs, their shared `X-Request-ID`, caller metadata, binary bodies, and bidirectional header and body mutations. It also verifies that a denial keeps the request from reaching the origin. `TestEnvoyE2E` covers failure policies and same-provider recovery.
 
 ## Performance and stability
 
@@ -38,7 +38,7 @@ go test -v ./bench/epe/callout -run '^TestEnvoyLoad$' -timeout 15m -args \
   -callout-rounds 10 -callout-body 1024
 ```
 
-Each round must complete all requests, validate every expected response and observe the expected event POST count. The baseline sends none. A header-only operation sends one. A successful body-enabled operation with a nonempty body sends one header and one body POST for the direction under test. `RESULT` JSON records throughput, latency, error counts, per-second counts, post-GC heap, goroutines, FDs and active callouts. Heap samples include measurement arrays retained for reporting; compare rounds with identical sizes. A round has a 10-minute safety deadline; deadline expiry fails instead of reporting a partial run as success. Body sizes are 0..1 MiB, with the fixture policy limit set to 2 MiB.
+Each round must complete all requests, validate every expected response and observe the expected POST count. The baseline sends zero. Each enabled direction sends one POST when it reaches the callout, including when body collection is enabled. `RESULT` JSON records throughput, latency, error counts, per-second counts, post-GC heap, goroutines, FDs and active callouts. Heap samples include measurement arrays retained for reporting; compare rounds with identical sizes. A round has a 10-minute safety deadline; deadline expiry fails instead of reporting a partial run as success. Body sizes are 0..1 MiB, with the fixture policy limit set to 2 MiB.
 
 `-callout-path` selects `/request/<mode>/<open|closed>`, `/response/<mode>/<open|closed>` or `/headers/<mode>/<open|closed>`. `/baseline` keeps Envoy and EPE but resolves no callout rule. Load validation supports unchanged echo bodies with HTTP 200, or an expected non-200 status via `-callout-status` (e.g. 500 for fault/fail-closed). Mutation and custom-response contents are checked by e2e, not the load mode.
 
@@ -62,7 +62,7 @@ for phase in headers request; do
 done
 ```
 
-Without that flag, `headers.mode: none` hides ordinary headers. The `/headers/` route sends one `request_headers` event with pseudo-headers and available caller context.
+Without that flag, `headers.mode: none` hides ordinary headers. The `/headers/` route sends one request invocation with the request target and available caller context.
 
 ## Isolated EPE measurements
 

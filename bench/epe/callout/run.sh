@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 image=${ENVOY_IMAGE:-envoyproxy/envoy:v1.39.4}
 export GOMAXPROCS=${GOMAXPROCS:-4}
 mkdir -p results
-./callout.test -test.v -test.run '^TestEnvoy(E2E|CalloutEvents)$' -envoy-image "$image" > results/e2e.log 2>&1
+./callout.test -test.v -test.run '^TestEnvoy(E2E|CalloutPhases)$' -envoy-image "$image" > results/e2e.log 2>&1
 run() {
   local name=$1
   shift

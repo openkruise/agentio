@@ -278,7 +278,7 @@ Each entry reuses the provider's timeout, failure mode, TLS, connection pool, an
 
 Additional processors see mutations already committed by EPE, including any injected credentials, and may modify that request further. Their decisions do not re-enter EPE policy evaluation. Only grant this capability to trusted services.
 
-For a runnable Go service and a comparison with policy-scoped HTTPCallout, see [Develop an additional external processor](../development/additional-ext-proc-server.md).
+For a runnable Go service, see [Develop an additional external processor](../development/additional-ext-proc-server.md). For help choosing an integration, see [Egress gateway extensions](../concepts/egress-gateway-extensions.md).
 
 ## Egress gateway settings
 

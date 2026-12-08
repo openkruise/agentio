@@ -16,7 +16,7 @@ The shared decoder warns about unknown fields and rejects invalid enum names, du
 
 Environment defaults use the ordinary name `agentio-default-credential-provider`, which ConfigMaps may redefine. Adding only HTTPCallout providers preserves this credential provider and its default selection. No environment provider is generated when `IDENTITY_PROVIDER_URL` is empty. Omitting `defaultProviders` inherits the lower layer's selection; `defaultProviders: {credentialProvider: ""}` (or `defaultProviders: {}`) clears it. A missing or wrong-type selected default fails at call time; there is no fallback to another provider. TLS material or call failures likewise do not change the selected provider.
 
-An `httpCallout` provider owns its URL, timeout, TLS settings, protocol selection and connection pool. EPE posts one Envoy v3 `ProcessingRequest` as ProtoJSON and expects HTTP 200 with a `ProcessingResponse`. The process-wide `HTTP_CALLOUT_MAX_RESPONSE_BYTES` limit applies to each encoded reply (default 1 MiB). Configure audit webhooks in the SecurityProfile audit actions.
+An `httpCallout` provider owns its URL, timeout, TLS settings, protocol selection and connection pool. EPE posts one JSON `Invocation` per enabled direction and expects HTTP 200 with a JSON `Decision`. The process-wide `HTTP_CALLOUT_MAX_RESPONSE_BYTES` limit applies to each encoded decision (default 1 MiB). Configure audit webhooks in the SecurityProfile audit actions.
 
 ## HTTPCallout transport
 
@@ -47,7 +47,7 @@ extensionProviders:
 | `connectionPool.idleTimeout` | `90s` | Positive duration after which an idle connection closes. |
 | `http2.maxConcurrentStreams` | 32 | Maximum concurrent outbound HTTP/2 calls per connection, further limited by the peer's SETTINGS. Positive integer up to 2,147,483,647. Additional connections open when needed, up to the pool cap. |
 
-`http2` may accompany `AUTO` or `HTTP2`. With `AUTO`, HTTP/2 settings apply only to connections that negotiate h2. HTTP/1.1 and HTTP/2 use the same POST and ProtoJSON contract. Each event has its own reply and timeout.
+`http2` may accompany `AUTO` or `HTTP2`; its presence with `HTTP1` is invalid. With `AUTO`, HTTP/2 settings apply only to connections that negotiate h2. Existing configurations without these fields preserve protocol selection: cleartext HTTP/1.1 and HTTPS ALPN. HTTPCallout still exchanges JSON Invocation/Decision messages over either protocol; it is not gRPC.
 
 A new HTTP/2 connection processes peer SETTINGS before admitting the first request, avoiding speculative streams that exceed a low server limit. The provider's `timeout` covers waiting for pool capacity, connection establishment, SETTINGS synchronization and the response body. It defaults to 500ms when omitted.
 
@@ -59,7 +59,7 @@ Choose `HTTP2` when the configured endpoint supports it and multiplexing is desi
 
 ### Sizing the connection pool
 
-Size the pool using event POSTs per second to that provider on one EPE process. A matched rule can send one to four POSTs per original exchange, depending on the enabled directions, body events and early termination. Estimate occupied capacity from the mean time a POST holds a connection or stream, including network and body transfer.
+Use per-provider callout RPS on one EPE process when sizing the pool, rather than total ingress RPS across replicas. A request can invoke a provider in multiple phases, and only requests matching the callout policy contribute to that provider's load. Estimate occupied capacity from the mean time a call holds a connection or stream, including network and body transfer, before adding headroom for bursts and tail latency:
 
 ```text
 concurrent calls ≈ callout RPS × mean occupied time in seconds
@@ -315,7 +315,7 @@ Invalid TLS flag combinations, unreadable initial certificate/key files, or an i
 
 The cache environment variables configure every credential provider, whether registered by the environment defaults or AgentioConfig. Providers retain independent caches with the same limits. Cache settings are read at startup and require a restart to change; they are not part of AgentioConfig.
 
-`HTTP_CALLOUT_MAX_RESPONSE_BYTES` bounds the encoded `ProcessingResponse` read by each HTTPCallout client. It defaults to `1048576` bytes (1 MiB); non-positive or invalid values use that default. The client reads the setting once at initialization, so changing it in a deployment requires restarting EPE. It does not affect credential lookups or the rule's `maxBodyBytes` disclosure limit. Each SecurityProfile callout uses this client limit.
+`HTTP_CALLOUT_MAX_RESPONSE_BYTES` bounds the Decision response read by each HTTPCallout client. It defaults to `1048576` bytes (1 MiB); non-positive or invalid values use that default. The client reads the setting once at initialization, so changing it in a deployment requires restarting EPE. It does not affect credential lookups or the rule's `maxBodyBytes` disclosure limit. Each SecurityProfile callout uses this client limit.
 
 EPE shares `agentiod`'s Kubernetes client limits: `AGENTIO_KUBERNETES_API_QPS=80` and `AGENTIO_KUBERNETES_API_BURST=160`. These limits also apply to synchronous Sandbox metadata lookups. Ordinary workloads without a matching Sandbox still require an API lookup on each request; size these limits for that traffic. Workload SecurityProfile bindings do not remove the separate Sandbox metadata lookup.
 

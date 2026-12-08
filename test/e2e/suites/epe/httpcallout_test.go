@@ -75,12 +75,12 @@ func TestHTTPCalloutFixture(t *testing.T) {
 		}
 		return nil
 	})
-	for _, event := range []string{"request_headers", "request_body", "response_headers", "response_body"} {
+	for _, phase := range []string{"request", "response"} {
 		for _, mode := range []string{"continue", "mutate", "respond", "status", "malformed", "oversize", "delay"} {
-			t.Run(event+"/"+mode, func(t *testing.T) {
-				payload := fmt.Sprintf(`{%q:{}}`, event)
-				if strings.HasSuffix(event, "_body") {
-					payload = fmt.Sprintf(`{%q:{"body":"b3JpZ2luYWw=","end_of_stream":true}}`, event)
+			t.Run(phase+"/"+mode, func(t *testing.T) {
+				payload := `{"version":"0.1","phase":"request","request":{"method":"POST","bodyBase64":"b3JpZ2luYWw="}}`
+				if phase == "response" {
+					payload = `{"version":"0.1","phase":"response","response":{"statusCode":200,"bodyBase64":"b3JpZ2luYWw="}}`
 				}
 				path, status := "/"+mode, 200
 				if mode == "delay" {
@@ -107,16 +107,15 @@ func TestHTTPCalloutFixture(t *testing.T) {
 					}
 					return
 				}
-				want := fmt.Sprintf(`{%q:{}}`, event)
+				want := `{"version":"0.1"}`
 				if mode == "mutate" {
-					mutation := `"header_mutation":{"set_headers":[{"header":{"key":"x-callout-verdict","raw_value":"Y2xlYW4="},"append_action":"OVERWRITE_IF_EXISTS_OR_ADD"}]}`
-					if strings.HasSuffix(event, "_body") {
-						mutation = `"body_mutation":{"body":"Y2hhbmdlZCBieSBjYWxsb3V0"}`
-					}
-					want = fmt.Sprintf(`{%q:{"response":{%s}}}`, event, mutation)
+					want = fmt.Sprintf(
+						`{"version":"0.1",%q:{"headers":[{"operation":"set","name":"x-callout-verdict","value":"clean"}],"bodyBase64":"Y2hhbmdlZCBieSBjYWxsb3V0"}}`,
+						phase,
+					)
 				}
 				if mode == "respond" {
-					want = `{"immediate_response":{"status":{"code":"Forbidden"},"body":"YmxvY2tlZCBieSBjYWxsb3V0"}}`
+					want = `{"version":"0.1","action":"respond","response":{"statusCode":403,"bodyBase64":"YmxvY2tlZCBieSBjYWxsb3V0"}}`
 				}
 				var actual, expected any
 				if err := json.Unmarshal([]byte(body), &actual); err != nil {
@@ -140,7 +139,7 @@ func TestHTTPCalloutFixture(t *testing.T) {
 	if err := json.Unmarshal([]byte(request(t, "/stats", "", 200)), &stats); err != nil {
 		t.Fatal(err)
 	}
-	if stats.Calls != 28 || stats.Active != 0 || stats.Canceled != 0 {
+	if stats.Calls != 14 || stats.Active != 0 || stats.Canceled != 0 {
 		t.Fatalf("unexpected stats: %+v", stats)
 	}
 }

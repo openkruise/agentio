@@ -15,21 +15,17 @@
 package securityprofile
 
 import (
+	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
-	"strings"
+	"slices"
 	"sync/atomic"
 	"testing"
 
-	ext "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
-	"google.golang.org/protobuf/encoding/protojson"
-
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/extensions/epe/pkg/extensionprovider"
-
+	"github.com/openkruise/agentio/extensions/epe/pkg/filters/httpcallout"
 	"github.com/openkruise/agentio/extensions/epe/pkg/testing/enginetest"
 )
 
@@ -38,60 +34,41 @@ func TestScenario_HTTPCalloutPublicAPI(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			var calls atomic.Int32
 			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var event ext.ProcessingRequest
-				payload, err := io.ReadAll(r.Body)
-				if err != nil {
+				var inv httpcallout.Invocation
+				if err := json.NewDecoder(r.Body).Decode(&inv); err != nil {
 					t.Error(err)
+					w.WriteHeader(400)
 					return
 				}
-				if err := protojson.Unmarshal(payload, &event); err != nil {
-					t.Error(err)
-					w.WriteHeader(http.StatusBadRequest)
-					return
+				calls.Add(1)
+				if r.Header.Get("X-Request-ID") == "" {
+					t.Error("missing X-Request-ID")
 				}
-				n := calls.Add(1)
-				var name string
-				var headers *ext.HttpHeaders
-				var expected map[string][]string
-				switch n {
-				case 1:
-					name, headers = "request_headers", event.GetRequestHeaders()
-					expected = map[string][]string{"x-id": {"first", "", "123"}}
-				case 2:
-					name = "request_body"
-					if body := event.GetRequestBody(); body == nil || string(body.Body) != "abc" || !body.EndOfStream {
-						t.Errorf("request body = %v", body)
+				if inv.Phase == httpcallout.PhaseRequest {
+					if inv.Request == nil || inv.Request.Body == nil ||
+						!slices.Equal(*inv.Request.Body, []byte{0xff, 'b', 'c'}) ||
+						!slices.Equal(inv.Request.Headers["x-id"], []string{"first", "", "123"}) ||
+						len(inv.Request.Headers) != 1 {
+						t.Errorf("request disclosure = %+v", inv.Request)
 					}
-				case 3:
-					name, headers = "response_headers", event.GetResponseHeaders()
-					expected = map[string][]string{"www-authenticate": {"Basic", "Bearer"}}
-				case 4:
-					name = "response_body"
-					if body := event.GetResponseBody(); body == nil || string(body.Body) != "12345" ||
-						!body.EndOfStream {
-						t.Errorf("response body = %v", body)
+					if _, err := fmt.Fprint(
+						w,
+						`{"version":"0.1","action":"continue","request":{"headers":[{"operation":"set","name":"x-scanned","value":"yes"}]}}`,
+					); err != nil {
+						t.Error(err)
 					}
-				default:
-					t.Errorf("unexpected call %d", n)
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				response := "{}"
-				if expected != nil {
-					ordinary := map[string][]string{}
-					for _, h := range headers.GetHeaders().GetHeaders() {
-						if !strings.HasPrefix(h.Key, ":") {
-							ordinary[h.Key] = append(ordinary[h.Key], string(h.RawValue))
-						}
+				} else {
+					if inv.Request != nil || inv.Response == nil || inv.Response.Body == nil ||
+						string(*inv.Response.Body) != "12345" || inv.Response.Headers["set-cookie"] != nil ||
+						!slices.Equal(inv.Response.Headers["www-authenticate"], []string{"Basic", "Bearer"}) {
+						t.Errorf("response disclosure = %+v request=%+v", inv.Response, inv.Request)
 					}
-					if !reflect.DeepEqual(ordinary, expected) {
-						t.Errorf("%s ordinary headers = %v, want %v", name, ordinary, expected)
+					if _, err := fmt.Fprint(
+						w,
+						`{"version":"0.1","action":"continue","response":{"headers":[{"operation":"set","name":"x-scanned","value":"yes"}]}}`,
+					); err != nil {
+						t.Error(err)
 					}
-					response = `{"response":{"header_mutation":{"set_headers":[{"header":{"key":"x-scanned","raw_value":"eWVz"}}]}}}`
-				}
-				w.Header().Set("Content-Type", "application/json")
-				if _, err := fmt.Fprintf(w, `{"%s":%s}`, name, response); err != nil {
-					t.Error(err)
 				}
 			}))
 			defer endpoint.Close()
@@ -145,7 +122,7 @@ metadata:
 					Header("x-id", "").
 					Header("x-id", "123").
 					Header("authorization", "secret").
-					Body([]byte("abc")).
+					Body([]byte{0xff, 'b', 'c'}).
 					ResponseHeaders(200).
 					ResponseHeader("set-cookie", "secret").
 					ResponseHeader("www-authenticate", "Basic").
@@ -154,7 +131,7 @@ metadata:
 			)
 			v.RequireHeader(t, "x-scanned", "yes")
 			v.RequireResponseHeader(t, "x-scanned", "yes")
-			if calls.Load() != 4 {
+			if calls.Load() != 2 {
 				t.Fatalf("calls=%d", calls.Load())
 			}
 		})

@@ -14,142 +14,269 @@
 package httpcallout
 
 import (
-	"bytes"
+	"reflect"
 	"strings"
 	"testing"
-
-	ext "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
-	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 )
 
-// The JSON documents are the same replies a webhook sends over HTTP.
-func decodeReply(t *testing.T, raw string) *ext.ProcessingResponse {
-	t.Helper()
-	reply := new(ext.ProcessingResponse)
-	if err := protojson.Unmarshal([]byte(raw), reply); err != nil {
-		t.Fatal(err)
-	}
-	return reply
-}
-
-func headerEvent(request bool) *ext.ProcessingRequest {
-	if request {
-		return &ext.ProcessingRequest{
-			Request: &ext.ProcessingRequest_RequestHeaders{RequestHeaders: &ext.HttpHeaders{}},
-		}
-	}
-	return &ext.ProcessingRequest{Request: &ext.ProcessingRequest_ResponseHeaders{ResponseHeaders: &ext.HttpHeaders{}}}
-}
-
-func TestResponseHeaderMutations(t *testing.T) {
-	reply := decodeReply(t, `{"response_headers":{"response":{"header_mutation":{
-        "remove_headers":["X-Old"],
-        "set_headers":[{"header":{"key":":status","raw_value":"MjAy"}},
-                       {"header":{"key":"X-R","raw_value":"MQ=="}},
-                       {"header":{"key":"X-R","raw_value":"Mg=="},"append":true}]
-    }}}}`)
-	got, err := processingAction(headerEvent(false), reply)
-	want := filter.Continue(filter.Mutation{
-		HeaderOps: []filter.HeaderOp{
-			{Kind: filter.HeaderRemove, Name: "x-old"},
-			{Kind: filter.HeaderSet, Name: "x-r", Value: "1"},
-			{Kind: filter.HeaderAdd, Name: "x-r", Value: "2"},
-		},
-		StatusCode: new(202),
-	})
-	if err != nil || !got.Equal(want) {
-		t.Fatalf("got %v, error %v", got, err)
-	}
-}
-
-func TestBodyMutation(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		mutation string
-		want     []byte
-	}{
-		{"binary", `{"body":"AP8="}`, []byte{0, 255}},
-		{"empty", `{"body":""}`, []byte{}},
-		{"clear", `{"clear_body":true}`, []byte{}},
-		{"unchanged", `{"clear_body":false}`, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			resp := decodeReply(t, `{"request_body":{"response":{"body_mutation":`+tc.mutation+`}}}`)
-			act, err := processingAction(requestBodyEvent(), resp)
-			if err != nil || act.Kind() != filter.KindContinue {
-				t.Fatal(act, err)
+func TestDecisionActionContinueWithoutMutations(t *testing.T) {
+	for _, phase := range []Phase{PhaseRequest, PhaseResponse} {
+		t.Run(string(phase), func(t *testing.T) {
+			act, err := decisionAction(phase, Decision{
+				Version: ProtocolVersion,
+				Action:  actionPtr(ActionContinue),
+			})
+			if err != nil {
+				t.Fatalf("decisionAction: %v", err)
 			}
-			mutations := act.Mutations()
-			if tc.want == nil {
-				if len(mutations) != 0 {
-					t.Fatal(mutations)
-				}
-				return
-			}
-			if len(mutations) != 1 || mutations[0].Body == nil || !bytes.Equal(mutations[0].Body, tc.want) {
-				t.Fatalf("body mutations: %v", mutations)
+			if !act.Equal(filter.Continue()) {
+				t.Fatalf("action = %#v, want a bare Continue", act)
 			}
 		})
 	}
 }
 
-func TestImmediateResponseFromAnyEvent(t *testing.T) {
-	reply := decodeReply(
-		t,
-		`{"immediate_response":{"status":{"code":"Forbidden"},"body":"AP8=","details":"blocked","headers":{"set_headers":[{"header":{"key":"X-Note","raw_value":"eA=="}}]}}}`,
-	)
-	events := []*ext.ProcessingRequest{headerEvent(true), headerEvent(false), requestBodyEvent(),
-		{Request: &ext.ProcessingRequest_ResponseBody{ResponseBody: &ext.HttpBody{}}}}
-	for _, e := range events {
-		got, err := processingAction(e, reply)
-		want := filter.Stop(
-			filter.Reply{
-				Status:    403,
-				Body:      []byte{0, 255},
-				Details:   "blocked",
-				HeaderOps: []filter.HeaderOp{{Kind: filter.HeaderSet, Name: "x-note", Value: "x"}},
-			},
-		)
-		if err != nil || !got.Equal(want) {
-			t.Fatal(got, err)
-		}
+// TestDecisionActionEmptyMutationObjectIsStillANoOp pins that an object carrying
+// no operations and no body produces no mutation, rather than an empty one the
+// engine would fold for nothing.
+func TestDecisionActionEmptyMutationObjectIsStillANoOp(t *testing.T) {
+	act, err := decisionAction(PhaseRequest, Decision{
+		Version: ProtocolVersion,
+		Action:  actionPtr(ActionContinue),
+		Request: &RequestMutation{},
+	})
+	if err != nil {
+		t.Fatalf("decisionAction: %v", err)
+	}
+	if !act.Equal(filter.Continue()) {
+		t.Fatalf("action = %#v, want a bare Continue", act)
 	}
 }
 
-func TestUnsupportedProcessingResponses(t *testing.T) {
+func TestDecisionActionRequestContinueMutates(t *testing.T) {
+	value := "true"
+	body := Body(`{"input":"rewritten"}`)
+	act, err := decisionAction(PhaseRequest, Decision{
+		Version: ProtocolVersion,
+		Action:  actionPtr(ActionContinue),
+		Request: &RequestMutation{
+			Headers: []HeaderMutation{
+				{Operation: HeaderSet, Name: "X-Reviewed", Value: &value},
+				{Operation: HeaderAppend, Name: "X-Trace", Value: &value},
+				{Operation: HeaderRemove, Name: "X-Internal"},
+			},
+			Body: &body,
+		},
+	})
+	if err != nil {
+		t.Fatalf("decisionAction: %v", err)
+	}
+	want := filter.Continue(filter.Mutation{
+		HeaderOps: []filter.HeaderOp{
+			// Names arrive in whatever case the remote chose; folding happens
+			// here, because Decision.Validate cannot rewrite its own receiver.
+			{Kind: filter.HeaderSet, Name: "x-reviewed", Value: "true"},
+			{Kind: filter.HeaderAdd, Name: "x-trace", Value: "true"},
+			{Kind: filter.HeaderRemove, Name: "x-internal"},
+		},
+		Body: []byte(body),
+	})
+	if !act.Equal(want) {
+		t.Fatalf("action = %#v, want %#v", act.Mutations(), want.Mutations())
+	}
+}
+
+// TestDecisionActionBodyPointerSemantics pins nil vs empty: filter.Mutation.Body
+// uses the same contract, so an omitted body must not become a clear.
+func TestDecisionActionBodyPointerSemantics(t *testing.T) {
+	value := "x"
+	t.Run("omitted body leaves the message unchanged", func(t *testing.T) {
+		act, err := decisionAction(PhaseRequest, Decision{
+			Version: ProtocolVersion,
+			Action:  actionPtr(ActionContinue),
+			Request: &RequestMutation{Headers: []HeaderMutation{{Operation: HeaderSet, Name: "x-a", Value: &value}}},
+		})
+		if err != nil {
+			t.Fatalf("decisionAction: %v", err)
+		}
+		if got := act.Mutations()[0].Body; got != nil {
+			t.Fatalf("body = %#v, want nil meaning unchanged", got)
+		}
+	})
+
+	t.Run("empty body clears it", func(t *testing.T) {
+		empty := Body("")
+		act, err := decisionAction(PhaseRequest, Decision{
+			Version: ProtocolVersion,
+			Action:  actionPtr(ActionContinue),
+			Request: &RequestMutation{Body: &empty},
+		})
+		if err != nil {
+			t.Fatalf("decisionAction: %v", err)
+		}
+		got := act.Mutations()[0].Body
+		if got == nil || len(got) != 0 {
+			t.Fatalf("body = %#v, want a non-nil empty slice meaning replace", got)
+		}
+	})
+}
+
+func TestDecisionActionResponseContinueCarriesStatus(t *testing.T) {
+	status := 418
+	value := "demo"
+	act, err := decisionAction(PhaseResponse, Decision{
+		Version: ProtocolVersion,
+		Action:  actionPtr(ActionContinue),
+		Response: &ResponseMutation{
+			StatusCode: &status,
+			Headers:    []HeaderMutation{{Operation: HeaderSet, Name: "X-Reviewed", Value: &value}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("decisionAction: %v", err)
+	}
+	mutations := act.Mutations()
+	if len(mutations) != 1 {
+		t.Fatalf("mutations = %#v, want exactly one", mutations)
+	}
+	if mutations[0].StatusCode == nil || *mutations[0].StatusCode != status {
+		t.Fatalf("status = %#v, want %d", mutations[0].StatusCode, status)
+	}
+	want := []filter.HeaderOp{{Kind: filter.HeaderSet, Name: "x-reviewed", Value: "demo"}}
+	if !reflect.DeepEqual(mutations[0].HeaderOps, want) {
+		t.Fatalf("header ops = %#v, want %#v", mutations[0].HeaderOps, want)
+	}
+}
+
+// TestDecisionActionStatusOnlyResponseContinue pins that a lone status override
+// is a real mutation, not a no-op.
+func TestDecisionActionStatusOnlyResponseContinue(t *testing.T) {
+	status := 503
+	act, err := decisionAction(PhaseResponse, Decision{
+		Version:  ProtocolVersion,
+		Action:   actionPtr(ActionContinue),
+		Response: &ResponseMutation{StatusCode: &status},
+	})
+	if err != nil {
+		t.Fatalf("decisionAction: %v", err)
+	}
+	if len(act.Mutations()) != 1 || act.Mutations()[0].StatusCode == nil {
+		t.Fatalf("mutations = %#v, want one carrying the status", act.Mutations())
+	}
+}
+
+// TestDecisionActionRespondStopsWithTheReason is the reason path: Reason is the
+// only audit channel a respond decision has, and it lands in Reply.Details,
+// which feeds RESPONSE_CODE_DETAILS.
+func TestDecisionActionRespondStopsWithTheReason(t *testing.T) {
+	status := 403
+	contentType := "application/json"
+	body := Body(`{"error":"denied"}`)
+
+	for _, phase := range []Phase{PhaseRequest, PhaseResponse} {
+		t.Run(string(phase), func(t *testing.T) {
+			act, err := decisionAction(phase, Decision{
+				Version: ProtocolVersion,
+				Action:  actionPtr(ActionRespond),
+				Reason:  "secret detected in prompt",
+				Response: &ResponseMutation{
+					StatusCode: &status,
+					Headers:    []HeaderMutation{{Operation: HeaderSet, Name: "Content-Type", Value: &contentType}},
+					Body:       &body,
+				},
+			})
+			if err != nil {
+				t.Fatalf("decisionAction: %v", err)
+			}
+			if act.Kind() != filter.KindStop {
+				t.Fatalf("kind = %v, want KindStop", act.Kind())
+			}
+			reply, stopping := act.Reply()
+			if !stopping {
+				t.Fatal("KindStop action carried no reply")
+			}
+			want := filter.Reply{
+				Status:    403,
+				HeaderOps: []filter.HeaderOp{{Kind: filter.HeaderSet, Name: "content-type", Value: "application/json"}},
+				Body:      []byte(body),
+				Details:   "secret detected in prompt",
+			}
+			if !reflect.DeepEqual(reply, want) {
+				t.Fatalf("reply = %#v, want %#v", reply, want)
+			}
+			if len(act.Mutations()) != 0 {
+				t.Fatalf("a Stop action carried mutations: %#v", act.Mutations())
+			}
+		})
+	}
+}
+
+func TestDecisionActionRespondWithoutOptionalFields(t *testing.T) {
+	status := 429
+	act, err := decisionAction(PhaseRequest, Decision{
+		Version:  ProtocolVersion,
+		Action:   actionPtr(ActionRespond),
+		Response: &ResponseMutation{StatusCode: &status},
+	})
+	if err != nil {
+		t.Fatalf("decisionAction: %v", err)
+	}
+	reply, _ := act.Reply()
+	if !reflect.DeepEqual(reply, filter.Reply{Status: 429}) {
+		t.Fatalf("reply = %#v, want only a status", reply)
+	}
+}
+
+func TestDecisionActionRejectsUntranslatableDecisions(t *testing.T) {
+	value := "v"
 	for _, tc := range []struct {
-		name  string
-		event *ext.ProcessingRequest
-		raw   string
+		name     string
+		phase    Phase
+		decision Decision
+		wantErr  string
 	}{
-		{"empty", headerEvent(true), `{}`},
-		{"wrong direction", headerEvent(true), `{"response_headers":{}}`},
-		{"wrong stage", requestBodyEvent(), `{"request_headers":{}}`},
-		{"mode override", headerEvent(true), `{"request_headers":{},"mode_override":{}}`},
-		{"response metadata", headerEvent(true), `{"request_headers":{},"dynamic_metadata":{}}`},
-		{"trailers", headerEvent(true), `{"request_headers":{"response":{"trailers":{}}}}`},
-		{"route", headerEvent(true), `{"request_headers":{"response":{"clear_route_cache":true}}}`},
-		{"replace", headerEvent(true), `{"request_headers":{"response":{"status":"CONTINUE_AND_REPLACE"}}}`},
-		{"body at headers", headerEvent(true), `{"request_headers":{"response":{"body_mutation":{"body":"eA=="}}}}`},
-		{"headers at body", requestBodyEvent(), `{"request_body":{"response":{"header_mutation":{"remove_headers":["x-r"]}}}}`},
-		{"request status", headerEvent(true), `{"request_headers":{"response":{"header_mutation":{"set_headers":[{"header":{"key":":status","raw_value":"MjAy"}}]}}}}`},
-		{"invalid status", headerEvent(false), `{"response_headers":{"response":{"header_mutation":{"set_headers":[{"header":{"key":":status","raw_value":"OTk5"}}]}}}}`},
-		{"routing", headerEvent(true), `{"request_headers":{"response":{"header_mutation":{"remove_headers":["host"]}}}}`},
-		{"reserved", headerEvent(true), `{"request_headers":{"response":{"header_mutation":{"set_headers":[{"header":{"key":"x-envoy-test"}}]}}}}`},
-		{"framing", headerEvent(true), `{"request_headers":{"response":{"header_mutation":{"set_headers":[{"header":{"key":"content-length","raw_value":"MQ=="}}]}}}}`},
-		{"control byte", headerEvent(true), `{"request_headers":{"response":{"header_mutation":{"set_headers":[{"header":{"key":"x-r","raw_value":"DQ=="}}]}}}}`},
-		{"text header", headerEvent(true), `{"request_headers":{"response":{"header_mutation":{"set_headers":[{"header":{"key":"x-r","value":"plain"}}]}}}}`},
-		{"conditional set", headerEvent(true), `{"request_headers":{"response":{"header_mutation":{"set_headers":[{"header":{"key":"x-r"},"append_action":"ADD_IF_ABSENT"}]}}}}`},
-		{"immediate remove", headerEvent(false), `{"immediate_response":{"status":{"code":"Forbidden"},"headers":{"remove_headers":["x-old"]}}}`},
-		{"immediate grpc", headerEvent(false), `{"immediate_response":{"status":{"code":"Forbidden"},"grpc_status":{}}}`},
-		{"immediate no status", headerEvent(false), `{"immediate_response":{}}`},
-		{"immediate details", headerEvent(false), `{"immediate_response":{"status":{"code":"Forbidden"},"details":"` + strings.Repeat("x", 257) + `"}}`},
+		{
+			name:     "respond without a response",
+			phase:    PhaseRequest,
+			decision: Decision{Action: actionPtr(ActionRespond)},
+			wantErr:  "response",
+		},
+		{
+			name:     "respond without a status",
+			phase:    PhaseRequest,
+			decision: Decision{Action: actionPtr(ActionRespond), Response: &ResponseMutation{}},
+			wantErr:  "status",
+		},
+		{
+			name:     "unknown action",
+			phase:    PhaseRequest,
+			decision: Decision{Action: actionPtr(Action("allow"))},
+			wantErr:  "action",
+		},
+		{
+			name:     "unknown phase",
+			phase:    Phase("trailers"),
+			decision: Decision{Action: actionPtr(ActionContinue)},
+			wantErr:  "phase",
+		},
+		{
+			name:  "unknown header operation",
+			phase: PhaseRequest,
+			decision: Decision{
+				Action: actionPtr(ActionContinue),
+				Request: &RequestMutation{Headers: []HeaderMutation{
+					{Operation: HeaderOperation("replace"), Name: "x-a", Value: &value},
+				}},
+			},
+			wantErr: "operation",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := processingAction(tc.event, decodeReply(t, tc.raw)); err == nil {
-				t.Fatalf("accepted %s", tc.raw)
+			if _, err := decisionAction(tc.phase, tc.decision); err == nil ||
+				!strings.Contains(strings.ToLower(err.Error()), tc.wantErr) {
+				t.Fatalf("error = %v, want one containing %q", err, tc.wantErr)
 			}
 		})
 	}
