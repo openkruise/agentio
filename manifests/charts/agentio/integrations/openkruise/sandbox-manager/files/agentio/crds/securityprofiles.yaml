@@ -551,8 +551,9 @@ spec:
                                       description: |-
                                         Enabled buffers and sends the complete body when true. The callout then
                                         runs after buffering, instead of at the headers phase. Defaults to false.
-                                        The POST includes the full body as bodyBase64, including an empty body.
-                                        The original bytes must fit within MaxBytes.
+                                        An empty body is valid. Bodies must be valid UTF-8 and fit within
+                                        MaxBytes; they are never truncated. In the response phase, only the
+                                        response body is sent.
                                       type: boolean
                                     maxBytes:
                                       default: 1048576
@@ -574,16 +575,15 @@ spec:
                                     enabled:
                                       default: false
                                       description: |-
-                                        Enabled forwards ordinary HTTP headers, including Content-Type. Defaults
-                                        to false. When false, Filter has no effect. The request method, scheme,
-                                        authority and path, or the response status code, are always sent for
-                                        their respective phase.
+                                        Enabled sends headers when true. Defaults to false. When false, Filter
+                                        has no effect. Request metadata such as authority, path, and content
+                                        type remains part of the invocation regardless of this setting.
                                       type: boolean
                                     filter:
                                       description: |-
-                                        Filter selects ordinary headers when Enabled is true. Omission sends all
-                                        ordinary headers, including credentials and cookies. When present,
-                                        exactly one non-empty list must be set.
+                                        Filter selects the headers sent when Enabled is true. Omission sends
+                                        every header, including credentials and cookies. When present, exactly
+                                        one non-empty list must be set; an empty filter is invalid.
                                       properties:
                                         allowList:
                                           description: AllowList names the only headers
@@ -613,8 +613,8 @@ spec:
                               type: object
                             response:
                               description: |-
-                                Response enables a callout on the upstream response. The response
-                                is the only HTTP message in this phase's invocation.
+                                Response enables a callout on the upstream response. Its invocation
+                                includes request correlation metadata, but no request headers or body.
                               properties:
                                 body:
                                   description: Body controls body disclosure. Omission
@@ -625,8 +625,9 @@ spec:
                                       description: |-
                                         Enabled buffers and sends the complete body when true. The callout then
                                         runs after buffering, instead of at the headers phase. Defaults to false.
-                                        The POST includes the full body as bodyBase64, including an empty body.
-                                        The original bytes must fit within MaxBytes.
+                                        An empty body is valid. Bodies must be valid UTF-8 and fit within
+                                        MaxBytes; they are never truncated. In the response phase, only the
+                                        response body is sent.
                                       type: boolean
                                     maxBytes:
                                       default: 1048576
@@ -648,16 +649,15 @@ spec:
                                     enabled:
                                       default: false
                                       description: |-
-                                        Enabled forwards ordinary HTTP headers, including Content-Type. Defaults
-                                        to false. When false, Filter has no effect. The request method, scheme,
-                                        authority and path, or the response status code, are always sent for
-                                        their respective phase.
+                                        Enabled sends headers when true. Defaults to false. When false, Filter
+                                        has no effect. Request metadata such as authority, path, and content
+                                        type remains part of the invocation regardless of this setting.
                                       type: boolean
                                     filter:
                                       description: |-
-                                        Filter selects ordinary headers when Enabled is true. Omission sends all
-                                        ordinary headers, including credentials and cookies. When present,
-                                        exactly one non-empty list must be set.
+                                        Filter selects the headers sent when Enabled is true. Omission sends
+                                        every header, including credentials and cookies. When present, exactly
+                                        one non-empty list must be set; an empty filter is invalid.
                                       properties:
                                         allowList:
                                           description: AllowList names the only headers

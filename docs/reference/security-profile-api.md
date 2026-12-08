@@ -1257,8 +1257,8 @@ Request enables a callout before the request is forwarded upstream.
 <td>object</td>
 <td>
 
-Response enables a callout on the upstream response. The response
-is the only HTTP message in this phase's invocation.
+Response enables a callout on the upstream response. Its invocation
+includes request correlation metadata, but no request headers or body.
 
 </td>
 <td>false</td>
@@ -1355,8 +1355,9 @@ Body controls body disclosure. Omission disables body disclosure.
 
 Enabled buffers and sends the complete body when true. The callout then
 runs after buffering, instead of at the headers phase. Defaults to false.
-The POST includes the full body as bodyBase64, including an empty body.
-The original bytes must fit within MaxBytes.
+An empty body is valid. Bodies must be valid UTF-8 and fit within
+MaxBytes; they are never truncated. In the response phase, only the
+response body is sent.
 
 <i>Default</i>: false<br/>
 </td>
@@ -1402,10 +1403,9 @@ Headers controls header disclosure. Omission disables header disclosure.
 <td>boolean</td>
 <td>
 
-Enabled forwards ordinary HTTP headers, including Content-Type. Defaults
-to false. When false, Filter has no effect. The request method, scheme,
-authority and path, or the response status code, are always sent for
-their respective phase.
+Enabled sends headers when true. Defaults to false. When false, Filter
+has no effect. Request metadata such as authority, path, and content
+type remains part of the invocation regardless of this setting.
 
 <i>Default</i>: false<br/>
 </td>
@@ -1416,9 +1416,9 @@ their respective phase.
 <td>object</td>
 <td>
 
-Filter selects ordinary headers when Enabled is true. Omission sends all
-ordinary headers, including credentials and cookies. When present,
-exactly one non-empty list must be set.
+Filter selects the headers sent when Enabled is true. Omission sends
+every header, including credentials and cookies. When present, exactly
+one non-empty list must be set; an empty filter is invalid.
 
 </td>
 <td>false</td>
@@ -1428,9 +1428,9 @@ exactly one non-empty list must be set.
 
 ### GlobalSecurityProfile.spec.rules[].actions.httpCallout.request.headers.filter
 
-Filter selects ordinary headers when Enabled is true. Omission sends all
-ordinary headers, including credentials and cookies. When present,
-exactly one non-empty list must be set.
+Filter selects the headers sent when Enabled is true. Omission sends
+every header, including credentials and cookies. When present, exactly
+one non-empty list must be set; an empty filter is invalid.
 
 <table>
 <thead>
@@ -1468,8 +1468,8 @@ Credentials are sent unless explicitly excluded.
 
 ### GlobalSecurityProfile.spec.rules[].actions.httpCallout.response
 
-Response enables a callout on the upstream response. The response
-is the only HTTP message in this phase's invocation.
+Response enables a callout on the upstream response. Its invocation
+includes request correlation metadata, but no request headers or body.
 
 <table>
 <thead>
@@ -1525,8 +1525,9 @@ Body controls body disclosure. Omission disables body disclosure.
 
 Enabled buffers and sends the complete body when true. The callout then
 runs after buffering, instead of at the headers phase. Defaults to false.
-The POST includes the full body as bodyBase64, including an empty body.
-The original bytes must fit within MaxBytes.
+An empty body is valid. Bodies must be valid UTF-8 and fit within
+MaxBytes; they are never truncated. In the response phase, only the
+response body is sent.
 
 <i>Default</i>: false<br/>
 </td>
@@ -1572,10 +1573,9 @@ Headers controls header disclosure. Omission disables header disclosure.
 <td>boolean</td>
 <td>
 
-Enabled forwards ordinary HTTP headers, including Content-Type. Defaults
-to false. When false, Filter has no effect. The request method, scheme,
-authority and path, or the response status code, are always sent for
-their respective phase.
+Enabled sends headers when true. Defaults to false. When false, Filter
+has no effect. Request metadata such as authority, path, and content
+type remains part of the invocation regardless of this setting.
 
 <i>Default</i>: false<br/>
 </td>
@@ -1586,9 +1586,9 @@ their respective phase.
 <td>object</td>
 <td>
 
-Filter selects ordinary headers when Enabled is true. Omission sends all
-ordinary headers, including credentials and cookies. When present,
-exactly one non-empty list must be set.
+Filter selects the headers sent when Enabled is true. Omission sends
+every header, including credentials and cookies. When present, exactly
+one non-empty list must be set; an empty filter is invalid.
 
 </td>
 <td>false</td>
@@ -1598,9 +1598,9 @@ exactly one non-empty list must be set.
 
 ### GlobalSecurityProfile.spec.rules[].actions.httpCallout.response.headers.filter
 
-Filter selects ordinary headers when Enabled is true. Omission sends all
-ordinary headers, including credentials and cookies. When present,
-exactly one non-empty list must be set.
+Filter selects the headers sent when Enabled is true. Omission sends
+every header, including credentials and cookies. When present, exactly
+one non-empty list must be set; an empty filter is invalid.
 
 <table>
 <thead>
@@ -4346,8 +4346,8 @@ Request enables a callout before the request is forwarded upstream.
 <td>object</td>
 <td>
 
-Response enables a callout on the upstream response. The response
-is the only HTTP message in this phase's invocation.
+Response enables a callout on the upstream response. Its invocation
+includes request correlation metadata, but no request headers or body.
 
 </td>
 <td>false</td>
@@ -4444,8 +4444,9 @@ Body controls body disclosure. Omission disables body disclosure.
 
 Enabled buffers and sends the complete body when true. The callout then
 runs after buffering, instead of at the headers phase. Defaults to false.
-The POST includes the full body as bodyBase64, including an empty body.
-The original bytes must fit within MaxBytes.
+An empty body is valid. Bodies must be valid UTF-8 and fit within
+MaxBytes; they are never truncated. In the response phase, only the
+response body is sent.
 
 <i>Default</i>: false<br/>
 </td>
@@ -4491,10 +4492,9 @@ Headers controls header disclosure. Omission disables header disclosure.
 <td>boolean</td>
 <td>
 
-Enabled forwards ordinary HTTP headers, including Content-Type. Defaults
-to false. When false, Filter has no effect. The request method, scheme,
-authority and path, or the response status code, are always sent for
-their respective phase.
+Enabled sends headers when true. Defaults to false. When false, Filter
+has no effect. Request metadata such as authority, path, and content
+type remains part of the invocation regardless of this setting.
 
 <i>Default</i>: false<br/>
 </td>
@@ -4505,9 +4505,9 @@ their respective phase.
 <td>object</td>
 <td>
 
-Filter selects ordinary headers when Enabled is true. Omission sends all
-ordinary headers, including credentials and cookies. When present,
-exactly one non-empty list must be set.
+Filter selects the headers sent when Enabled is true. Omission sends
+every header, including credentials and cookies. When present, exactly
+one non-empty list must be set; an empty filter is invalid.
 
 </td>
 <td>false</td>
@@ -4517,9 +4517,9 @@ exactly one non-empty list must be set.
 
 ### SecurityProfile.spec.rules[].actions.httpCallout.request.headers.filter
 
-Filter selects ordinary headers when Enabled is true. Omission sends all
-ordinary headers, including credentials and cookies. When present,
-exactly one non-empty list must be set.
+Filter selects the headers sent when Enabled is true. Omission sends
+every header, including credentials and cookies. When present, exactly
+one non-empty list must be set; an empty filter is invalid.
 
 <table>
 <thead>
@@ -4557,8 +4557,8 @@ Credentials are sent unless explicitly excluded.
 
 ### SecurityProfile.spec.rules[].actions.httpCallout.response
 
-Response enables a callout on the upstream response. The response
-is the only HTTP message in this phase's invocation.
+Response enables a callout on the upstream response. Its invocation
+includes request correlation metadata, but no request headers or body.
 
 <table>
 <thead>
@@ -4614,8 +4614,9 @@ Body controls body disclosure. Omission disables body disclosure.
 
 Enabled buffers and sends the complete body when true. The callout then
 runs after buffering, instead of at the headers phase. Defaults to false.
-The POST includes the full body as bodyBase64, including an empty body.
-The original bytes must fit within MaxBytes.
+An empty body is valid. Bodies must be valid UTF-8 and fit within
+MaxBytes; they are never truncated. In the response phase, only the
+response body is sent.
 
 <i>Default</i>: false<br/>
 </td>
@@ -4661,10 +4662,9 @@ Headers controls header disclosure. Omission disables header disclosure.
 <td>boolean</td>
 <td>
 
-Enabled forwards ordinary HTTP headers, including Content-Type. Defaults
-to false. When false, Filter has no effect. The request method, scheme,
-authority and path, or the response status code, are always sent for
-their respective phase.
+Enabled sends headers when true. Defaults to false. When false, Filter
+has no effect. Request metadata such as authority, path, and content
+type remains part of the invocation regardless of this setting.
 
 <i>Default</i>: false<br/>
 </td>
@@ -4675,9 +4675,9 @@ their respective phase.
 <td>object</td>
 <td>
 
-Filter selects ordinary headers when Enabled is true. Omission sends all
-ordinary headers, including credentials and cookies. When present,
-exactly one non-empty list must be set.
+Filter selects the headers sent when Enabled is true. Omission sends
+every header, including credentials and cookies. When present, exactly
+one non-empty list must be set; an empty filter is invalid.
 
 </td>
 <td>false</td>
@@ -4687,9 +4687,9 @@ exactly one non-empty list must be set.
 
 ### SecurityProfile.spec.rules[].actions.httpCallout.response.headers.filter
 
-Filter selects ordinary headers when Enabled is true. Omission sends all
-ordinary headers, including credentials and cookies. When present,
-exactly one non-empty list must be set.
+Filter selects the headers sent when Enabled is true. Omission sends
+every header, including credentials and cookies. When present, exactly
+one non-empty list must be set; an empty filter is invalid.
 
 <table>
 <thead>
