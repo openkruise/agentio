@@ -6,7 +6,7 @@ HTTPCallout 0.1 is the HTTP JSON contract between EPE and an HTTPCallout webhook
 
 EPE sends a POST to the configured provider URL with `Content-Type: application/json` and `Accept: application/json`. The body is one JSON `Invocation`. The webhook returns HTTP 200 with one JSON `Decision`.
 
-EPE sends one invocation per matched rule and enabled direction that the exchange reaches. The outer `X-Request-ID` carries the request's `x-request-id` as received by EPE. If the request header is absent or empty, EPE generates a UUID for the first callout. All callout POSTs for the exchange share this value. Multiple rules can send POSTs with the same ID, and separate exchanges can arrive with the same request ID. Process each POST as a separate invocation. The original `x-request-id` appears in `request.headers` according to the rule's header disclosure settings. If the webhook stores state across POSTs, give it an expiry because the exchange can end before the response invocation.
+EPE sends one invocation per matched rule and enabled direction that the exchange reaches. When EPE receives the request headers, it records the incoming `x-request-id` for the exchange or generates a UUID if the header is absent or empty. The outer `X-Request-ID` carries that value. All callout POSTs for the exchange share this value. Multiple rules can send POSTs with the same ID, and separate exchanges can arrive with the same request ID. Process each POST as a separate invocation. The original `x-request-id` appears in `request.headers` according to the rule's header disclosure settings. If the webhook stores state across POSTs, give it an expiry because the exchange can end before the response invocation.
 
 ## Invocation
 

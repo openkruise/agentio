@@ -139,11 +139,7 @@ func (f *Filter) callout(ctx context.Context, st *filter.Stream, inv Invocation)
 		return filter.Action{}, fmt.Errorf("callout client is not configured")
 	}
 	phase := inv.Phase()
-	requestID := st.RequestID
-	if requestID == "" {
-		requestID = st.Info.StreamID()
-	}
-	decision, err := f.client.Call(ctx, f.cfg.Provider, requestID, inv)
+	decision, err := f.client.Call(ctx, f.cfg.Provider, st.Info.RequestID, inv)
 	if err != nil {
 		// Wrapping names the phase for the log; the client already scrubbed the
 		// endpoint out, and the client never sees this text because the

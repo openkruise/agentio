@@ -17,8 +17,6 @@ import (
 	"context"
 	"net/netip"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 // Disposition is both the engine's per-walk control-flow verdict and the
@@ -94,7 +92,8 @@ type AuthorizationDecision struct {
 
 // StreamInfo accumulates observations for the stream-end loggers.
 type StreamInfo struct {
-	streamID      string
+	// RequestID is the incoming request ID or a UUID assigned to the stream.
+	RequestID     string
 	Matched       []UnitRecord
 	Filters       []FilterRecord
 	Authorization *AuthorizationDecision
@@ -109,14 +108,6 @@ type StreamInfo struct {
 	Outcome Disposition
 	// Error records the failure that resolved the stream, when one did.
 	Error string
-}
-
-// StreamID returns the UUID generated on first use for this stream.
-func (s *StreamInfo) StreamID() string {
-	if s.streamID == "" {
-		s.streamID = uuid.NewString()
-	}
-	return s.streamID
 }
 
 // NewStreamInfo builds an empty info for one stream.
