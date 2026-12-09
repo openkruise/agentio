@@ -36,7 +36,7 @@ var maxResponseBytes = env.Register("HTTP_CALLOUT_MAX_RESPONSE_BYTES", defaultMa
 // Client performs one callout. Implementations must not retry: a retry would
 // double a side effect the callout may have already taken.
 type Client interface {
-	Call(ctx context.Context, provider string, inv Invocation) (Decision, error)
+	Call(ctx context.Context, provider, id string, inv Invocation) (Decision, error)
 }
 
 // Deps carries what the filter needs from wiring. Client is shared across all
@@ -76,7 +76,7 @@ func NewHTTPClient(providers HTTPDoer) *HTTPClient {
 // text: the same hygiene tokentransform's blockReply documents. The endpoint is
 // operator configuration and the response body is third-party text, and the
 // caller reading the resulting deny is untrusted.
-func (c *HTTPClient) Call(ctx context.Context, provider string, inv Invocation) (Decision, error) {
+func (c *HTTPClient) Call(ctx context.Context, provider, id string, inv Invocation) (Decision, error) {
 	payload, err := json.Marshal(inv)
 	if err != nil {
 		return Decision{}, fmt.Errorf("marshal callout invocation: %w", err)
@@ -85,6 +85,7 @@ func (c *HTTPClient) Call(ctx context.Context, provider string, inv Invocation) 
 	resp, err := c.providers.Do(ctx, provider, http.MethodPost, http.Header{
 		"Content-Type": {"application/json"},
 		"Accept":       {"application/json"},
+		"X-Request-Id": {id},
 	}, bytes.NewReader(payload))
 	if err != nil {
 		return Decision{}, fmt.Errorf("callout request failed: %w", scrubURL(err))
@@ -92,7 +93,7 @@ func (c *HTTPClient) Call(ctx context.Context, provider string, inv Invocation) 
 	// Drain a little so the connection can be reused, then close.
 	defer httpclient.DrainForReuse(resp)
 
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+	if resp.StatusCode != http.StatusOK {
 		return Decision{}, fmt.Errorf("callout endpoint returned status %d", resp.StatusCode)
 	}
 
@@ -112,7 +113,9 @@ func (c *HTTPClient) Call(ctx context.Context, provider string, inv Invocation) 
 	}
 
 	var decision Decision
-	if err := json.Unmarshal(raw, &decision); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decision); err != nil || decoder.Decode(new(any)) != io.EOF {
 		// The remote's body is not quoted: it is third-party text on a path that
 		// ends in a client-visible deny.
 		return Decision{}, errors.New("callout response is not a valid decision document")

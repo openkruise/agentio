@@ -15,6 +15,7 @@
 package callout
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -27,6 +28,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -56,6 +58,7 @@ var (
 	)
 	loadStatus      = flag.Int("callout-status", 200, "expected HTTP status during load")
 	envoyImage      = flag.String("envoy-image", "", "opt in to Linux Docker host-network e2e with this Envoy image")
+	envoyBinary     = flag.String("envoy-binary", "", "run this installed Envoy binary directly for integration tests")
 	loadRequests    = flag.Int("callout-requests", 10000, "requests per load round")
 	loadConcurrency = flag.Int("callout-concurrency", 32, "concurrent HTTP requests")
 	loadRate        = flag.Int("callout-rate", 0, "offered requests/second; zero is closed loop")
@@ -81,15 +84,19 @@ type fixture struct {
 }
 
 func newFixture(t *testing.T) *fixture {
-	return newFixtureWithEndpoints(t, "", "")
+	return newFixtureWithEndpoints(t, "", "", nil)
 }
 
-func newFixtureWithEndpoints(t *testing.T, endpointURL, upstreamURL string) *fixture {
+func newFixtureWithEndpoints(
+	t *testing.T,
+	endpointURL, upstreamURL string,
+	observe func(*http.Request, httpcallout.Invocation),
+) *fixture {
 	t.Helper()
-	if *envoyImage == "" {
-		t.Skip("set -envoy-image to run real Envoy e2e on Linux Docker")
+	if *envoyImage == "" && *envoyBinary == "" {
+		t.Skip("set -envoy-image or -envoy-binary to run real Envoy e2e")
 	}
-	f := &fixture{handler: &calloutfixture.Handler{}, client: &http.Client{Timeout: 10 * time.Second}}
+	f := &fixture{handler: &calloutfixture.Handler{Observe: observe}, client: &http.Client{Timeout: 10 * time.Second}}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.MaxIdleConns, tr.MaxIdleConnsPerHost = 512, 256
 	f.client.Transport = tr
@@ -118,6 +125,9 @@ func newFixtureWithEndpoints(t *testing.T, endpointURL, upstreamURL string) *fix
 			w.Header().Set("x-upstream", "reached")
 			if v := r.Header.Get("x-callout-verdict"); v != "" {
 				w.Header().Set("x-request-verdict", v)
+			}
+			if r.URL.Path == "/both/mutate/closed" {
+				body = append([]byte("origin:"), body...)
 			}
 			if _, err := w.Write(body); err != nil {
 				t.Logf("upstream response interrupted: %v", err)
@@ -162,21 +172,21 @@ func newFixtureWithEndpoints(t *testing.T, endpointURL, upstreamURL string) *fix
 		headerMode = "all"
 	}
 	policies := map[string][]any{}
-	for _, phase := range []string{"request", "response", "headers"} {
+	for _, phase := range []string{"request", "response", "headers", "both"} {
 		for _, mode := range modes {
 			for _, policy := range []string{"open", "closed"} {
 				direction := phase
 				if phase == "headers" {
 					direction = "request"
 				}
-				payload := fmt.Sprintf(
-					`{"provider":%q,%q:{"body":%t,"headers":{"mode":%q}},"maxBodyBytes":2097152,"failOpen":%t}`,
-					mode,
-					direction,
-					phase != "headers",
-					headerMode,
-					policy == "open",
-				)
+				phaseConfig := fmt.Sprintf(`{"body":%t,"headers":{"mode":%q}}`, phase != "headers", headerMode)
+				directions := fmt.Sprintf(`%q:%s`, direction, phaseConfig)
+				if phase == "both" {
+					phaseConfig = `{"body":true,"headers":{"mode":"allowlist","allowlist":["content-type","x-upstream"]}}`
+					directions = fmt.Sprintf(`"request":%s,"response":%s`, phaseConfig, phaseConfig)
+				}
+				payload := fmt.Sprintf(`{"provider":%q,%s,"maxBodyBytes":2097152,"failOpen":%t}`,
+					mode, directions, policy == "open")
 				cfgs, errs := filter.Project(regs, map[string]json.RawMessage{regs[0].Name: json.RawMessage(payload)})
 				if errs[0] != nil {
 					t.Fatal(errs[0])
@@ -242,21 +252,7 @@ func newFixtureWithEndpoints(t *testing.T, endpointURL, upstreamURL string) *fix
 	if err := proxy.Close(); err != nil {
 		t.Fatal(err)
 	}
-	name := fmt.Sprintf("callout-test-%d-%d", os.Getpid(), port)
-	out, err := exec.Command("docker", "run", "-d", "--rm", "--network", "host", "--name", name, "-v", configPath+":/etc/envoy/envoy.yaml:ro", *envoyImage, "-c", "/etc/envoy/envoy.yaml", "--concurrency", "2", "--log-level", "error").
-		CombinedOutput()
-	if err != nil {
-		t.Fatalf("start Envoy: %v: %s", err, out)
-	}
-	t.Cleanup(func() {
-		if t.Failed() {
-			out, err := exec.Command("docker", "logs", name).CombinedOutput()
-			t.Logf("Envoy logs (error=%v): %s", err, out)
-		}
-		if out, err := exec.Command("docker", "rm", "-f", name).CombinedOutput(); err != nil {
-			t.Errorf("remove Envoy: %v: %s", err, out)
-		}
-	})
+	startEnvoy(t, configPath, port)
 	ready := false
 	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
 		resp, err := f.client.Get(f.url + "/baseline")
@@ -276,6 +272,135 @@ func newFixtureWithEndpoints(t *testing.T, endpointURL, upstreamURL string) *fix
 		t.Fatal("Envoy did not become ready")
 	}
 	return f
+}
+
+func startEnvoy(t *testing.T, configPath string, port int) {
+	t.Helper()
+	if *envoyBinary != "" {
+		cmd := exec.CommandContext(
+			t.Context(),
+			*envoyBinary,
+			"-c",
+			configPath,
+			"--disable-hot-restart",
+			"--concurrency",
+			"2",
+			"--log-level",
+			"warn",
+		)
+		var logs bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &logs, &logs
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := cmd.Wait(); t.Failed() {
+				t.Logf("Envoy exited: %v\n%s", err, &logs)
+			}
+		})
+		return
+	}
+	name := fmt.Sprintf("callout-test-%d-%d", os.Getpid(), port)
+	out, err := exec.Command("docker", "run", "-d", "--rm", "--network", "host", "--name", name, "-v", configPath+":/etc/envoy/envoy.yaml:ro", *envoyImage, "-c", "/etc/envoy/envoy.yaml", "--concurrency", "2", "--log-level", "error").
+		CombinedOutput()
+	if err != nil {
+		t.Fatalf("start Envoy: %v: %s", err, out)
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			out, err := exec.Command("docker", "logs", name).CombinedOutput()
+			t.Logf("Envoy logs (error=%v): %s", err, out)
+		}
+		if out, err := exec.Command("docker", "rm", "-f", name).CombinedOutput(); err != nil {
+			t.Errorf("remove Envoy: %v: %s", err, out)
+		}
+	})
+}
+
+func TestEnvoyCalloutPhases(t *testing.T) {
+	type observedCall struct {
+		id  string
+		inv httpcallout.Invocation
+	}
+	calls := make(chan observedCall, 8)
+	f := newFixtureWithEndpoints(t, "", "", func(r *http.Request, inv httpcallout.Invocation) {
+		calls <- observedCall{r.Header.Get("X-Request-ID"), inv}
+	})
+	original := []byte{0, 0xff, 'a'}
+	previousID := ""
+	for _, tc := range []struct {
+		name        string
+		path        string
+		status      int
+		phases      []httpcallout.Phase
+		collectBody bool
+	}{
+		{"mutate", "/both/mutate/closed", 200, []httpcallout.Phase{httpcallout.PhaseRequest, httpcallout.PhaseResponse}, true},
+		{"deny-body", "/both/respond/closed", 403, []httpcallout.Phase{httpcallout.PhaseRequest}, true},
+		{"deny-headers", "/headers/respond/closed", 403, []httpcallout.Phase{httpcallout.PhaseRequest}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := f.upstream.Load()
+			resp, err := f.client.Post(f.url+tc.path, "application/octet-stream", bytes.NewReader(original))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			closeBody(t, resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != tc.status || len(calls) != len(tc.phases) {
+				t.Fatalf(
+					"HTTP %d body %q, POSTs=%d, want HTTP %d and %v",
+					resp.StatusCode,
+					body,
+					len(calls),
+					tc.status,
+					tc.phases,
+				)
+			}
+			var id string
+			for i, phase := range tc.phases {
+				call := <-calls
+				if i == 0 {
+					id = call.id
+				}
+				if id == "" || id == previousID || call.id != id {
+					t.Fatalf("%s X-Request-ID = %q, exchange ID = %q, previous = %q", phase, call.id, id, previousID)
+				}
+				inv := call.inv
+				if inv.Phase() != phase {
+					t.Fatalf("invocation = %+v, want %s invocation", inv, phase)
+				}
+				if w := inv.Subject.Workload; w == nil || w.Name != "bench" || w.Namespace != "default" {
+					t.Fatalf("%s workload = %+v", phase, w)
+				}
+				if phase == httpcallout.PhaseRequest {
+					if inv.Response != nil || inv.Request == nil || (inv.Request.Body != nil) != tc.collectBody {
+						t.Fatalf("request invocation = %+v", inv)
+					}
+					if tc.collectBody && (!bytes.Equal(*inv.Request.Body, original) ||
+						!slices.Equal(inv.Request.Headers["content-type"], []string{"application/octet-stream"})) {
+						t.Fatalf("request must carry the original body and content type together: %+v", inv.Request)
+					}
+				} else if inv.Request != nil || inv.Response == nil || inv.Response.Body == nil ||
+					string(*inv.Response.Body) != "origin:changed by callout" ||
+					!slices.Equal(inv.Response.Headers["x-upstream"], []string{"reached"}) {
+					t.Fatalf("response must carry only the upstream headers and body: %+v", inv)
+				}
+			}
+			previousID = id
+			if tc.status == 200 {
+				if string(body) != "changed by callout" || resp.Header.Get("x-request-verdict") != "clean" ||
+					resp.Header.Get("x-callout-verdict") != "clean" || f.upstream.Load()-before != 1 {
+					t.Fatalf("mutations: headers=%v body=%q upstream=%d", resp.Header, body, f.upstream.Load()-before)
+				}
+			} else if string(body) != "blocked by callout" || f.upstream.Load() != before {
+				t.Fatalf("denial: body=%q upstream=%d", body, f.upstream.Load()-before)
+			}
+		})
+	}
 }
 
 func TestEnvoyE2E(t *testing.T) {
@@ -307,8 +432,9 @@ func TestEnvoyE2E(t *testing.T) {
 					if resp.StatusCode != want {
 						t.Fatalf("status=%d want=%d body=%s", resp.StatusCode, want, body)
 					}
-					if delta := f.handler.Calls.Load() - beforeCalls; delta != 1 {
-						t.Fatalf("callout attempts=%d, want exactly one (no bypass/retry)", delta)
+					wantCalls := int64(1)
+					if delta := f.handler.Calls.Load() - beforeCalls; delta != wantCalls {
+						t.Fatalf("callout events=%d, want %d", delta, wantCalls)
 					}
 					upstreamCalls := int64(1)
 					if phase == "request" && want != 200 {
@@ -413,8 +539,15 @@ func TestEnvoyLoad(t *testing.T) {
 			t.Fatal(err)
 		}
 		expectedCalls := int64(result.Operations)
+		parts := strings.Split(strings.Trim(*loadPath, "/"), "/")
 		if *loadPath == "/baseline" {
 			expectedCalls = 0
+		} else if len(parts) == 3 {
+			phase, mode, failurePolicy := parts[0], parts[1], parts[2]
+			continues := mode == "continue" || mode == "mutate"
+			if phase == "both" && (continues || mode != "respond" && failurePolicy == "open") {
+				expectedCalls *= 2
+			}
 		}
 		cpuAfter, rss := f.epeResources(t)
 		endpointCPUAfter, endpointRSS := processResources(t, f.endpointPID)

@@ -30,13 +30,12 @@ type fakeClient struct {
 	callCount int
 }
 
-func (f *fakeClient) Call(_ context.Context, _ string, inv Invocation) (Decision, error) {
+func (f *fakeClient) Call(_ context.Context, _, _ string, inv Invocation) (Decision, error) {
 	f.calls = append(f.calls, inv)
 	f.callCount++
 	if f.decide == nil {
 		return Decision{
-			Version: ProtocolVersion,
-			Action:  actionPtr(ActionContinue),
+			Action: ActionContinue,
 		}, nil
 	}
 	return f.decide(inv)
@@ -47,7 +46,6 @@ func newFilter(t *testing.T, cfg Config, client Client) filter.Filter {
 	t.Helper()
 	effective := testConfig(t, cfg)
 	return NewDescriptor(Deps{Client: client}).New(filter.RuleConfig[Config]{
-		ID:  testUnitID(),
 		Cfg: effective,
 	})
 }
@@ -105,7 +103,9 @@ func TestDescriptorSubscribesOnlyWhenTheResponsePhaseIsEnabled(t *testing.T) {
 	if got := d.SubscribesOf(Config{Response: &PhaseConfig{}}); got != filter.PhaseResponseHeaders {
 		t.Errorf("SubscribesOf(bodyless response) = %08b, want PhaseResponseHeaders", got)
 	}
-	if got := d.SubscribesOf(Config{Request: &PhaseConfig{Body: true}, Response: &PhaseConfig{Body: true}}); got != filter.PhaseResponseHeaders {
+	if got := d.SubscribesOf(
+		Config{Request: &PhaseConfig{Body: true}, Response: &PhaseConfig{Body: true}},
+	); got != filter.PhaseResponseHeaders {
 		t.Errorf("SubscribesOf(both) = %08b, want PhaseResponseHeaders", got)
 	}
 }
@@ -175,8 +175,7 @@ func TestFilterBodylessPhaseCallsOutFromTheHeadersPhase(t *testing.T) {
 		value := "true"
 		client := &fakeClient{decide: func(Invocation) (Decision, error) {
 			return Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
+				Action: ActionContinue,
 				Request: &RequestMutation{Headers: []HeaderMutation{
 					{Operation: HeaderSet, Name: "X-Reviewed", Value: &value},
 				}},
@@ -189,13 +188,15 @@ func TestFilterBodylessPhaseCallsOutFromTheHeadersPhase(t *testing.T) {
 			t.Fatalf("OnRequestHeaders: %v", err)
 		}
 		if act.Kind() == filter.KindNeedBody {
-			t.Fatal("a bodyless request phase asked for the body, so Envoy would buffer for a callout that never reads it")
+			t.Fatal(
+				"a bodyless request phase asked for the body, so Envoy would buffer for a callout that never reads it",
+			)
 		}
 		if client.callCount != 1 {
 			t.Fatalf("the client was called %d times, want 1 from the headers phase", client.callCount)
 		}
-		if client.calls[0].Phase != PhaseRequest {
-			t.Errorf("invocation phase = %q, want %q", client.calls[0].Phase, PhaseRequest)
+		if client.calls[0].Phase() != PhaseRequest {
+			t.Errorf("invocation phase = %q, want %q", client.calls[0].Phase(), PhaseRequest)
 		}
 		want := filter.Continue(filter.SetHeader("x-reviewed", "true"))
 		if !act.Equal(want) {
@@ -217,8 +218,8 @@ func TestFilterBodylessPhaseCallsOutFromTheHeadersPhase(t *testing.T) {
 		if client.callCount != 1 {
 			t.Fatalf("the client was called %d times, want 1 from the headers phase", client.callCount)
 		}
-		if client.calls[0].Phase != PhaseResponse {
-			t.Errorf("invocation phase = %q, want %q", client.calls[0].Phase, PhaseResponse)
+		if client.calls[0].Phase() != PhaseResponse {
+			t.Errorf("invocation phase = %q, want %q", client.calls[0].Phase(), PhaseResponse)
 		}
 	})
 }
@@ -231,8 +232,7 @@ func TestFilterHeadersPhaseRespondBlocks(t *testing.T) {
 	status := 403
 	respond := func(Invocation) (Decision, error) {
 		return Decision{
-			Version:  ProtocolVersion,
-			Action:   actionPtr(ActionRespond),
+			Action:   ActionRespond,
 			Reason:   "denied at headers",
 			Response: &ResponseMutation{StatusCode: &status},
 		}, nil
@@ -355,8 +355,7 @@ func TestFilterRequestBodyCallsOutAndAppliesTheDecision(t *testing.T) {
 	value := "true"
 	client := &fakeClient{decide: func(Invocation) (Decision, error) {
 		return Decision{
-			Version: ProtocolVersion,
-			Action:  actionPtr(ActionContinue),
+			Action: ActionContinue,
 			Request: &RequestMutation{Headers: []HeaderMutation{
 				{Operation: HeaderSet, Name: "X-Reviewed", Value: &value},
 			}},
@@ -377,14 +376,11 @@ func TestFilterRequestBodyCallsOutAndAppliesTheDecision(t *testing.T) {
 		t.Fatalf("the client saw %d invocations, want 1", len(client.calls))
 	}
 	got := client.calls[0]
-	if got.Phase != PhaseRequest {
-		t.Errorf("invocation phase = %q, want %q", got.Phase, PhaseRequest)
+	if got.Phase() != PhaseRequest {
+		t.Errorf("invocation phase = %q, want %q", got.Phase(), PhaseRequest)
 	}
-	if got.Request.Body == nil || *got.Request.Body != `{"input":"hi"}` {
+	if got.Request.Body == nil || string(*got.Request.Body) != `{"input":"hi"}` {
 		t.Errorf("invocation body = %#v, want the buffered body", got.Request.Body)
-	}
-	if got.Policy != (PolicyContext{Scope: "default/profile", Rule: "inspect", Ordinal: 2}) {
-		t.Errorf("invocation policy = %#v, want the rule identity", got.Policy)
 	}
 }
 
@@ -392,8 +388,7 @@ func TestFilterResponseBodyCallsOutAndAppliesTheDecision(t *testing.T) {
 	status := 403
 	client := &fakeClient{decide: func(Invocation) (Decision, error) {
 		return Decision{
-			Version:  ProtocolVersion,
-			Action:   actionPtr(ActionRespond),
+			Action:   ActionRespond,
 			Reason:   "secret in response",
 			Response: &ResponseMutation{StatusCode: &status},
 		}, nil
@@ -412,7 +407,7 @@ func TestFilterResponseBodyCallsOutAndAppliesTheDecision(t *testing.T) {
 	if !reflect.DeepEqual(reply, filter.Reply{Status: 403, Details: "secret in response"}) {
 		t.Fatalf("reply = %#v, want the callout's status and reason", reply)
 	}
-	if len(client.calls) != 1 || client.calls[0].Phase != PhaseResponse {
+	if len(client.calls) != 1 || client.calls[0].Phase() != PhaseResponse {
 		t.Fatalf("client calls = %#v, want one response-phase invocation", client.calls)
 	}
 }
@@ -443,20 +438,20 @@ func TestFilterReturnsAnErrorForEveryFailureMode(t *testing.T) {
 			wantErr: "limit",
 		},
 		{
-			name:    "non-utf8 body",
+			name:    "incomplete body",
 			cfg:     Config{Request: &PhaseConfig{Body: true}},
 			client:  &fakeClient{},
-			body:    filter.Body{Bytes: []byte{0xff}, Complete: true},
-			wantErr: "utf-8",
+			body:    filter.Body{Bytes: []byte{0xff}},
+			wantErr: "incomplete",
 		},
 		{
-			name: "decision that fails Validate",
+			name: "decision without an action",
 			cfg:  Config{Request: &PhaseConfig{Body: true}},
 			client: &fakeClient{decide: func(Invocation) (Decision, error) {
-				return Decision{Version: "v2", Action: actionPtr(ActionContinue)}, nil
+				return Decision{}, nil
 			}},
 			body:    filter.Body{Complete: true},
-			wantErr: "version",
+			wantErr: "action",
 		},
 		{
 			// The only proof that callout hands Validate the phase it is running
@@ -467,8 +462,7 @@ func TestFilterReturnsAnErrorForEveryFailureMode(t *testing.T) {
 			client: &fakeClient{decide: func(Invocation) (Decision, error) {
 				status := 200
 				return Decision{
-					Version:  ProtocolVersion,
-					Action:   actionPtr(ActionContinue),
+					Action:   ActionContinue,
 					Response: &ResponseMutation{StatusCode: &status},
 				}, nil
 			}},
@@ -481,8 +475,7 @@ func TestFilterReturnsAnErrorForEveryFailureMode(t *testing.T) {
 			client: &fakeClient{decide: func(Invocation) (Decision, error) {
 				value := "0"
 				return Decision{
-					Version: ProtocolVersion,
-					Action:  actionPtr(ActionContinue),
+					Action: ActionContinue,
 					Request: &RequestMutation{Headers: []HeaderMutation{
 						{Operation: HeaderSet, Name: "Content-Length", Value: &value},
 					}},

@@ -224,9 +224,9 @@ An `ExtProcProvider` can be set globally at `sandboxExtProc`, in `additionalExtP
 | `service` | String | Empty | DNS hostname or address of the gRPC processor. Used when `serviceRef` is absent. Additional processors require `service` or `serviceRef`. |
 | `serviceRef` | Service reference | Unset | Kubernetes Service identified by required `namespace` and `name`. Takes precedence over `service` and selects endpoint discovery. |
 | `port` | Integer | `9002` | Service port. With `serviceRef`, mapped to the Service's actual endpoint port. |
-| `request.headerMode` | Enum | `SEND` | `DEFAULT`, `SEND`, or `SKIP` for request headers and trailers. `DEFAULT` uses Agentio's request default. |
+| `request.headerMode` | Enum | `SEND` | `DEFAULT`, `SEND`, or `SKIP` for request headers. `DEFAULT` uses Agentio's request default. |
 | `request.attributes` | `string[]` | Empty | Envoy attributes included with request processing messages. |
-| `response.headerMode` | Enum | `SKIP` | `DEFAULT`, `SEND`, or `SKIP` for response headers and trailers. `DEFAULT` uses Agentio's response default. |
+| `response.headerMode` | Enum | `SKIP` | `DEFAULT`, `SEND`, or `SKIP` for response headers. `DEFAULT` uses Agentio's response default. |
 | `response.attributes` | `string[]` | Empty | Envoy attributes included with response processing messages. |
 | `failureModeAllow` | Boolean | `false` | Continue traffic when the processor is unavailable or returns an error. When `false`, processor failures fail closed. |
 | `messageTimeout` | String | `200ms` | Timeout for each processing message, expressed as a Go duration string. |
@@ -276,7 +276,11 @@ Requests run through the effective primary provider, then each additional proces
 
 Each entry reuses the provider's timeout, failure mode, TLS, connection pool, and processing attributes. Names must be unique lowercase DNS labels (up to 63 characters). Services must be nonempty, ports are 1–65535 (`0` selects 9002), and an explicit message timeout must be positive. Changing the order, endpoints, or options updates the gateway configuration without restarting gateway Pods. Supplying `additionalExtProcs: []` removes the list; an omitted or null list preserves the lower configuration layer.
 
+The gateway skips trailers by default. An ext proc server that needs trailers can request them with `mode_override`.
+
 Additional processors see mutations already committed by EPE, including any injected credentials, and may modify that request further. Their decisions do not re-enter EPE policy evaluation. Only grant this capability to trusted services.
+
+For a runnable Go service, see [Develop an additional external processor](../development/additional-ext-proc-server.md). For help choosing an integration, see [Egress gateway extensions](../concepts/egress-gateway-extensions.md).
 
 ## Egress gateway settings
 

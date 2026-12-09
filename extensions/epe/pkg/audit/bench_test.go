@@ -75,7 +75,7 @@ func benchAuditScope() *Scope {
 				Path:    "/v1/chat/completions",
 				Scheme:  "https",
 				Method:  "POST",
-				Headers: map[string]string{"x-request-id": "abc", "x-tenant": "a"},
+				Headers: httpreq.Headers{"x-request-id": {"abc"}, "x-tenant": {"a"}},
 			}),
 			inputs.Workload{Name: "sandbox-pod", Namespace: "test-ns", IP: "10.0.0.1", Labels: map[string]string{"app": "sleep"}},
 			inputs.Profile{Name: "profile", Namespace: "test-ns"},

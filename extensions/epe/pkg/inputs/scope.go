@@ -167,10 +167,8 @@ func (s *Scope) build() cel.Activation {
 // first evaluation; it is layered as a hierarchical child instead, in
 // audit.Scope.Activation (audit/scope.go).
 //
-// The header and label maps are shared, not copied. Their sources are allocated
-// fresh per request (extproc/attributes/extract.go:246 and :89) and nothing
-// mutates them in place, so a copy would buy nothing and cost O(headers) on
-// every request.
+// Scopes share the header map from RequestFrom and the workload's label map.
+// Both are immutable during evaluation.
 func (s *Scope) buildBag() map[string]any {
 	queryParams := make(map[string]string, len(s.request.Query))
 	for k, vals := range s.request.Query {

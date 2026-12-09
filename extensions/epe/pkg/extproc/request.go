@@ -23,6 +23,7 @@ import (
 
 	extProcV3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	"github.com/google/uuid"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -80,6 +81,10 @@ func (s *Server) HandleRequestHeaders(
 
 	st := state.stream
 	st.RequestID = requestID
+	st.Info.RequestID = requestID
+	if st.Info.RequestID == "" {
+		st.Info.RequestID = uuid.NewString()
+	}
 	state.markRequestSeen()
 
 	caller, req := attributes.Extract(ctx, headers, attrs)
@@ -271,19 +276,15 @@ func (s *Server) HandleResponseHeaders(
 		return emptyResponseHeadersAck, nil
 	}
 
-	respHeaders := make(map[string]string, len(headers.GetHeaders().GetHeaders()))
-	responseStatus := 0
-	for _, h := range headers.GetHeaders().GetHeaders() {
-		key := strings.ToLower(h.Key)
-		value := attributes.HeaderValue(h)
-		respHeaders[key] = value
-		if key == ":status" {
-			if code, err := strconv.Atoi(value); err == nil {
-				responseStatus = code
-			}
-		}
+	respHeaders := attributes.ExtractHeaders(headers)
+	responseStatus, err := strconv.Atoi(respHeaders.Last(":status"))
+	if err != nil {
+		responseStatus = 0
 	}
-	state.stream.Response = httpreq.HTTPResponse{Status: responseStatus, Headers: respHeaders}
+	state.stream.Response = httpreq.HTTPResponse{
+		Status:  responseStatus,
+		Headers: respHeaders,
+	}
 	// End-of-stream response headers are the complete bodyless response. Satisfy
 	// any NeedBody action inline because no response-body message will follow.
 	var evalOpts []engine.ResponseOption

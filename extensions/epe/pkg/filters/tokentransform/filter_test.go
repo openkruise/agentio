@@ -24,6 +24,7 @@ import (
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/eval"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 )
@@ -159,7 +160,7 @@ func TestFilterSignerPreparationBeforeCredentialFetch(t *testing.T) {
 		cfg := withHeaderCondition(secretCfg(false))
 		f := newTestFilter(source, nil, cfg)
 		st := streamWithPeerToken()
-		st.Request.Headers = map[string]string{"x-guard": "skip"}
+		st.Request.Headers = httpreq.Headers{"x-guard": {"skip"}}
 
 		act, err := f.OnRequestHeaders(context.Background(), st)
 		if err != nil {
@@ -351,7 +352,7 @@ func TestFilterWhenNotMetSkipsUnit(t *testing.T) {
 	cfg := withHeaderCondition(secretCfg(false))
 	f := newTestFilter(src, nil, cfg)
 	st := streamWithPeerToken()
-	st.Request.Headers = map[string]string{"x-guard": "stop"}
+	st.Request.Headers = httpreq.Headers{"x-guard": {"stop"}}
 	act, _ := f.OnRequestHeaders(context.Background(), st)
 	if len(act.Mutations()) != 0 || len(src.got) != 0 {
 		t.Fatalf("when condition must skip: muts=%v fetches=%d", act.Mutations(), len(src.got))
@@ -363,7 +364,7 @@ func TestFilterWhenMetClaimsUnit(t *testing.T) {
 	cfg := withHeaderCondition(secretCfg(false))
 	f := newTestFilter(src, nil, cfg)
 	st := streamWithPeerToken()
-	st.Request.Headers = map[string]string{"x-guard": "go"}
+	st.Request.Headers = httpreq.Headers{"x-guard": {"go"}}
 	act, _ := f.OnRequestHeaders(context.Background(), st)
 	if len(act.Mutations()) != 1 {
 		t.Fatalf("met condition must claim: %+v", act)

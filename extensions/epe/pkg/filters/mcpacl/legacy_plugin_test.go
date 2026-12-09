@@ -84,7 +84,7 @@ func TestOnRequestHeaders(t *testing.T) {
 			case "absent":
 				delete(rctx.Request.Headers, "mcp-protocol-version")
 			default:
-				rctx.Request.Headers["mcp-protocol-version"] = tc.version
+				rctx.Request.Headers["mcp-protocol-version"] = []string{tc.version}
 			}
 
 			result, err := p.OnRequestHeaders(context.Background(), rctx, nil, tc.rule)
@@ -341,7 +341,7 @@ func TestFinalize_VersionGate_Passthrough(t *testing.T) {
 
 	t.Run("unsupported version passes through", func(t *testing.T) {
 		rctx := makeRctx("application/json")
-		rctx.Request.Headers["mcp-protocol-version"] = "2025-03-26"
+		rctx.Request.Headers["mcp-protocol-version"] = []string{"2025-03-26"}
 		rctx.RequestBody = jsonRPCBody("tools/call", "anything")
 
 		result, err := p.Finalize(context.Background(), rctx, nil, makeRule(policy))
@@ -423,7 +423,7 @@ func TestFinalize_VersionGate(t *testing.T) {
 			if version == "" {
 				delete(rctx.Request.Headers, "mcp-protocol-version")
 			} else {
-				rctx.Request.Headers["mcp-protocol-version"] = version
+				rctx.Request.Headers["mcp-protocol-version"] = []string{version}
 			}
 			rctx.RequestBody = jsonRPCBody("tools/call", "safe") // allowed tool...
 

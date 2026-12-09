@@ -27,7 +27,7 @@ func TestDecisionBuilderWireContract(t *testing.T) {
 		{
 			name:    "minimal",
 			builder: Continue(PhaseRequest),
-			want:    `{"version":"0.1"}`,
+			want:    `{"action":"continue"}`,
 		},
 		{
 			name: "request mutations",
@@ -35,22 +35,22 @@ func TestDecisionBuilderWireContract(t *testing.T) {
 				SetHeader("x-verdict", "allowed").
 				AppendHeader("x-tag", "").
 				RemoveHeader("x-old").Body(""),
-			want: `{"version":"0.1","request":{"headers":[{"operation":"set","name":"x-verdict","value":"allowed"},{"operation":"append","name":"x-tag","value":""},{"operation":"remove","name":"x-old"}],"body":""}}`,
+			want: `{"action":"continue","request":{"headers":[{"operation":"set","name":"x-verdict","value":"allowed"},{"operation":"append","name":"x-tag","value":""},{"operation":"remove","name":"x-old"}],"bodyBase64":""}}`,
 		},
 		{
 			name:    "response mutations",
 			builder: Continue(PhaseResponse).SetHeader("x-verdict", "allowed").StatusCode(201).Body("changed"),
-			want:    `{"version":"0.1","response":{"statusCode":201,"headers":[{"operation":"set","name":"x-verdict","value":"allowed"}],"body":"changed"}}`,
+			want:    `{"action":"continue","response":{"statusCode":201,"headers":[{"operation":"set","name":"x-verdict","value":"allowed"}],"bodyBase64":"Y2hhbmdlZA=="}}`,
 		},
 		{
 			name:    "deny request",
 			builder: Respond(PhaseRequest, 403).Reason("blocked_destination").Body("blocked"),
-			want:    `{"version":"0.1","action":"respond","reason":"blocked_destination","response":{"statusCode":403,"body":"blocked"}}`,
+			want:    `{"action":"respond","reason":"blocked_destination","response":{"statusCode":403,"bodyBase64":"YmxvY2tlZA=="}}`,
 		},
 		{
 			name:    "deny response",
 			builder: Respond(PhaseResponse, 403).SetHeader("content-type", "text/plain").Body("blocked"),
-			want:    `{"version":"0.1","action":"respond","response":{"statusCode":403,"headers":[{"operation":"set","name":"content-type","value":"text/plain"}],"body":"blocked"}}`,
+			want:    `{"action":"respond","response":{"statusCode":403,"headers":[{"operation":"set","name":"content-type","value":"text/plain"}],"bodyBase64":"YmxvY2tlZA=="}}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,7 +80,6 @@ func TestDecisionBuilderRejectsInvalidDecisions(t *testing.T) {
 		{"invalid status", Respond(PhaseRequest, 99)},
 		{"local removal", Respond(PhaseResponse, 403).RemoveHeader("x-old")},
 		{"invalid header", Continue(PhaseRequest).SetHeader("x-test", "bad\r\nvalue")},
-		{"invalid body", Continue(PhaseResponse).Body(string([]byte{0xff}))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := tc.builder.Build(); err == nil {
@@ -100,7 +99,8 @@ func TestDecisionBuilderPreservesPreviousBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(first.Response.Headers) != 1 || *first.Response.Body != "first" || *first.Response.StatusCode != 200 {
+	if len(first.Response.Headers) != 1 || string(*first.Response.Body) != "first" ||
+		*first.Response.StatusCode != 200 {
 		t.Fatalf("previous build changed: %+v", first.Response)
 	}
 	second.Response.Headers[0].Name = "x-changed"

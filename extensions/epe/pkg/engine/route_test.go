@@ -130,7 +130,11 @@ func TestRequestCheckpointSeesEffectiveTargetAndRetainsEarlierBodyWork(t *testin
 		Host:                "old.example.com",
 		Port:                443,
 		OriginalDestination: netip.MustParseAddrPort("192.0.2.1:443"),
-		Headers:             map[string]string{":authority": "old.example.com", ":scheme": "https", ":method": "POST"},
+		Headers: httpreq.Headers{
+			":authority": {"old.example.com"},
+			":scheme":    {"https"},
+			":method":    {"POST"},
+		},
 	}}}
 	headers, err := e.EvalRequestHeaders(t.Context(), stream, units)
 	if err != nil || headers.Disposition != DispositionBypassed || !headers.NeedsBody() {

@@ -53,8 +53,8 @@ const maxContentCodings = 2
 // decoded, the decoded body exceeds maxDecodedBodyBytes, or the bytes are not
 // valid text — all cases where this filter cannot see what the upstream would
 // act on, so the caller denies rather than guesses.
-func normalizeBody(headers map[string]string, body []byte) (out []byte, ok bool) {
-	decoded, ok := decodeContentEncoding(headers[contentEncodingHeader], body)
+func normalizeBody(contentEncoding string, body []byte) (out []byte, ok bool) {
+	decoded, ok := decodeContentEncoding(contentEncoding, body)
 	if !ok {
 		return nil, false
 	}

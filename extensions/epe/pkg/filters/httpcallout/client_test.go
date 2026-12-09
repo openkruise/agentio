@@ -37,7 +37,6 @@ func calloutInvocation(t *testing.T) Invocation {
 	cfg := testConfig(t, Config{Request: &PhaseConfig{Body: true}})
 	inv, err := buildRequestInvocation(
 		cfg,
-		testUnitID(),
 		testStream(),
 		filter.Body{Bytes: []byte("body"), Complete: true},
 	)
@@ -51,8 +50,7 @@ func calloutInvocation(t *testing.T) Invocation {
 // invocation: a decision restates nothing from the exchange it answers.
 func decisionFor() Decision {
 	return Decision{
-		Version: ProtocolVersion,
-		Action:  actionPtr(ActionContinue),
+		Action: ActionContinue,
 	}
 }
 
@@ -123,6 +121,7 @@ func TestHTTPClientPostsTheInvocationAsJSON(t *testing.T) {
 		gotMethod      string
 		gotContentType string
 		gotAccept      string
+		gotID          string
 		gotPath        string
 		gotBody        Invocation
 	)
@@ -130,13 +129,14 @@ func TestHTTPClientPostsTheInvocationAsJSON(t *testing.T) {
 		gotMethod = r.Method
 		gotContentType = r.Header.Get("Content-Type")
 		gotAccept = r.Header.Get("Accept")
+		gotID = r.Header.Get("X-Request-ID")
 		gotPath = r.URL.Path
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &gotBody)
 		_ = json.NewEncoder(w).Encode(decisionFor())
 	})
 
-	got, err := client.Call(context.Background(), "scanner", inv)
+	got, err := client.Call(context.Background(), "scanner", "callout-id", inv)
 	if err != nil {
 		t.Fatalf("Call: %v", err)
 	}
@@ -148,6 +148,9 @@ func TestHTTPClientPostsTheInvocationAsJSON(t *testing.T) {
 	}
 	if gotContentType != "application/json" {
 		t.Errorf("Content-Type = %q, want application/json", gotContentType)
+	}
+	if gotID != "callout-id" {
+		t.Errorf("X-Request-ID = %q, want callout-id", gotID)
 	}
 	if gotAccept != "application/json" {
 		t.Errorf("Accept = %q, want application/json", gotAccept)
@@ -170,7 +173,7 @@ func TestHTTPClientHonoursTheProviderTimeout(t *testing.T) {
 	client.configure(t)
 
 	start := time.Now()
-	_, err := client.Call(context.Background(), "scanner", inv)
+	_, err := client.Call(context.Background(), "scanner", "callout-id", inv)
 	if err == nil {
 		t.Fatal("Call succeeded against a hanging endpoint, want a timeout error")
 	}
@@ -180,7 +183,7 @@ func TestHTTPClientHonoursTheProviderTimeout(t *testing.T) {
 	assertHidesEndpointBody(t, err, client.endpoint, "")
 }
 
-func TestHTTPClientRejectsNon2xx(t *testing.T) {
+func TestHTTPClientRequiresStatusOK(t *testing.T) {
 	inv := calloutInvocation(t)
 	const leaked = "internal scanner stack trace at /opt/scanner/main.py"
 	for _, status := range []int{http.StatusNoContent, http.StatusMovedPermanently, http.StatusBadRequest, http.StatusInternalServerError} {
@@ -193,9 +196,9 @@ func TestHTTPClientRejectsNon2xx(t *testing.T) {
 				w.WriteHeader(status)
 				_, _ = w.Write([]byte(leaked))
 			})
-			_, err := client.Call(context.Background(), "scanner", inv)
+			_, err := client.Call(context.Background(), "scanner", "callout-id", inv)
 			if status == http.StatusNoContent {
-				// 204 is 2xx but carries no decision; it must still fail.
+				// An empty 204 carries no decision.
 				if err == nil {
 					t.Fatal("Call accepted an empty 204, want an error")
 				}
@@ -212,18 +215,31 @@ func TestHTTPClientRejectsNon2xx(t *testing.T) {
 	}
 }
 
-func TestHTTPClientRejectsUnparseableBody(t *testing.T) {
+func TestHTTPClientRejectsInvalidDecisionJSON(t *testing.T) {
 	inv := calloutInvocation(t)
-	const leaked = "<html>scanner-internal.corp.example.com is down</html>"
-	client := serveDecision(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(leaked))
-	})
-
-	_, err := client.Call(context.Background(), "scanner", inv)
-	if err == nil {
-		t.Fatal("Call accepted a non-JSON body, want an error")
+	for _, tc := range []struct {
+		name     string
+		response string
+	}{
+		{"non-JSON", "<html>scanner-internal.corp.example.com is down</html>"},
+		{"malformed base64", `{"action":"continue","request":{"bodyBase64":"*"}}`},
+		{"non-string body", `{"action":"continue","request":{"bodyBase64":[255]}}`},
+		{"unknown field", `{"action":"continue","request":{"body":"stale contract"}}`},
+		{"extra document", `{"action":"continue"} {}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := serveDecision(t, func(w http.ResponseWriter, _ *http.Request) {
+				if _, err := io.WriteString(w, tc.response); err != nil {
+					t.Error(err)
+				}
+			})
+			_, err := client.Call(context.Background(), "scanner", "callout-id", inv)
+			if err == nil {
+				t.Fatal("accepted invalid decision JSON")
+			}
+			assertHidesEndpointBody(t, err, client.endpoint, tc.response)
+		})
 	}
-	assertHidesEndpointBody(t, err, client.endpoint, leaked)
 }
 
 // The limit comes from the environment and never permits a truncated decision,
@@ -257,7 +273,7 @@ func TestHTTPClientResponseLimit(t *testing.T) {
 			})
 			// Existing clients keep their limit after construction.
 			t.Setenv("HTTP_CALLOUT_MAX_RESPONSE_BYTES", "1")
-			got, err := client.Call(context.Background(), "scanner", inv)
+			got, err := client.Call(context.Background(), "scanner", "callout-id", inv)
 			if tc.bodyBytes <= tc.limit {
 				if err != nil || !reflect.DeepEqual(got, decisionFor()) {
 					t.Fatalf("decision within limit: got %#v, error %v", got, err)
@@ -279,7 +295,7 @@ func TestHTTPClientDoesNotRetry(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 
-	if _, err := client.Call(context.Background(), "scanner", inv); err == nil {
+	if _, err := client.Call(context.Background(), "scanner", "callout-id", inv); err == nil {
 		t.Fatal("Call succeeded, want an error")
 	}
 	if got := calls.Load(); got != 1 {
@@ -303,7 +319,7 @@ func TestHTTPClientDoesNotFollowRedirects(t *testing.T) {
 		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
 	})
 
-	if _, err := client.Call(context.Background(), "scanner", inv); err == nil {
+	if _, err := client.Call(context.Background(), "scanner", "callout-id", inv); err == nil {
 		t.Fatal("Call followed a redirect, want an error")
 	}
 	if got := elsewhere.Load(); got != 0 {
@@ -318,7 +334,7 @@ func TestHTTPClientReportsATransportFailureWithoutTheEndpoint(t *testing.T) {
 	server.Close()
 
 	client := newTestHTTPClient(t, endpoint)
-	_, err := client.Call(context.Background(), "scanner", inv)
+	_, err := client.Call(context.Background(), "scanner", "callout-id", inv)
 	if err == nil {
 		t.Fatal("Call reached a closed listener, want an error")
 	}
@@ -339,7 +355,7 @@ func TestHTTPClientHonoursCallerCancellation(t *testing.T) {
 		cancel()
 	}()
 	start := time.Now()
-	if _, err := client.Call(ctx, "scanner", inv); err == nil {
+	if _, err := client.Call(ctx, "scanner", "callout-id", inv); err == nil {
 		t.Fatal("Call ignored the cancelled caller context, want an error")
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {

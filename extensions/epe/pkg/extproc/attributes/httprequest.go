@@ -54,20 +54,24 @@ func splitPathAndQuery(rawPath string) (string, string) {
 //
 // Query-string parse errors are logged at DEBUG via the logger in ctx (the
 // returned Query still holds whatever url.ParseQuery managed to extract).
-func parseHTTPRequest(ctx context.Context, headers map[string]string) httpreq.HTTPRequest {
-	info := httpreq.HTTPRequest{Headers: headers}
+func parseHTTPRequest(ctx context.Context, headers httpreq.Headers) httpreq.HTTPRequest {
+	info := httpreq.HTTPRequest{
+		Headers: headers,
+		Method:  headers.Last(":method"),
+		Scheme:  headers.Last(":scheme"),
+	}
 
-	if auth, ok := headers[":authority"]; ok && auth != "" {
+	if auth := headers.Last(":authority"); auth != "" {
 		info.Host, info.Port = splitHostPort(auth)
-	} else if host, ok := headers["host"]; ok && host != "" {
+	} else if host := headers.Last("host"); host != "" {
 		info.Host, info.Port = splitHostPort(host)
 	}
 
-	if info.Port == 0 && !strings.EqualFold(headers[":method"], "CONNECT") {
-		info.Port = inferPortFromScheme(headers[":scheme"])
+	if info.Port == 0 && !strings.EqualFold(info.Method, "CONNECT") {
+		info.Port = inferPortFromScheme(info.Scheme)
 	}
 
-	if path, ok := headers[":path"]; ok {
+	if path := headers.Last(":path"); path != "" {
 		var rawQuery string
 		info.Path, rawQuery = splitPathAndQuery(path)
 		info.RawQuery = rawQuery
@@ -80,14 +84,6 @@ func parseHTTPRequest(ctx context.Context, headers map[string]string) httpreq.HT
 					"rawQuery", rawQuery, "error", err)
 			}
 		}
-	}
-
-	if method, ok := headers[":method"]; ok {
-		info.Method = method
-	}
-
-	if scheme, ok := headers[":scheme"]; ok {
-		info.Scheme = scheme
 	}
 
 	return info

@@ -133,6 +133,13 @@ func TestAuthorizationFailureResponseDoesNotExposeInternalError(t *testing.T) {
 		t.Fatalf("reply: %v", reply)
 	}
 	entry := audit.entries[0]
+	if body["requestID"] != "" || entry.RequestID != "" {
+		t.Errorf(
+			"reply request ID = %q, audit request ID = %q, want both empty",
+			body["requestID"],
+			entry.RequestID,
+		)
+	}
 	if entry.Authorization.Action != "error" ||
 		entry.Authorization.Reason != filter.AuthorizationReasonFailed ||
 		!strings.Contains(entry.Error, "private control-plane failure") {

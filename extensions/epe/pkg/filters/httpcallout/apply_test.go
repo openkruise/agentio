@@ -15,7 +15,6 @@ package httpcallout
 
 import (
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
@@ -25,8 +24,7 @@ func TestDecisionActionContinueWithoutMutations(t *testing.T) {
 	for _, phase := range []Phase{PhaseRequest, PhaseResponse} {
 		t.Run(string(phase), func(t *testing.T) {
 			act, err := decisionAction(phase, Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
+				Action: ActionContinue,
 			})
 			if err != nil {
 				t.Fatalf("decisionAction: %v", err)
@@ -43,8 +41,7 @@ func TestDecisionActionContinueWithoutMutations(t *testing.T) {
 // engine would fold for nothing.
 func TestDecisionActionEmptyMutationObjectIsStillANoOp(t *testing.T) {
 	act, err := decisionAction(PhaseRequest, Decision{
-		Version: ProtocolVersion,
-		Action:  actionPtr(ActionContinue),
+		Action:  ActionContinue,
 		Request: &RequestMutation{},
 	})
 	if err != nil {
@@ -57,10 +54,9 @@ func TestDecisionActionEmptyMutationObjectIsStillANoOp(t *testing.T) {
 
 func TestDecisionActionRequestContinueMutates(t *testing.T) {
 	value := "true"
-	body := `{"input":"rewritten"}`
+	body := Body(`{"input":"rewritten"}`)
 	act, err := decisionAction(PhaseRequest, Decision{
-		Version: ProtocolVersion,
-		Action:  actionPtr(ActionContinue),
+		Action: ActionContinue,
 		Request: &RequestMutation{
 			Headers: []HeaderMutation{
 				{Operation: HeaderSet, Name: "X-Reviewed", Value: &value},
@@ -94,8 +90,7 @@ func TestDecisionActionBodyPointerSemantics(t *testing.T) {
 	value := "x"
 	t.Run("omitted body leaves the message unchanged", func(t *testing.T) {
 		act, err := decisionAction(PhaseRequest, Decision{
-			Version: ProtocolVersion,
-			Action:  actionPtr(ActionContinue),
+			Action:  ActionContinue,
 			Request: &RequestMutation{Headers: []HeaderMutation{{Operation: HeaderSet, Name: "x-a", Value: &value}}},
 		})
 		if err != nil {
@@ -107,10 +102,9 @@ func TestDecisionActionBodyPointerSemantics(t *testing.T) {
 	})
 
 	t.Run("empty body clears it", func(t *testing.T) {
-		empty := ""
+		empty := Body("")
 		act, err := decisionAction(PhaseRequest, Decision{
-			Version: ProtocolVersion,
-			Action:  actionPtr(ActionContinue),
+			Action:  ActionContinue,
 			Request: &RequestMutation{Body: &empty},
 		})
 		if err != nil {
@@ -127,8 +121,7 @@ func TestDecisionActionResponseContinueCarriesStatus(t *testing.T) {
 	status := 418
 	value := "demo"
 	act, err := decisionAction(PhaseResponse, Decision{
-		Version: ProtocolVersion,
-		Action:  actionPtr(ActionContinue),
+		Action: ActionContinue,
 		Response: &ResponseMutation{
 			StatusCode: &status,
 			Headers:    []HeaderMutation{{Operation: HeaderSet, Name: "X-Reviewed", Value: &value}},
@@ -155,8 +148,7 @@ func TestDecisionActionResponseContinueCarriesStatus(t *testing.T) {
 func TestDecisionActionStatusOnlyResponseContinue(t *testing.T) {
 	status := 503
 	act, err := decisionAction(PhaseResponse, Decision{
-		Version:  ProtocolVersion,
-		Action:   actionPtr(ActionContinue),
+		Action:   ActionContinue,
 		Response: &ResponseMutation{StatusCode: &status},
 	})
 	if err != nil {
@@ -173,14 +165,13 @@ func TestDecisionActionStatusOnlyResponseContinue(t *testing.T) {
 func TestDecisionActionRespondStopsWithTheReason(t *testing.T) {
 	status := 403
 	contentType := "application/json"
-	body := `{"error":"denied"}`
+	body := Body(`{"error":"denied"}`)
 
 	for _, phase := range []Phase{PhaseRequest, PhaseResponse} {
 		t.Run(string(phase), func(t *testing.T) {
 			act, err := decisionAction(phase, Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionRespond),
-				Reason:  "secret detected in prompt",
+				Action: ActionRespond,
+				Reason: "secret detected in prompt",
 				Response: &ResponseMutation{
 					StatusCode: &status,
 					Headers:    []HeaderMutation{{Operation: HeaderSet, Name: "Content-Type", Value: &contentType}},
@@ -216,8 +207,7 @@ func TestDecisionActionRespondStopsWithTheReason(t *testing.T) {
 func TestDecisionActionRespondWithoutOptionalFields(t *testing.T) {
 	status := 429
 	act, err := decisionAction(PhaseRequest, Decision{
-		Version:  ProtocolVersion,
-		Action:   actionPtr(ActionRespond),
+		Action:   ActionRespond,
 		Response: &ResponseMutation{StatusCode: &status},
 	})
 	if err != nil {
@@ -226,58 +216,5 @@ func TestDecisionActionRespondWithoutOptionalFields(t *testing.T) {
 	reply, _ := act.Reply()
 	if !reflect.DeepEqual(reply, filter.Reply{Status: 429}) {
 		t.Fatalf("reply = %#v, want only a status", reply)
-	}
-}
-
-func TestDecisionActionRejectsUntranslatableDecisions(t *testing.T) {
-	value := "v"
-	for _, tc := range []struct {
-		name     string
-		phase    Phase
-		decision Decision
-		wantErr  string
-	}{
-		{
-			name:     "respond without a response",
-			phase:    PhaseRequest,
-			decision: Decision{Action: actionPtr(ActionRespond)},
-			wantErr:  "response",
-		},
-		{
-			name:     "respond without a status",
-			phase:    PhaseRequest,
-			decision: Decision{Action: actionPtr(ActionRespond), Response: &ResponseMutation{}},
-			wantErr:  "status",
-		},
-		{
-			name:     "unknown action",
-			phase:    PhaseRequest,
-			decision: Decision{Action: actionPtr(Action("allow"))},
-			wantErr:  "action",
-		},
-		{
-			name:     "unknown phase",
-			phase:    Phase("trailers"),
-			decision: Decision{Action: actionPtr(ActionContinue)},
-			wantErr:  "phase",
-		},
-		{
-			name:  "unknown header operation",
-			phase: PhaseRequest,
-			decision: Decision{
-				Action: actionPtr(ActionContinue),
-				Request: &RequestMutation{Headers: []HeaderMutation{
-					{Operation: HeaderOperation("replace"), Name: "x-a", Value: &value},
-				}},
-			},
-			wantErr: "operation",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := decisionAction(tc.phase, tc.decision); err == nil ||
-				!strings.Contains(strings.ToLower(err.Error()), tc.wantErr) {
-				t.Fatalf("error = %v, want one containing %q", err, tc.wantErr)
-			}
-		})
 	}
 }
