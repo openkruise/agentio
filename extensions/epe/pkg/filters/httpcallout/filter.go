@@ -141,7 +141,7 @@ func (f *Filter) callout(ctx context.Context, st *filter.Stream, inv Invocation)
 	phase := inv.Phase()
 	requestID := st.RequestID
 	if requestID == "" {
-		requestID = st.Info.CalloutID()
+		requestID = st.Info.StreamID()
 	}
 	decision, err := f.client.Call(ctx, f.cfg.Provider, requestID, inv)
 	if err != nil {
