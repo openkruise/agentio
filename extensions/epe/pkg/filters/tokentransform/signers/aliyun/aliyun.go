@@ -103,7 +103,7 @@ func snapshotFromStream(st *filter.Stream) *sign.RequestSnapshot {
 		// cover a different query than the one Envoy forwards — and OSS V4
 		// signs the query it received byte for byte.
 		RawQuery: st.Request.RawQuery,
-		Headers:  st.Request.Headers, // already lower-cased per attributes.parseHTTPRequest
+		Headers:  st.Request.Headers.LastValues(),
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 )
 
 func stsCred() tokentransform.Credential {
@@ -40,7 +41,7 @@ func TestSignerKindAndRegistration(t *testing.T) {
 
 func TestWantsBodyUnknownSchemeErrors(t *testing.T) {
 	st := &filter.Stream{}
-	st.Request.Headers = map[string]string{}
+	st.Request.Headers = httpreq.Headers{}
 	if _, err := (New()).WantsBody(st); err == nil {
 		t.Fatal("undetectable scheme must error (pre-claim FailStrategy path)")
 	}
@@ -92,7 +93,7 @@ func TestSignResignsSLSV1Request(t *testing.T) {
 		method     string
 		path       string
 		rawQuery   string
-		headers    map[string]string
+		headers    httpreq.Headers
 		wantSHA1   string
 		wantSHA256 string
 	}{
@@ -108,11 +109,11 @@ func TestSignResignsSLSV1Request(t *testing.T) {
 			name:   "POST GetLogsV2",
 			method: "POST",
 			path:   "/logstores/test-store/logs",
-			headers: map[string]string{
-				"content-type":      "application/json",
-				"content-md5":       "0590DA3F280FBFCC3605C94C9E2BF646",
-				"content-length":    "66",
-				"x-log-bodyrawsize": "66",
+			headers: httpreq.Headers{
+				"content-type":      {"application/json"},
+				"content-md5":       {"0590DA3F280FBFCC3605C94C9E2BF646"},
+				"content-length":    {"66"},
+				"x-log-bodyrawsize": {"66"},
 			},
 			wantSHA1:   "LOG newAK:mPiMOv4Dre0iSwLEsP8181kJAKo=",
 			wantSHA256: "LOG newAK:hHGuwGOKpUx37v8iu+FaplGOiZWW9FGqyC2pqr2QmsA=",
@@ -126,13 +127,13 @@ func TestSignResignsSLSV1Request(t *testing.T) {
 				st.Request.Host = "test-project.cn-hangzhou.log.aliyuncs.com"
 				st.Request.Path = tt.path
 				st.Request.RawQuery = tt.rawQuery
-				st.Request.Headers = map[string]string{
-					"authorization":         "LOG oldAK:oldSignature",
-					"date":                  "Mon, 03 Jun 2024 12:01:00 GMT",
-					"x-log-apiversion":      "0.6.0",
-					"x-log-bodyrawsize":     "0",
-					"x-log-signaturemethod": method,
-					"x-acs-security-token":  "oldTok",
+				st.Request.Headers = httpreq.Headers{
+					"authorization":         {"LOG oldAK:oldSignature"},
+					"date":                  {"Mon, 03 Jun 2024 12:01:00 GMT"},
+					"x-log-apiversion":      {"0.6.0"},
+					"x-log-bodyrawsize":     {"0"},
+					"x-log-signaturemethod": {method},
+					"x-acs-security-token":  {"oldTok"},
 				}
 				maps.Copy(st.Request.Headers, tt.headers)
 
@@ -152,15 +153,15 @@ func TestSignResignsSLSV1Request(t *testing.T) {
 					muts[0].Route != nil {
 					t.Fatalf("mutations = %+v, want only header replacements %+v", muts, wantHeaders)
 				}
-				if st.Request.Headers["x-acs-security-token"] != "oldTok" {
+				if st.Request.Headers.Last("x-acs-security-token") != "oldTok" {
 					t.Fatal("signing changed the original request headers")
 				}
 
 				// Python SDK AuthV1 copies the signed date into x-log-date after signing.
 				// HTTP libraries may subsequently replace the standard Date header.
 				st.Request.Headers["x-log-date"] = st.Request.Headers["date"]
-				for _, wireDate := range []string{st.Request.Headers["date"], "Mon, 03 Jun 2024 12:01:05 GMT"} {
-					st.Request.Headers["date"] = wireDate
+				for _, wireDate := range []string{st.Request.Headers.Last("date"), "Mon, 03 Jun 2024 12:01:05 GMT"} {
+					st.Request.Headers["date"] = []string{wireDate}
 					muts, err := signer.Sign(t.Context(), st, nil, nil, stsCred(), nil)
 					if err != nil {
 						t.Fatal(err)
@@ -206,12 +207,12 @@ func v3Stream() *filter.Stream {
 	st.Request.Method = "GET"
 	st.Request.Host = "ecs.aliyuncs.com"
 	st.Request.Path = "/"
-	st.Request.Headers = map[string]string{
-		"authorization":        "ACS3-HMAC-SHA256 Credential=OLDAK,SignedHeaders=host,Signature=stale",
-		"host":                 "ecs.aliyuncs.com",
-		"x-acs-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-		"x-acs-accesskey-id":   "OLDAK",
-		"x-acs-security-token": "OLDSTS",
+	st.Request.Headers = httpreq.Headers{
+		"authorization":        {"ACS3-HMAC-SHA256 Credential=OLDAK,SignedHeaders=host,Signature=stale"},
+		"host":                 {"ecs.aliyuncs.com"},
+		"x-acs-content-sha256": {"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+		"x-acs-accesskey-id":   {"OLDAK"},
+		"x-acs-security-token": {"OLDSTS"},
 	}
 	return st
 }
@@ -229,9 +230,9 @@ func v1rpcPostStream() *filter.Stream {
 	// The signer reads the wire query, so RawQuery is what matters; Query is
 	// kept in sync because matching uses it.
 	st.Request.RawQuery = q.Encode()
-	st.Request.Headers = map[string]string{
-		"content-length": "42",
-		"content-type":   "application/x-www-form-urlencoded",
+	st.Request.Headers = httpreq.Headers{
+		"content-length": {"42"},
+		"content-type":   {"application/x-www-form-urlencoded"},
 	}
 	return st
 }

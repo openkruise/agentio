@@ -40,9 +40,7 @@ message DefaultExtensionProviders {
 }
 
 // HTTPCalloutProvider defines a service implementing EPE's HTTPCallout protocol:
-// EPE posts one JSON Invocation per enabled direction and expects HTTP 200
-// with a JSON Decision. The outer X-Request-ID correlates the two directions.
-// Collected bodies use bodyBase64.
+// EPE posts a JSON Invocation and expects a JSON Decision in response.
 // This is distinct from the Envoy ext_proc service that EPE implements.
 // Redirects are not followed. The client's response size limit is configured by
 // HTTP_CALLOUT_MAX_RESPONSE_BYTES, independently of the rule's body disclosure limit.

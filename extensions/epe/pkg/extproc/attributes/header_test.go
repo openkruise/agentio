@@ -30,7 +30,7 @@ func TestStringPseudoHeadersPreserveRequestPolicyInputs(t *testing.T) {
 	}}}
 	attrs := makeAttrs(t, map[string]any{FilterStateDownstreamPeerName: "sandbox-a", FilterStateDownstreamPeerNamespace: "poc"})
 	_, req := Extract(context.Background(), h, attrs)
-	if req.Method != "POST" || req.Path != "/mcp" || req.RawQuery != "x=1" || req.Host != "api.example.com" || req.Port != 8443 || req.Scheme != "https" || req.Headers["x-request-id"] != "raw-id" {
+	if req.Method != "POST" || req.Path != "/mcp" || req.RawQuery != "x=1" || req.Host != "api.example.com" || req.Port != 8443 || req.Scheme != "https" || req.Headers.Last("x-request-id") != "raw-id" {
 		t.Fatalf("lost policy inputs: %+v", req)
 	}
 }

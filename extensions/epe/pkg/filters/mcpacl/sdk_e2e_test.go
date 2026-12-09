@@ -67,10 +67,10 @@ func startFilterServer(t *testing.T, cfg Config, protocolVersion string) *httpte
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Extract headers (lowercased, matching the filter's expectations).
-		headers := make(map[string]string)
+		headers := make(httpreq.Headers, len(r.Header))
 		for k, v := range r.Header {
 			if len(v) > 0 {
-				headers[strings.ToLower(k)] = v[0]
+				headers[strings.ToLower(k)] = v
 			}
 		}
 

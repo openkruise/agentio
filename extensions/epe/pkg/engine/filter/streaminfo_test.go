@@ -48,17 +48,3 @@ func TestRecordUnitActionGroupsByUnit(t *testing.T) {
 		t.Errorf("first unit actions = %v", info.Matched[0].FilterActions)
 	}
 }
-
-func TestCalloutIDPerRuleAndStream(t *testing.T) {
-	info := NewStreamInfo()
-	first := UnitID{Scope: "ns/profile", Name: "scan"}
-	second := first
-	second.Ordinal++
-	id := info.CalloutID(first)
-	if id == "" || info.CalloutID(first) != id {
-		t.Fatal("events from the same rule must share a correlation ID")
-	}
-	if info.CalloutID(second) == id || NewStreamInfo().CalloutID(first) == id {
-		t.Fatal("separate rules and streams must have independent correlation IDs")
-	}
-}

@@ -1,6 +1,6 @@
 # HTTPCallout test server
 
-The standalone server accepts HTTPCallout 0.1 `Invocation` JSON and returns `Decision` JSON. It accepts encoded requests up to 16 MiB. The outer `X-Request-ID` correlates both phases of one matched rule and HTTP exchange. It is a test application, not an authorization service. Bind to loopback by default; use `-listen :18080` only when a remote test proxy needs to reach it.
+The standalone server accepts HTTPCallout 0.1 `Invocation` JSON and returns `Decision` JSON. It accepts encoded requests up to 16 MiB. The outer `X-Request-ID` carries the request correlation ID. It is a test application, not an authorization service. Bind to loopback by default; use `-listen :18080` only when a remote test proxy needs to reach it.
 
 From the repository root:
 

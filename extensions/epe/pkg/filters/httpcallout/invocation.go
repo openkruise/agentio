@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 )
 
@@ -37,9 +38,9 @@ func buildRequestInvocation(cfg Config, st *filter.Stream, body filter.Body) (In
 		Request: &HTTPRequest{
 			Method:    st.Request.Method,
 			Scheme:    st.Request.Scheme,
-			Authority: cmp.Or(st.Request.Headers[":authority"], st.Request.Headers["host"]),
-			Path:      st.Request.Headers[":path"],
-			Headers:   forwardedHeaders(phase.Headers, st.Request.Headers, st.Request.EarlierHeaderValues),
+			Authority: cmp.Or(st.Request.Headers.Last(":authority"), st.Request.Headers.Last("host")),
+			Path:      st.Request.Headers.Last(":path"),
+			Headers:   forwardedHeaders(phase.Headers, st.Request.Headers),
 			Body:      payload,
 		},
 	}, nil
@@ -58,7 +59,7 @@ func buildResponseInvocation(cfg Config, st *filter.Stream, body filter.Body) (I
 		Source:  source,
 		Response: &HTTPResponse{
 			StatusCode: st.Response.Status,
-			Headers:    forwardedHeaders(phase.Headers, st.Response.Headers, st.Response.EarlierHeaderValues),
+			Headers:    forwardedHeaders(phase.Headers, st.Response.Headers),
 			Body:       payload,
 		},
 	}, nil
@@ -80,22 +81,22 @@ func callerContexts(s subject.Subject) (SubjectContext, SourceContext) {
 	return caller, SourceContext{Address: workload.IP}
 }
 
-// forwardedHeaders returns an owned map of the ordinary headers selected for this phase.
-func forwardedHeaders(cfg HeadersConfig, headers map[string]string, earlier map[string][]string) map[string][]string {
+// forwardedHeaders copies the ordinary headers selected for this phase.
+func forwardedHeaders(cfg HeadersConfig, headers httpreq.Headers) map[string][]string {
 	switch cfg.Mode {
 	case HeaderModeAllowlist:
 		out := make(map[string][]string, len(cfg.Allowlist))
 		for _, name := range cfg.Allowlist {
-			if value, found := headers[name]; found {
-				out[name] = slices.Concat(earlier[name], []string{value})
+			if values, found := headers[name]; found {
+				out[name] = slices.Clone(values)
 			}
 		}
 		return out
 	case HeaderModeAll, HeaderModeDenylist:
 		out := make(map[string][]string, len(headers))
-		for name, value := range headers {
+		for name, values := range headers {
 			if !strings.HasPrefix(name, ":") {
-				out[name] = slices.Concat(earlier[name], []string{value})
+				out[name] = slices.Clone(values)
 			}
 		}
 		for _, name := range cfg.Denylist {

@@ -271,15 +271,14 @@ func (s *Server) HandleResponseHeaders(
 		return emptyResponseHeadersAck, nil
 	}
 
-	respHeaders, earlier := attributes.ExtractHeaders(headers)
-	responseStatus, err := strconv.Atoi(respHeaders[":status"])
+	respHeaders := attributes.ExtractHeaders(headers)
+	responseStatus, err := strconv.Atoi(respHeaders.Last(":status"))
 	if err != nil {
 		responseStatus = 0
 	}
 	state.stream.Response = httpreq.HTTPResponse{
-		Status:              responseStatus,
-		Headers:             respHeaders,
-		EarlierHeaderValues: earlier,
+		Status:  responseStatus,
+		Headers: respHeaders,
 	}
 	// End-of-stream response headers are the complete bodyless response. Satisfy
 	// any NeedBody action inline because no response-body message will follow.

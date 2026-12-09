@@ -94,7 +94,7 @@ type AuthorizationDecision struct {
 
 // StreamInfo accumulates observations for the stream-end loggers.
 type StreamInfo struct {
-	calloutIDs    map[UnitID]string
+	calloutID     string
 	Matched       []UnitRecord
 	Filters       []FilterRecord
 	Authorization *AuthorizationDecision
@@ -111,17 +111,12 @@ type StreamInfo struct {
 	Error string
 }
 
-// CalloutID correlates request and response POSTs for one rule on this stream.
-func (s *StreamInfo) CalloutID(unit UnitID) string {
-	if id := s.calloutIDs[unit]; id != "" {
-		return id
+// CalloutID returns the fallback ID for HTTPCallout POSTs on this stream.
+func (s *StreamInfo) CalloutID() string {
+	if s.calloutID == "" {
+		s.calloutID = uuid.NewString()
 	}
-	if s.calloutIDs == nil {
-		s.calloutIDs = make(map[UnitID]string)
-	}
-	id := uuid.NewString()
-	s.calloutIDs[unit] = id
-	return id
+	return s.calloutID
 }
 
 // NewStreamInfo builds an empty info for one stream.

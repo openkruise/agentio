@@ -26,7 +26,7 @@ import (
 
 // reqInfo is a one-line builder for httpreq.HTTPRequest so the test table stays
 // readable.
-func reqInfo(host, path, method string, port int32, headers map[string]string, query url.Values) httpreq.HTTPRequest {
+func reqInfo(host, path, method string, port int32, headers httpreq.Headers, query url.Values) httpreq.HTTPRequest {
 	return httpreq.HTTPRequest{
 		Host:    host,
 		Port:    port,
@@ -197,7 +197,7 @@ func TestCompileRuleMatch_AndMatches(t *testing.T) {
 				Domains: []string{"*"},
 				Headers: []v1alpha1.HeaderMatch{{Name: "X-Foo", Type: v1alpha1.StringMatchTypeExact, Value: "bar"}},
 			},
-			req:  reqInfo("h", "/", "GET", 0, map[string]string{"x-foo": "bar"}, nil),
+			req:  reqInfo("h", "/", "GET", 0, httpreq.Headers{"x-foo": {"bar"}}, nil),
 			want: true,
 		},
 		{
@@ -206,7 +206,7 @@ func TestCompileRuleMatch_AndMatches(t *testing.T) {
 				Domains: []string{"*"},
 				Headers: []v1alpha1.HeaderMatch{{Name: "X-Foo", Type: v1alpha1.StringMatchTypeExact, Value: "bar"}},
 			},
-			req:  reqInfo("h", "/", "GET", 0, map[string]string{}, nil),
+			req:  reqInfo("h", "/", "GET", 0, httpreq.Headers{}, nil),
 			want: false,
 		},
 		{
@@ -215,7 +215,7 @@ func TestCompileRuleMatch_AndMatches(t *testing.T) {
 				Domains: []string{"*"},
 				Headers: []v1alpha1.HeaderMatch{{Name: "X-Foo", Type: v1alpha1.StringMatchTypeExact, Value: "bar"}},
 			},
-			req:  reqInfo("h", "/", "GET", 0, map[string]string{"x-foo": "baz"}, nil),
+			req:  reqInfo("h", "/", "GET", 0, httpreq.Headers{"x-foo": {"baz"}}, nil),
 			want: false,
 		},
 		{
@@ -226,7 +226,7 @@ func TestCompileRuleMatch_AndMatches(t *testing.T) {
 					{Name: "Authorization", Type: v1alpha1.StringMatchTypePrefix, Value: "Bearer "},
 				},
 			},
-			req:  reqInfo("h", "/", "GET", 0, map[string]string{"authorization": "Bearer xyz"}, nil),
+			req:  reqInfo("h", "/", "GET", 0, httpreq.Headers{"authorization": {"Bearer xyz"}}, nil),
 			want: true,
 		},
 		{
@@ -237,7 +237,7 @@ func TestCompileRuleMatch_AndMatches(t *testing.T) {
 					{Name: "X-RequestID", Type: v1alpha1.StringMatchTypeRegex, Value: `^[a-f0-9]{8}$`},
 				},
 			},
-			req:  reqInfo("h", "/", "GET", 0, map[string]string{"x-requestid": "deadbeef"}, nil),
+			req:  reqInfo("h", "/", "GET", 0, httpreq.Headers{"x-requestid": {"deadbeef"}}, nil),
 			want: true,
 		},
 		// Invalid header regex: likewise rejected at compile time now.
@@ -248,7 +248,7 @@ func TestCompileRuleMatch_AndMatches(t *testing.T) {
 				Domains: []string{"*"},
 				Headers: []v1alpha1.HeaderMatch{{Name: "X-Foo", Type: "Weird", Value: "x"}},
 			},
-			req:  reqInfo("h", "/", "GET", 0, map[string]string{"x-foo": "x"}, nil),
+			req:  reqInfo("h", "/", "GET", 0, httpreq.Headers{"x-foo": {"x"}}, nil),
 			want: false,
 		},
 		{
@@ -297,7 +297,7 @@ func TestCompileRuleMatch_AndMatches(t *testing.T) {
 				},
 			},
 			req: reqInfo("api.example.com", "/v1/x", "POST", 443,
-				map[string]string{"x-k": "v"},
+				httpreq.Headers{"x-k": {"v"}},
 				url.Values{"n": {"abc-001"}}),
 			want: true,
 		},
@@ -512,7 +512,7 @@ func TestCompileRuleMatch_ValidRegexAlwaysCarriesProgram(t *testing.T) {
 	req := httpreq.HTTPRequest{
 		Host:    "any.example",
 		Path:    "/api/v2",
-		Headers: map[string]string{"x-k": "v2"},
+		Headers: httpreq.Headers{"x-k": {"v2"}},
 		Query:   url.Values{"q": []string{"abc"}},
 	}
 	if !m.Matches(&req) {

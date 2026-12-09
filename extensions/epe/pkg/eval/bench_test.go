@@ -182,9 +182,9 @@ func guardProjectionSize(b *testing.B, req inputs.Request, workload inputs.Workl
 }
 
 func benchRequestSized(nHeaders, nQuery int) inputs.Request {
-	h := make(map[string]string, nHeaders)
+	h := make(httpreq.Headers, nHeaders)
 	for i := 0; i < nHeaders; i++ {
-		h[fmt.Sprintf("x-header-%02d", i)] = "some-reasonably-long-header-value"
+		h[fmt.Sprintf("x-header-%02d", i)] = []string{"some-reasonably-long-header-value"}
 	}
 	q := make(map[string][]string, nQuery)
 	for i := 0; i < nQuery; i++ {

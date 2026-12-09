@@ -15,7 +15,6 @@ package httpcallout
 
 import (
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
@@ -217,58 +216,5 @@ func TestDecisionActionRespondWithoutOptionalFields(t *testing.T) {
 	reply, _ := act.Reply()
 	if !reflect.DeepEqual(reply, filter.Reply{Status: 429}) {
 		t.Fatalf("reply = %#v, want only a status", reply)
-	}
-}
-
-func TestDecisionActionRejectsUntranslatableDecisions(t *testing.T) {
-	value := "v"
-	for _, tc := range []struct {
-		name     string
-		phase    Phase
-		decision Decision
-		wantErr  string
-	}{
-		{
-			name:     "respond without a response",
-			phase:    PhaseRequest,
-			decision: Decision{Action: ActionRespond},
-			wantErr:  "response",
-		},
-		{
-			name:     "respond without a status",
-			phase:    PhaseRequest,
-			decision: Decision{Action: ActionRespond, Response: &ResponseMutation{}},
-			wantErr:  "status",
-		},
-		{
-			name:     "unknown action",
-			phase:    PhaseRequest,
-			decision: Decision{Action: Action("allow")},
-			wantErr:  "action",
-		},
-		{
-			name:     "unknown phase",
-			phase:    Phase("trailers"),
-			decision: Decision{Action: ActionContinue},
-			wantErr:  "phase",
-		},
-		{
-			name:  "unknown header operation",
-			phase: PhaseRequest,
-			decision: Decision{
-				Action: ActionContinue,
-				Request: &RequestMutation{Headers: []HeaderMutation{
-					{Operation: HeaderOperation("replace"), Name: "x-a", Value: &value},
-				}},
-			},
-			wantErr: "operation",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := decisionAction(tc.phase, tc.decision); err == nil ||
-				!strings.Contains(strings.ToLower(err.Error()), tc.wantErr) {
-				t.Fatalf("error = %v, want one containing %q", err, tc.wantErr)
-			}
-		})
 	}
 }

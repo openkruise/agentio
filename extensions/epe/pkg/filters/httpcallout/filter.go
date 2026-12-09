@@ -35,7 +35,6 @@ type Filter struct {
 	filter.PassThrough
 	cfg    Config
 	client Client
-	unit   filter.UnitID
 }
 
 // NewDescriptor declares httpcallout to the framework. Every phase is declared
@@ -66,7 +65,7 @@ func NewDescriptor(deps Deps) filter.Descriptor[Config] {
 			return filter.PhaseResponseHeaders
 		},
 		New: func(rule filter.RuleConfig[Config]) filter.Filter {
-			return &Filter{cfg: rule.Cfg, client: deps.Client, unit: rule.ID}
+			return &Filter{cfg: rule.Cfg, client: deps.Client}
 		},
 	}
 }
@@ -136,27 +135,20 @@ func (f *Filter) responseCallout(ctx context.Context, st *filter.Stream, body fi
 // filter never hand-builds a deny, which is also what keeps the endpoint URL and
 // the remote's text out of anything the client can see.
 func (f *Filter) callout(ctx context.Context, st *filter.Stream, inv Invocation) (filter.Action, error) {
-	// Validate what EPE built before spending a network round trip on it: a
-	// malformed invocation is an EPE bug, and the endpoint's rejection of it
-	// would be a far less specific error.
-	if err := inv.Validate(); err != nil {
-		return filter.Action{}, err
-	}
 	if f.client == nil {
 		return filter.Action{}, fmt.Errorf("callout client is not configured")
 	}
 	phase := inv.Phase()
-	decision, err := f.client.Call(ctx, f.cfg.Provider, st.Info.CalloutID(f.unit), inv)
+	requestID := st.RequestID
+	if requestID == "" {
+		requestID = st.Info.CalloutID()
+	}
+	decision, err := f.client.Call(ctx, f.cfg.Provider, requestID, inv)
 	if err != nil {
 		// Wrapping names the phase for the log; the client already scrubbed the
 		// endpoint out, and the client never sees this text because the
 		// framework generates the deny from OnError.
 		return filter.Action{}, fmt.Errorf("%s-phase callout failed: %w", phase, err)
-	}
-	// The phase is what the answer's shape is judged against: which object it
-	// may mutate depends on the direction being intercepted.
-	if err := decision.Validate(phase); err != nil {
-		return filter.Action{}, err
 	}
 	return decisionAction(phase, decision)
 }

@@ -38,7 +38,7 @@ func TestFilterRendersHeaderMutations(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 	scope := inputs.NewScope(
-		inputs.RequestFrom(httpreq.HTTPRequest{Headers: map[string]string{"x-source": "sandbox"}}),
+		inputs.RequestFrom(httpreq.HTTPRequest{Headers: httpreq.Headers{"x-source": {"sandbox"}}}),
 		inputs.Workload{Namespace: "payments"},
 		inputs.Profile{Name: "outbound", Namespace: "payments"},
 		inputs.Rule{Name: "inject-context"},

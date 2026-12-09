@@ -54,25 +54,25 @@ var benchBodySizes = []int{1 << 10, 64 << 10, 1 << 20}
 // request and a real upstream response always include. The credentials are
 // present so HeaderModeAll copies them like any other header.
 func benchStream(nOperator int) *filter.Stream {
-	reqHeaders := map[string]string{
-		":method":       "POST",
-		":scheme":       "https",
-		":authority":    "api.example.com",
-		":path":         "/v1/run?debug=true&trace=1",
-		"content-type":  "application/json",
-		"x-request-id":  "req-bench",
-		"authorization": "Bearer caller-credential",
-		"cookie":        "session=abc",
+	reqHeaders := httpreq.Headers{
+		":method":       {"POST"},
+		":scheme":       {"https"},
+		":authority":    {"api.example.com"},
+		":path":         {"/v1/run?debug=true&trace=1"},
+		"content-type":  {"application/json"},
+		"x-request-id":  {"req-bench"},
+		"authorization": {"Bearer caller-credential"},
+		"cookie":        {"session=abc"},
 	}
-	respHeaders := map[string]string{
-		":status":      "200",
-		"content-type": "application/json",
-		"set-cookie":   "session=upstream-minted",
+	respHeaders := httpreq.Headers{
+		":status":      {"200"},
+		"content-type": {"application/json"},
+		"set-cookie":   {"session=upstream-minted"},
 	}
 	for i := 0; i < nOperator; i++ {
 		suffix := strconv.Itoa(i)
-		reqHeaders["x-agent-"+suffix] = "request-value-" + suffix
-		respHeaders["x-upstream-"+suffix] = "response-value-" + suffix
+		reqHeaders["x-agent-"+suffix] = []string{"request-value-" + suffix}
+		respHeaders["x-upstream-"+suffix] = []string{"response-value-" + suffix}
 	}
 	return &filter.Stream{
 		RequestContext: filter.RequestContext{Caller: filter.CallerContext{
@@ -86,7 +86,7 @@ func benchStream(nOperator int) *filter.Stream {
 				},
 			},
 		},
-			RequestID: reqHeaders["x-request-id"],
+			RequestID: reqHeaders.Last("x-request-id"),
 			Request: httpreq.HTTPRequest{
 				Host:     "api.example.com",
 				Port:     443,
@@ -385,12 +385,8 @@ func BenchmarkMarshalInvocation(b *testing.B) {
 	}
 }
 
-// BenchmarkDecisionValidate prices the answer-side check, which runs per callout
-// against the phase being answered (filter.go:157). The mutation count axis
-// matters because every header mutation is name-validated here and then
-// name-validated again in headerOps (apply.go:114). No invocation is built:
-// Validate reads nothing but the phase, so its cost is independent of the
-// exchange size.
+// BenchmarkDecisionValidate measures validation for the active phase,
+// varying the number of header mutations.
 func BenchmarkDecisionValidate(b *testing.B) {
 	for _, mutations := range []int{0, 1, 8} {
 		b.Run("mutations="+strconv.Itoa(mutations), func(b *testing.B) {
@@ -424,9 +420,7 @@ func BenchmarkDecisionValidate(b *testing.B) {
 	})
 }
 
-// BenchmarkDecisionAction prices the translation into an engine action, whose
-// cost is headerOps re-validating and lower-casing every mutation name
-// (apply.go:104).
+// BenchmarkDecisionAction measures validation and conversion into an engine action.
 func BenchmarkDecisionAction(b *testing.B) {
 	for _, mutations := range []int{0, 1, 8} {
 		b.Run("mutations="+strconv.Itoa(mutations), func(b *testing.B) {

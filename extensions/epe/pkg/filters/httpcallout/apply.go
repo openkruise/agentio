@@ -14,46 +14,30 @@
 package httpcallout
 
 import (
-	"fmt"
+	"strings"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 )
 
-// decisionAction translates a validated Decision into the engine's action. It
-// assumes Decision.Validate already ran; the guards it repeats are the ones a
-// translation cannot proceed without, not a second validation pass.
+// decisionAction validates the webhook reply for this phase and translates it
+// into an engine action.
 func decisionAction(phase Phase, d Decision) (filter.Action, error) {
-	if phase != PhaseRequest && phase != PhaseResponse {
-		return filter.Action{}, fmt.Errorf("unknown callout phase %q", phase)
+	if err := d.Validate(phase); err != nil {
+		return filter.Action{}, err
 	}
-
-	switch d.Action {
-	case ActionRespond:
-		return respondAction(d)
-	case ActionContinue:
-		return continueAction(phase, d)
-	default:
-		return filter.Action{}, fmt.Errorf("unknown callout action %q", d.Action)
+	if d.Action == ActionRespond {
+		return respondAction(d), nil
 	}
+	return continueAction(phase, d), nil
 }
 
 // respondAction builds the terminal reply. filter.Stop takes no mutations by
 // design: the message the callout rejected never goes anywhere, so mutating it
 // would be meaningless.
-func respondAction(d Decision) (filter.Action, error) {
-	if d.Response == nil {
-		return filter.Action{}, fmt.Errorf("respond action has no response")
-	}
-	if d.Response.StatusCode == nil {
-		return filter.Action{}, fmt.Errorf("respond action has no response status")
-	}
-	ops, err := headerOps(d.Response.Headers)
-	if err != nil {
-		return filter.Action{}, err
-	}
+func respondAction(d Decision) filter.Action {
 	reply := filter.Reply{
 		Status:    *d.Response.StatusCode,
-		HeaderOps: ops,
+		HeaderOps: headerOps(d.Response.Headers),
 		// Reason is the only audit channel a respond decision has; Details is
 		// where the engine can carry it (RESPONSE_CODE_DETAILS). Validate has
 		// already bounded it to what Envoy tolerates on that path.
@@ -62,12 +46,12 @@ func respondAction(d Decision) (filter.Action, error) {
 	if d.Response.Body != nil {
 		reply.Body = []byte(*d.Response.Body)
 	}
-	return filter.Stop(reply), nil
+	return filter.Stop(reply)
 }
 
 // continueAction folds the phase-appropriate mutation, or none at all when the
 // callout changed nothing.
-func continueAction(phase Phase, d Decision) (filter.Action, error) {
+func continueAction(phase Phase, d Decision) filter.Action {
 	var (
 		headers []HeaderMutation
 		body    *Body
@@ -81,45 +65,34 @@ func continueAction(phase Phase, d Decision) (filter.Action, error) {
 		headers, body, status = d.Response.Headers, d.Response.Body, d.Response.StatusCode
 	}
 
-	ops, err := headerOps(headers)
-	if err != nil {
-		return filter.Action{}, err
-	}
-	if ops == nil && body == nil && status == nil {
-		return filter.Continue(), nil
+	if len(headers) == 0 && body == nil && status == nil {
+		return filter.Continue()
 	}
 
-	mutation := filter.Mutation{HeaderOps: ops, StatusCode: status}
+	mutation := filter.Mutation{HeaderOps: headerOps(headers), StatusCode: status}
 	// nil leaves the body alone; non-nil, including empty, replaces it — the
 	// same contract filter.Mutation.Body documents.
 	if body != nil {
 		mutation.Body = []byte(*body)
 	}
-	return filter.Continue(mutation), nil
+	return filter.Continue(mutation)
 }
 
-// headerOps folds wire mutations into engine ops, lower-casing each name.
-// Decision.Validate rejects a bad name but cannot rewrite its own receiver, so
-// this is the one place that normalizes case.
-func headerOps(mutations []HeaderMutation) ([]filter.HeaderOp, error) {
+// headerOps converts validated header mutations into engine ops in order.
+func headerOps(mutations []HeaderMutation) []filter.HeaderOp {
 	if len(mutations) == 0 {
-		return nil, nil
+		return nil
 	}
 	ops := make([]filter.HeaderOp, 0, len(mutations))
-	for idx, mutation := range mutations {
-		kind, known := opKinds[mutation.Operation]
-		if !known {
-			return nil, fmt.Errorf("header mutation %d has unknown operation %q", idx, mutation.Operation)
+	for _, mutation := range mutations {
+		op := filter.HeaderOp{
+			Kind: opKinds[mutation.Operation],
+			Name: strings.ToLower(mutation.Name),
 		}
-		name, err := filter.ValidateHeaderName(kind, mutation.Name)
-		if err != nil {
-			return nil, fmt.Errorf("header mutation %d: %w", idx, err)
-		}
-		op := filter.HeaderOp{Kind: kind, Name: name}
 		if mutation.Value != nil {
 			op.Value = *mutation.Value
 		}
 		ops = append(ops, op)
 	}
-	return ops, nil
+	return ops
 }

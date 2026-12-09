@@ -12,7 +12,7 @@ go test -race ./bench/epe/callout/... ./test/fixtures/httpcallout/... \
 Run the Envoy integration tests on Linux with a local Envoy image and Docker host networking:
 
 ```sh
-go test -v ./bench/epe/callout -run '^TestEnvoy(E2E|CalloutEvents)$' \
+go test -v ./bench/epe/callout -run '^TestEnvoy(E2E|CalloutPhases)$' \
   -args -envoy-image envoyproxy/envoy:v1.39.4
 ```
 

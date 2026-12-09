@@ -235,11 +235,11 @@ type bodyRead struct {
 // but a lenient upstream can is exactly how a tool call gets hidden from the
 // policy. Compressed and BOM-marked bodies are therefore decoded first (see
 // normalizeBody) so that only genuinely unjudgeable bodies are denied.
-func readBody(headers map[string]string, raw []byte) bodyRead {
+func readBody(contentEncoding string, raw []byte) bodyRead {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return bodyRead{status: statusAbsent}
 	}
-	body, ok := normalizeBody(headers, raw)
+	body, ok := normalizeBody(contentEncoding, raw)
 	if !ok {
 		return bodyRead{status: statusUnreadable}
 	}
@@ -286,7 +286,7 @@ func isBatchBody(body []byte) bool {
 // field-extraction view of readBody, kept for the streaming-parser comparisons
 // that only care about the two field values.
 func parseJSONRPCBody(body []byte) (method, toolName string) {
-	r := readBody(nil, body)
+	r := readBody("", body)
 	if r.status != statusMessage {
 		return "", ""
 	}

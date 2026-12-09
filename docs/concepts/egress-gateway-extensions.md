@@ -14,7 +14,7 @@ Choose **Additional ext proc** when you already have an Envoy gRPC processor, ne
 | Where do I configure it? | Register `extensionProviders[].httpCallout` in `AgentioConfig` and reference it from a profile rule's `actions.httpCallout`. | Add the processor to `AgentioConfig.additionalExtProcs`. |
 | How does the service receive the body? | The rule enables buffering per direction. The limit is 1 MiB by default and up to 8 MiB per direction. Larger bodies trigger the rule's `failStrategy`. | Envoy initially sends request headers by default. After seeing the headers, the processor can use `mode_override` to subscribe to buffered or streamed body events. |
 
-For each matched HTTPCallout rule, EPE sends a separate POST for each enabled direction that the exchange reaches. If the response decision depends on the request, correlate the two POSTs with the EPE-generated `X-Request-ID` HTTP header. Expire any saved state because an exchange can end before a response invocation. With Additional ext proc, events for the exchange arrive on the same bidirectional gRPC stream.
+For each matched HTTPCallout rule, EPE sends a separate POST for each enabled direction that the exchange reaches. The outer `X-Request-ID` HTTP header correlates callout POSTs with the request. If multiple rules match, the webhook can receive multiple request or response invocations with that ID. With Additional ext proc, events for the exchange arrive on the same bidirectional gRPC stream.
 
 ### Traffic selection and visibility
 

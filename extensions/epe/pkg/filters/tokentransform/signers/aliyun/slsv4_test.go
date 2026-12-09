@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 )
 
 func TestSignResignsSLSV4(t *testing.T) {
@@ -52,11 +53,11 @@ func TestSignResignsSLSV4(t *testing.T) {
 				st.Request.Method = tc.method
 				st.Request.Path = "/logstores/store/index"
 				st.Request.RawQuery = "type=histogram&topic=&query=a%2Bb+and+c"
-				h := map[string]string{
-					":authority":        st.Request.Host,
-					"x-log-date":        "20240603T120100Z",
-					"x-log-apiversion":  "0.6.0",
-					"x-log-bodyrawsize": "0",
+				h := httpreq.Headers{
+					":authority":        {st.Request.Host},
+					"x-log-date":        {"20240603T120100Z"},
+					"x-log-apiversion":  {"0.6.0"},
+					"x-log-bodyrawsize": {"0"},
 				}
 				st.Request.Headers = h
 				names := "date;host;x-log-apiversion;x-log-bodyrawsize;x-log-date;x-log-signaturemethod"
@@ -64,23 +65,20 @@ func TestSignResignsSLSV4(t *testing.T) {
 				if tc.method == "POST" {
 					st.Request.Path = "/logstores/store/logs"
 					st.Request.RawQuery = ""
-					h["content-type"] = "application/json"
-					h["x-log-bodyrawsize"] = "15"
+					h["content-type"] = []string{"application/json"}
+					h["x-log-bodyrawsize"] = []string{"15"}
 					names = "content-type;" + names
 					body = []byte(`{"query":"a+b"}`)
 				}
 
-				h["authorization"] = "SLS4-HMAC-SHA256 Credential=oldAK" + scope + ",Signature=" + strings.Repeat(
-					"0",
-					64,
-				)
+				h["authorization"] = []string{"SLS4-HMAC-SHA256 Credential=oldAK" + scope + ",Signature=" + strings.Repeat("0", 64)}
 				if format == "explicit" {
-					h["authorization"] = "SLS4-HMAC-SHA256 Credential=oldAK" + scope + ", SignedHeaders=" + names + ", Signature=" + tc.explicitSig
-					h["date"] = "Mon, 03 Jun 2024 12:01:00 GMT"
-					h["x-log-signaturemethod"] = "hmac-sha256"
+					h["authorization"] = []string{"SLS4-HMAC-SHA256 Credential=oldAK" + scope + ", SignedHeaders=" + names + ", Signature=" + tc.explicitSig}
+					h["date"] = []string{"Mon, 03 Jun 2024 12:01:00 GMT"}
+					h["x-log-signaturemethod"] = []string{"hmac-sha256"}
 				} else {
-					h["x-acs-security-token"] = "oldToken"
-					h["x-log-content-sha256"] = tc.digest
+					h["x-acs-security-token"] = []string{"oldToken"}
+					h["x-log-content-sha256"] = []string{tc.digest}
 				}
 				signer := New()
 				needBody, err := signer.WantsBody(&st)
@@ -137,12 +135,12 @@ func TestRejectInvalidSLSSignatures(t *testing.T) {
 			st.Request.Host = "demo.cn-hongkong.log.aliyuncs.com"
 			st.Request.Method = "GET"
 			st.Request.Path = "/"
-			st.Request.Headers = map[string]string{
-				"authorization":         tc.auth,
-				"x-log-signaturemethod": tc.method,
-				"x-log-date":            "20240603T120100Z",
-				"x-log-content-sha256":  tc.digest,
-				"x-extra":               "value",
+			st.Request.Headers = httpreq.Headers{
+				"authorization":         {tc.auth},
+				"x-log-signaturemethod": {tc.method},
+				"x-log-date":            {"20240603T120100Z"},
+				"x-log-content-sha256":  {tc.digest},
+				"x-extra":               {"value"},
 			}
 			if _, err := New().Sign(t.Context(), &st, nil, nil, stsCred(), nil); err == nil {
 				t.Fatal("invalid SLS request accepted")

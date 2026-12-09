@@ -94,29 +94,29 @@ func testStream() *filter.Stream {
 			RawQuery: "tag=a%2Fb&tag=c",
 			Method:   "POST",
 			Scheme:   "https",
-			Headers: map[string]string{
-				":method":       "POST",
-				":scheme":       "https",
-				":authority":    "api.example.com",
-				":path":         "/v1/run?tag=a%2Fb&tag=c",
-				"content-type":  "application/json",
-				"x-tenant":      "demo",
-				"authorization": "Bearer caller-credential",
-				"cookie":        "session=abc",
-				"x-request-id":  "req-123",
+			Headers: httpreq.Headers{
+				":method":       {"POST"},
+				":scheme":       {"https"},
+				":authority":    {"api.example.com"},
+				":path":         {"/v1/run?tag=a%2Fb&tag=c"},
+				"content-type":  {"application/json"},
+				"x-tenant":      {"demo"},
+				"authorization": {"Bearer caller-credential"},
+				"cookie":        {"session=abc"},
+				"x-request-id":  {"req-123"},
 			},
 		}},
 		StreamRuntime: filter.StreamRuntime{
 			Info: filter.NewStreamInfo(),
 			Response: httpreq.HTTPResponse{
 				Status: 201,
-				Headers: map[string]string{
-					":status":            "201",
-					"content-type":       "text/plain",
-					"x-upstream":         "demo",
-					"set-cookie":         "session=upstream-minted",
-					"www-authenticate":   `Bearer realm="upstream"`,
-					"proxy-authenticate": `Basic realm="proxy"`,
+				Headers: httpreq.Headers{
+					":status":            {"201"},
+					"content-type":       {"text/plain"},
+					"x-upstream":         {"demo"},
+					"set-cookie":         {"session=upstream-minted"},
+					"www-authenticate":   {`Bearer realm="upstream"`},
+					"proxy-authenticate": {`Basic realm="proxy"`},
 				},
 			},
 		},
@@ -187,8 +187,8 @@ func TestBuildRequestInvocationPreservesHostAndEmptyQuery(t *testing.T) {
 	cfg := testConfig(t, Config{Request: &PhaseConfig{}})
 	st := testStream()
 	delete(st.Request.Headers, ":authority")
-	st.Request.Headers["host"] = "[2001:db8::1]:8443"
-	st.Request.Headers[":path"] = "/v1/run?"
+	st.Request.Headers["host"] = []string{"[2001:db8::1]:8443"}
+	st.Request.Headers[":path"] = []string{"/v1/run?"}
 
 	inv, err := buildRequestInvocation(cfg, st, filter.Body{})
 	if err != nil {
@@ -196,23 +196,6 @@ func TestBuildRequestInvocationPreservesHostAndEmptyQuery(t *testing.T) {
 	}
 	if inv.Request.Authority != "[2001:db8::1]:8443" || inv.Request.Path != "/v1/run?" {
 		t.Errorf("request authority = %q, path = %q", inv.Request.Authority, inv.Request.Path)
-	}
-}
-
-// TestBuildRequestInvocationSendsAPresentEmptyBody pins that a bodyless request
-// under a body-collecting phase still carries a body pointer, so the callout can
-// tell "the message had no body" from "the phase never collected one".
-func TestBuildRequestInvocationSendsAPresentEmptyBody(t *testing.T) {
-	cfg := testConfig(t, Config{Request: &PhaseConfig{Body: true}})
-	inv, err := buildRequestInvocation(cfg, testStream(), filter.Body{Complete: true})
-	if err != nil {
-		t.Fatalf("buildRequestInvocation: %v", err)
-	}
-	if inv.Request.Body == nil || string(*inv.Request.Body) != "" {
-		t.Fatalf("request body = %#v, want a pointer to the empty string", inv.Request.Body)
-	}
-	if err := inv.Validate(); err != nil {
-		t.Fatalf("built invocation failed Validate: %v", err)
 	}
 }
 
@@ -273,7 +256,7 @@ func TestBuildRequestInvocationHeaderModes(t *testing.T) {
 }
 
 // TestBuildRequestInvocationNeverAliasesStreamHeaders pins that the builder owns
-// its map: st.Request.Headers is shared with every other filter on the path.
+// the header map and its value slices.
 func TestBuildRequestInvocationNeverAliasesStreamHeaders(t *testing.T) {
 	cfg := testConfig(t, Config{Request: &PhaseConfig{Headers: HeadersConfig{Mode: HeaderModeAll}, Body: true}})
 	st := testStream()
@@ -284,6 +267,10 @@ func TestBuildRequestInvocationNeverAliasesStreamHeaders(t *testing.T) {
 		t.Fatalf("buildRequestInvocation: %v", err)
 	}
 	inv.Request.Headers["x-injected"] = []string{"value"}
+	inv.Request.Headers["content-type"][0] = "changed"
+	if got := st.Request.Headers.Last("content-type"); got != "application/json" {
+		t.Errorf("stream content-type = %q, want application/json", got)
+	}
 	if !reflect.DeepEqual(st.Request.Headers, before) {
 		t.Fatalf("stream headers = %#v, want them untouched at %#v", st.Request.Headers, before)
 	}
@@ -424,6 +411,10 @@ func TestBuildResponseInvocationNeverAliasesStreamHeaders(t *testing.T) {
 		t.Fatalf("buildResponseInvocation: %v", err)
 	}
 	inv.Response.Headers["x-injected"] = []string{"value"}
+	inv.Response.Headers["content-type"][0] = "changed"
+	if got := st.Response.Headers.Last("content-type"); got != "text/plain" {
+		t.Errorf("stream content-type = %q, want text/plain", got)
+	}
 	if !reflect.DeepEqual(st.Response.Headers, before) {
 		t.Fatalf("stream headers = %#v, want them untouched at %#v", st.Response.Headers, before)
 	}

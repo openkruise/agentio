@@ -195,10 +195,7 @@ func headerMutationFromOps(ops []filter.HeaderOp) (*extProcPb.HeaderMutation, bo
 		}
 		switch op.Kind {
 		case filter.HeaderSet:
-			mut.SetHeaders = append(mut.SetHeaders, &corev3.HeaderValueOption{
-				Header:       &corev3.HeaderValue{Key: op.Name, RawValue: []byte(op.Value)},
-				AppendAction: corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD,
-			})
+			mut.SetHeaders = append(mut.SetHeaders, overwriteHeader(op.Name, op.Value))
 		case filter.HeaderAdd:
 			mut.SetHeaders = append(mut.SetHeaders, &corev3.HeaderValueOption{
 				// Envoy ext_proc reads the append wrapper, defaulting to overwrite.

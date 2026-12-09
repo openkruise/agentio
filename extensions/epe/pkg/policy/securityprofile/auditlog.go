@@ -140,7 +140,7 @@ func buildMatch(u *unit, req *httpreq.HTTPRequest) audit.Match {
 	if len(rm.Headers) > 0 {
 		m.Headers = make(map[string]string, len(rm.Headers))
 		for _, h := range rm.Headers {
-			m.Headers[h.Name] = req.Headers[h.Name]
+			m.Headers[h.Name] = req.Headers.Last(h.Name)
 		}
 	}
 	if len(rm.QueryParams) > 0 {

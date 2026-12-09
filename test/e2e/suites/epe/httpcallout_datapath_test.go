@@ -282,8 +282,8 @@ func verifyCalloutDisclosure(t *testing.T, name, phase string, inv calloutInvoca
 		message = inv.Request
 	}
 	if name != "dual-body" && name != "deny" {
-		if message.Body != nil {
-			t.Errorf("%s disclosed a body: %q", phase, *message.Body)
+		if len(message.Headers) != 0 || message.Body != nil {
+			t.Errorf("%s disclosed content in a metadata-only callout: %+v", phase, message)
 		}
 		return
 	}
