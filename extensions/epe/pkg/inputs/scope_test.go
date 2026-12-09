@@ -32,7 +32,17 @@ import (
 // renamed, removed, or given pointer receivers.
 func TestScopeRendersTemplatePaths(t *testing.T) {
 	scope := inputs.NewScope(
-		inputs.RequestFrom(httpreq.HTTPRequest{Host: "api.example.com", Port: 443, Path: "/v1", Scheme: "https", Method: "GET", Query: map[string][]string{"q": {"1"}}, Headers: httpreq.Headers{"x-id": {"first", "abc"}}}),
+		inputs.RequestFrom(
+			httpreq.HTTPRequest{
+				Host:    "api.example.com",
+				Port:    443,
+				Path:    "/v1",
+				Scheme:  "https",
+				Method:  "GET",
+				Query:   map[string][]string{"q": {"1"}},
+				Headers: httpreq.Headers{"x-id": {"first", "abc"}},
+			},
+		),
 		inputs.Workload{Name: "p", Namespace: "ns", IP: "10.0.0.1", Labels: map[string]string{"app": "a"}},
 		inputs.Profile{Name: "sp", Namespace: "ns"},
 		inputs.Rule{Name: "r"},
@@ -204,7 +214,11 @@ func TestScopeInvariants(t *testing.T) {
 		// I5: a missing key errors; has() on it is false.
 		{name: "I5 missing header errors", expr: `request.headers["nope"] == "x"`, wantErr: "no such key"},
 		{name: "I5 has(missing field) is false", expr: `has(request.nope)`, want: false},
-		{name: "I5 repeated header is its last string value", expr: `request.headers["x-tenant"].startsWith("a")`, want: true},
+		{
+			name: "I5 repeated header is its last string value",
+			expr: `request.headers["x-tenant"].startsWith("a")`,
+			want: true,
+		},
 		{name: "I5 label lookup", expr: `pod.labels["app"] == "sleep"`, want: true},
 
 		// I6: queryParams takes the first value and skips empty slices.

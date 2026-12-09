@@ -71,9 +71,13 @@ func TestSignResignsSLSV4(t *testing.T) {
 					body = []byte(`{"query":"a+b"}`)
 				}
 
-				h["authorization"] = []string{"SLS4-HMAC-SHA256 Credential=oldAK" + scope + ",Signature=" + strings.Repeat("0", 64)}
+				h["authorization"] = []string{
+					"SLS4-HMAC-SHA256 Credential=oldAK" + scope + ",Signature=" + strings.Repeat("0", 64),
+				}
 				if format == "explicit" {
-					h["authorization"] = []string{"SLS4-HMAC-SHA256 Credential=oldAK" + scope + ", SignedHeaders=" + names + ", Signature=" + tc.explicitSig}
+					h["authorization"] = []string{
+						"SLS4-HMAC-SHA256 Credential=oldAK" + scope + ", SignedHeaders=" + names + ", Signature=" + tc.explicitSig,
+					}
 					h["date"] = []string{"Mon, 03 Jun 2024 12:01:00 GMT"}
 					h["x-log-signaturemethod"] = []string{"hmac-sha256"}
 				} else {

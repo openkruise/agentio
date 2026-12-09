@@ -51,7 +51,17 @@ func TestWorkloadLabel(t *testing.T) {
 }
 
 func TestRequestHeaderAndQuery(t *testing.T) {
-	r := RequestFrom(httpreq.HTTPRequest{Host: "h", Port: 80, Path: "/p", Scheme: "http", Method: "GET", Query: map[string][]string{"a": {"1", "2"}}, Headers: httpreq.Headers{"x-k": {"v"}}})
+	r := RequestFrom(
+		httpreq.HTTPRequest{
+			Host:    "h",
+			Port:    80,
+			Path:    "/p",
+			Scheme:  "http",
+			Method:  "GET",
+			Query:   map[string][]string{"a": {"1", "2"}},
+			Headers: httpreq.Headers{"x-k": {"v"}},
+		},
+	)
 	if got := r.Header("X-K"); got != "v" {
 		t.Errorf("Header case-insensitive = %q, want v", got)
 	}
