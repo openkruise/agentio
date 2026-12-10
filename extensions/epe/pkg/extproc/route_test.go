@@ -20,6 +20,7 @@ import (
 	"net/netip"
 	"testing"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"github.com/go-logr/logr"
 	"google.golang.org/grpc/metadata"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
+	"github.com/openkruise/agentio/extensions/epe/pkg/extproc/attributes"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/mcpacl"
 	proxyfilter "github.com/openkruise/agentio/extensions/epe/pkg/filters/proxy"
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
@@ -63,17 +65,13 @@ func TestProxyWaitsForRealMCPBodyVerdict(t *testing.T) {
 				{ID: filter.UnitID{Name: "first"}, Cfgs: []any{nil, proxyCfg}},
 				{ID: filter.UnitID{Name: "later-mcp"}, Cfgs: []any{mcpCfg, secondCfg}},
 			}
-			st := &filter.Stream{
-				RequestContext: filter.RequestContext{
-					Request: httpreq.HTTPRequest{
-						Method: "POST",
-						Headers: map[string]string{
-							"mcp-protocol-version": "2025-06-18",
-							"content-type":         "application/json",
-						},
-					},
-				},
-			}
+			headers := makeRequestHeaders("", "", "POST")
+			headers.Headers.Headers = append(headers.Headers.Headers,
+				&corev3.HeaderValue{Key: "mcp-protocol-version", RawValue: []byte("2025-06-18")},
+				&corev3.HeaderValue{Key: "content-type", RawValue: []byte("application/json")},
+			)
+			_, request := attributes.Extract(t.Context(), headers, nil)
+			st := &filter.Stream{RequestContext: filter.RequestContext{Request: request}}
 			h, err := eng.EvalRequestHeaders(context.Background(), st, units)
 			if err != nil || !h.NeedsBody() || h.Route == nil || h.Route.Proxy.URL != "http://first.example:80" {
 				t.Fatalf("headers=%+v err=%v", h, err)

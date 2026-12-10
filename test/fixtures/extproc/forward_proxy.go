@@ -17,13 +17,16 @@ package main
 import (
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"time"
+
+	"github.com/openkruise/agentio/pkg/log"
 )
+
+var forwardProxyLog = log.New("forward-proxy-fixture")
 
 // The fixture records the request target and always forwards to the test origin.
 func serveForwardProxy(origin string) error {
@@ -35,7 +38,7 @@ func serveForwardProxy(origin string) error {
 		Addr:              ":3128",
 		ReadHeaderTimeout: 5 * time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			log.Printf("%s request target %s", r.Method, r.RequestURI)
+			forwardProxyLog.Info(r.Method + " request target " + r.RequestURI)
 			if r.Method == http.MethodConnect {
 				forwardProxyTunnel(w, net.JoinHostPort(origin, "443"))
 				return
@@ -59,25 +62,25 @@ func forwardProxyTunnel(w http.ResponseWriter, target string) {
 	defer upstream.Close()
 	client, buffer, err := http.NewResponseController(w).Hijack()
 	if err != nil {
-		log.Printf("hijack CONNECT: %v", err)
+		forwardProxyLog.Warn("hijack CONNECT failed", "error", err)
 		return
 	}
 	defer client.Close()
 	if _, err := fmt.Fprint(buffer, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
-		log.Printf("write CONNECT response: %v", err)
+		forwardProxyLog.Warn("write CONNECT response failed", "error", err)
 		return
 	}
 	if err := buffer.Flush(); err != nil {
-		log.Printf("flush CONNECT response: %v", err)
+		forwardProxyLog.Warn("flush CONNECT response failed", "error", err)
 		return
 	}
 	go func() {
 		defer upstream.Close()
 		if _, err := io.Copy(upstream, buffer); err != nil {
-			log.Printf("copy CONNECT request: %v", err)
+			forwardProxyLog.Warn("copy CONNECT request failed", "error", err)
 		}
 	}()
 	if _, err := io.Copy(client, upstream); err != nil {
-		log.Printf("copy CONNECT response: %v", err)
+		forwardProxyLog.Warn("copy CONNECT response failed", "error", err)
 	}
 }

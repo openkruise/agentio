@@ -36,7 +36,8 @@ func TestSecurityProfileUpstreamForwardProxy(t *testing.T) {
 	ctx, cancel := e2e.Context(t, 6*time.Minute)
 	defer cancel()
 	namespace := resolvedAgentioConfig.Namespace
-	const originHost = "proxy-origin.test"
+	// EPE resolves the origin while curl uses a fixed IP to enter the gateway.
+	originHost := "upstream-proxy-origin." + namespace + ".svc.cluster.local"
 	const proxyName = "upstream-forward-proxy"
 	key, certificate, ca := generateConnectProxyCertificate(t, originHost)
 	e2econfig.New(scope).EvalFile(namespace, map[string]string{
@@ -46,7 +47,7 @@ func TestSecurityProfileUpstreamForwardProxy(t *testing.T) {
 		"OriginImage": echo.DefaultImage,
 		"ProxyImage":  resolvedAgentioConfig.ExtProcImage,
 		"ProxyName":   proxyName,
-		"Origin":      "upstream-proxy-origin." + namespace + ".svc.cluster.local",
+		"Origin":      originHost,
 	}, "testdata/upstream-forward-proxy.yaml").ApplyOrFail(t, kube.CreateOnly)
 	if _, err := environment.Kube.WaitReadyPods(ctx, namespace, "app=upstream-proxy-origin", 1); err != nil {
 		t.Fatal(err)

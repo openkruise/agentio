@@ -16,42 +16,35 @@ package extproc
 
 import (
 	"net/netip"
+	"reflect"
 	"strings"
 	"testing"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	"github.com/go-logr/logr"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
+	"github.com/openkruise/agentio/extensions/epe/pkg/extproc/attributes"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform/signers/aliyun"
-	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 )
 
 func TestProxySelectionPreservesAliyunSignedQuery(t *testing.T) {
 	const query = "AccessKeyId=old&Action=DescribeRegions&Signature=old&SignatureMethod=HMAC-SHA1&SignatureVersion=1.0"
+	headers := makeRequestHeaders("origin.test:80", "/?"+query, "GET")
+	headers.Headers.Headers = append(headers.Headers.Headers,
+		&corev3.HeaderValue{Key: ":scheme", RawValue: []byte("http")},
+	)
+	_, original := attributes.Extract(t.Context(), headers, nil)
 	for _, proxied := range []bool{false, true} {
 		name := "direct"
 		if proxied {
 			name = "proxy"
 		}
 		t.Run(name, func(t *testing.T) {
-			st := &filter.Stream{RequestContext: filter.RequestContext{
-				Request: httpreq.HTTPRequest{
-					Method:   "GET",
-					Host:     "origin.test",
-					Port:     80,
-					Scheme:   "http",
-					Path:     "/",
-					RawQuery: query,
-					Headers: map[string]string{
-						":method":    "GET",
-						":scheme":    "http",
-						":authority": "origin.test:80",
-						":path":      "/?" + query,
-					},
-				},
-			}}
+			_, request := attributes.Extract(t.Context(), headers, nil)
+			st := &filter.Stream{RequestContext: filter.RequestContext{Request: request}}
 			st.Caller.Subject.Workload.UID = "workload"
 			mutations, err := aliyun.New().Sign(t.Context(), st, nil, nil, tokentransform.Credential{
 				AccessKeyID:     "test-ak",
@@ -91,7 +84,7 @@ func TestProxySelectionPreservesAliyunSignedQuery(t *testing.T) {
 			if wirePath == "/?"+query || !strings.Contains(wirePath, "AccessKeyId=test-ak") {
 				t.Fatalf("missing signed path mutation: %q", wirePath)
 			}
-			if st.Request.RawQuery != query || st.Request.Headers[":path"] != "/?"+query {
+			if st.Request.RawQuery != query || !reflect.DeepEqual(st.Request.Headers, original.Headers) {
 				t.Fatal("matching input changed")
 			}
 		})

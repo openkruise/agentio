@@ -62,21 +62,14 @@ func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 			cfg := proxyfilter.Config{URL: proxy.URL}
 			eng := engine.NewEngine(regs, 0)
 			units := []filter.Unit{{Cfgs: []any{nil, cfg}}, {Cfgs: []any{mcp, nil}}}
-			st := &filter.Stream{
-				RequestContext: filter.RequestContext{
-					Request: httpreq.HTTPRequest{
-						Scheme: "http",
-						Host:   "203.0.113.10",
-						Port:   80,
-						Path:   "/tools",
-						Method: "POST",
-						Headers: map[string]string{
-							"mcp-protocol-version": "2025-06-18",
-							"content-type":         "application/json",
-						},
-					},
-				},
-			}
+			headers := makeRequestHeaders("203.0.113.10:80", "/tools", "POST")
+			headers.Headers.Headers = append(headers.Headers.Headers,
+				&corev3.HeaderValue{Key: ":scheme", RawValue: []byte("http")},
+				&corev3.HeaderValue{Key: "mcp-protocol-version", RawValue: []byte("2025-06-18")},
+				&corev3.HeaderValue{Key: "content-type", RawValue: []byte("application/json")},
+			)
+			_, request := attributes.Extract(t.Context(), headers, nil)
+			st := &filter.Stream{RequestContext: filter.RequestContext{Request: request}}
 			st.Caller.Subject.Workload.UID = "workload"
 			h, err := eng.EvalRequestHeaders(t.Context(), st, units)
 			if err != nil || !h.NeedsBody() {
