@@ -27,6 +27,26 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 )
 
+const (
+	reasonRequestHeadersModified   = "request_headers_modified"
+	reasonRequestPathRewritten     = "request_path_rewritten"
+	reasonRequestBodyReplaced      = "request_body_replaced"
+	reasonResponseHeadersModified  = "response_headers_modified"
+	reasonResponseStatusOverridden = "response_status_overridden"
+	reasonResponseBodyReplaced     = "response_body_replaced"
+	reasonUpstreamTargetOverridden = "upstream_target_overridden"
+
+	reasonPolicyBlocked          = "policy_blocked"
+	reasonExplicitBypass         = "explicit_bypass"
+	reasonMatchedWithoutMutation = "matched_without_mutation"
+	reasonNoRuleMatched          = "no_rule_matched"
+
+	reasonProcessingFailed     = "processing_failed"
+	reasonExtProcReceiveFailed = "ext_proc_receive_failed"
+	reasonExtProcSendFailed    = "ext_proc_send_failed"
+	reasonStreamInterrupted    = "stream_interrupted"
+)
+
 type messageEffect struct {
 	mutationReasons []string
 	blockReason     string
@@ -61,7 +81,7 @@ func classifyResponse(resp *extProcPb.ProcessingResponse, upstreamMutation bool)
 	case *extProcPb.ProcessingResponse_ImmediateResponse:
 		reason := r.ImmediateResponse.GetDetails()
 		if reason == "" {
-			reason = "policy_blocked"
+			reason = reasonPolicyBlocked
 		}
 		return messageEffect{blockReason: reason}
 	case *extProcPb.ProcessingResponse_RequestHeaders:
@@ -77,17 +97,17 @@ func classifyResponse(resp *extProcPb.ProcessingResponse, upstreamMutation bool)
 	}
 	reasons := commonMutationReasons(common, request)
 	if request && upstreamMutation && responseUpstream(resp) != nil {
-		reasons = append(reasons, "upstream_target_overridden")
+		reasons = append(reasons, reasonUpstreamTargetOverridden)
 	}
 	return messageEffect{mutationReasons: reasons}
 }
 
 func commonMutationReasons(common *extProcPb.CommonResponse, request bool) []string {
-	pseudoHeader, pseudoReason := ":status", "response_status_overridden"
-	headerReason, bodyReason := "response_headers_modified", "response_body_replaced"
+	pseudoHeader, pseudoReason := ":status", reasonResponseStatusOverridden
+	headerReason, bodyReason := reasonResponseHeadersModified, reasonResponseBodyReplaced
 	if request {
-		pseudoHeader, pseudoReason = ":path", "request_path_rewritten"
-		headerReason, bodyReason = "request_headers_modified", "request_body_replaced"
+		pseudoHeader, pseudoReason = ":path", reasonRequestPathRewritten
+		headerReason, bodyReason = reasonRequestHeadersModified, reasonRequestBodyReplaced
 	}
 
 	bodyChanged := common.GetBodyMutation().GetMutation() != nil
@@ -136,12 +156,12 @@ func deriveOutcome(
 		for _, unit := range matched {
 			for _, action := range unit.FilterActions {
 				if action.Kind == filter.ActionBypass {
-					return filter.DispositionBypassed, []string{"explicit_bypass"}
+					return filter.DispositionBypassed, []string{reasonExplicitBypass}
 				}
 			}
 		}
-		return filter.DispositionBypassed, []string{"matched_without_mutation"}
+		return filter.DispositionBypassed, []string{reasonMatchedWithoutMutation}
 	default:
-		return filter.DispositionPassthrough, []string{"no_rule_matched"}
+		return filter.DispositionPassthrough, []string{reasonNoRuleMatched}
 	}
 }

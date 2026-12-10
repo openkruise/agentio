@@ -142,7 +142,7 @@ func (s *Server) Process(srv extProcPb.ExternalProcessor_ProcessServer) (retErr 
 		}
 		if recvErr != nil {
 			logger.Error(recvErr, "cannot receive stream request")
-			state.failureReason = "ext_proc_receive_failed"
+			state.failureReason = reasonExtProcReceiveFailed
 			return status.Errorf(codes.Unknown, "cannot receive stream request: %v", recvErr)
 		}
 
@@ -176,7 +176,7 @@ func (s *Server) Process(srv extProcPb.ExternalProcessor_ProcessServer) (retErr 
 			// logged, for the same reason the failure path below does not.
 			logger.Error(nil, "unknown request type",
 				"messageType", fmt.Sprintf("%T", v))
-			state.failureReason = "processing_failed"
+			state.failureReason = reasonProcessingFailed
 			return status.Error(codes.Unknown, "unknown request type")
 		}
 
@@ -197,7 +197,7 @@ func (s *Server) Process(srv extProcPb.ExternalProcessor_ProcessServer) (retErr 
 					break
 				}
 			}
-			state.failureReason = "processing_failed"
+			state.failureReason = reasonProcessingFailed
 			return status.Errorf(status.Code(err), "failed to handle request: %v", err)
 		}
 
@@ -212,7 +212,7 @@ func (s *Server) Process(srv extProcPb.ExternalProcessor_ProcessServer) (retErr 
 			}
 			if err := srv.Send(resp); err != nil {
 				logger.Error(err, "send failed")
-				state.failureReason = "ext_proc_send_failed"
+				state.failureReason = reasonExtProcSendFailed
 				return status.Errorf(codes.Unknown, "failed to send response back to Envoy: %v", err)
 			}
 			state.effect.observe(classifyResponse(resp, state.upstreamMutation))
@@ -238,7 +238,7 @@ func (s *Server) finishStream(ctx context.Context, state *streamState, err error
 			info.Error = err.Error()
 		}
 		if state.failureReason == "" {
-			state.failureReason = "stream_interrupted"
+			state.failureReason = reasonStreamInterrupted
 		}
 	}
 	info.Outcome, info.OutcomeReasons = deriveOutcome(state.effect, state.failureReason, info.Matched)
