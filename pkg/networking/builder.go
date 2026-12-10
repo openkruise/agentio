@@ -53,13 +53,12 @@ const (
 	ExtProcCluster          = "sandbox-ext-proc"
 	PorterCluster           = "agentio-porter"
 	DNSCacheName            = "agentio_dns_cache"
-	NativeProxyHTTP         = "agentio.proxy.native.http"
-	NativeProxyHTTPS        = "agentio.proxy.native.https"
+	UpstreamProxyHTTP       = "agentio.proxy.http"
+	UpstreamProxyHTTPS      = "agentio.proxy.https"
 )
 
 type Inputs struct {
-	// ProxyTrustBundle contains independent proxy CA PEM. Empty trust rejects
-	// HTTPS proxies at request/connection authorization, without affecting direct traffic.
+	// ProxyTrustBundle contains the CA PEM used for SecurityProfile HTTPS proxy connections.
 	ProxyTrustBundle string
 	// LegacyGateway preserves the Istio-derived proxy wire contract during rolling upgrades.
 	LegacyGateway              bool
@@ -180,16 +179,6 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 		upstreamTrustBundle: inputs.UpstreamTrustBundle,
 		egressAuthorization: inputs.EgressAuthorization,
 		dnsCacheSettings:    inputs.Gateway.Config.GetDnsCache(),
-	}
-	if !b.legacyGateway {
-		// Preconfigure listeners so the first proxy rule can activate through RDS.
-		b.proxyTrustDigest = trustBundleDigest(inputs.ProxyTrustBundle)
-		b.originTrustDigest = trustBundleDigest(inputs.UpstreamTrustBundle)
-	}
-	for _, provider := range effective.additionalExtProcs {
-		if provider.GetRequest().GetHeaderMode() != configv1.HeaderSendMode_SKIP {
-			b.proxyRequestMutation = true
-		}
 	}
 	clusters, err := b.clusters(effective)
 	if err != nil {

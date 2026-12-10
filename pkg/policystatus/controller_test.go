@@ -30,6 +30,7 @@ import (
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/pkg/config"
+	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/kube"
 	"github.com/openkruise/agentio/pkg/model"
@@ -158,6 +159,19 @@ func TestSharedProfileValidation(t *testing.T) {
 			assert.Equal(t, tc.valid, compiled.Accepted.Status == metav1.ConditionTrue, compiled.Accepted.Message)
 		})
 	}
+}
+
+func TestTLSPassthroughProxyStatusWithSNIPolicyDisabled(t *testing.T) {
+	oldSNI := features.EnableSNITrafficPolicy
+	features.EnableSNITrafficPolicy = false
+	t.Cleanup(func() { features.EnableSNITrafficPolicy = oldSNI })
+	c, _ := testController(t, false)
+	s := profileSource(t, `{"rules":[{"name":"proxy","match":[{"domains":["origin.test"]}],
+		"actions":{"tls":{"action":"Passthrough"},"proxy":{"url":"http://proxy.test:80"}}}]}`, "")
+
+	ready := c.profileStatus(nil, *c.compileProfile(s))
+	assert.Equal(t, ready.Conditions[0].Status, metav1.ConditionTrue)
+	assert.Equal(t, ready.Conditions[2].Status, metav1.ConditionTrue)
 }
 
 func TestProfileReferencesRecoverWithoutSpecChange(t *testing.T) {

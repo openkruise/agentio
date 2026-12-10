@@ -56,25 +56,14 @@ func buildGraph(inputs Inputs, failures *failureRecorder, builder krt.OptionsBui
 		collectionOptions,
 	)
 	sandboxResources := newSandboxResources(inputs.Sandboxes, compiledSandboxes, failures, collectionOptions)
-	securityProfileResources := newSecurityProfileResources(policies.securityProfiles, failures, collectionOptions)
-	proxyRequired := newGatewayProxyRequirement(securityProfileResources, sandboxResources, collectionOptions)
 	// Resource families have disjoint keys, so the join needs no conflict resolution.
 	resources := krt.JoinCollection([]krt.Collection[model.Resource]{
 		sandboxResources,
 		newTrafficPolicyResources(policies.trafficPolicies, failures, collectionOptions),
-		securityProfileResources,
+		newSecurityProfileResources(policies.securityProfiles, failures, collectionOptions),
 		workloadResources,
 		newServiceResources(inputs, gateways, failures, collectionOptions),
-		newGatewayResources(
-			inputs,
-			base,
-			gatewayGlobalExtProc,
-			configuration,
-			gateways,
-			proxyRequired,
-			failures,
-			collectionOptions,
-		),
+		newGatewayResources(inputs, base, gatewayGlobalExtProc, configuration, gateways, failures, collectionOptions),
 	}, append(collectionOptions("resources"), krt.WithJoinUnchecked())...)
 
 	return &graph{

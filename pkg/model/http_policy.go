@@ -27,8 +27,8 @@ type HTTPPolicy struct {
 	Inputs []agentsv1alpha1.SecurityProfileInput `json:"inputs,omitempty"`
 }
 
-// HTTPPolicyFor projects the same HTTP rule order for control-plane delivery
-// and direct EPE compilation, including the bytes used to bind proxy decisions.
+// HTTPPolicyFor preserves HTTP rule order for control-plane delivery and
+// direct EPE compilation.
 func HTTPPolicyFor(spec *agentsv1alpha1.SecurityProfileSpec) HTTPPolicy {
 	result := HTTPPolicy{Inputs: spec.Inputs, Audit: spec.Audit}
 	for _, rule := range spec.Rules {

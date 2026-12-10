@@ -107,10 +107,6 @@ impl<'de> Deserialize<'de> for Policy {
 }
 
 impl Policy {
-    pub fn has_proxy_rule(&self) -> bool {
-        self.rules.iter().any(|rule| rule.proxy.is_some())
-    }
-
     pub fn evaluate(&self, sni: Option<&str>, port: Option<u32>) -> Action {
         let name = sni.unwrap_or("");
         let name = name.strip_suffix('.').unwrap_or(name);

@@ -39,16 +39,6 @@ func upstreamRoute(address string, clear bool) *filter.RouteMutation {
 	return &filter.RouteMutation{Upstream: &filter.UpstreamTarget{Address: &a}, ClearCache: clear}
 }
 
-func TestProxyDecisionCannotSilentlyUseExistingRoute(t *testing.T) {
-	r := applyRouteMutation(
-		defaultPassThrough[0],
-		&filter.RouteMutation{Proxy: &filter.ProxySelection{URL: "http://proxy.example:80"}},
-	)
-	if r.GetImmediateResponse().GetStatus().GetCode() != 503 || r.GetDynamicMetadata() != nil {
-		t.Fatalf("unsupported proxy must fail closed: %v", r)
-	}
-}
-
 func TestProxyWaitsForRealMCPBodyVerdict(t *testing.T) {
 	regs, err := filter.Build(mcpacl.Definition(), proxyfilter.Definition())
 	if err != nil {
@@ -104,12 +94,12 @@ func TestProxyWaitsForRealMCPBodyVerdict(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := translateRequestBodyResult(b)[0].GetImmediateResponse().GetStatus().GetCode()
+			got := translateProxyBody(st, b)[0].GetImmediateResponse().GetStatus().GetCode()
 			if action == "deny" && (got != 403 || b.Route != nil) {
 				t.Fatalf("MCP deny lost: %v", b)
 			}
 			if action == "allow" && got != 503 {
-				t.Fatalf("unsupported data plane silently allowed: %v", b)
+				t.Fatalf("proxy without an authorized address was allowed: %v", b)
 			}
 		})
 	}

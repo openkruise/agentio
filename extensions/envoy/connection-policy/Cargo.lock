@@ -9,7 +9,6 @@ dependencies = [
  "envoy-proxy-dynamic-modules-rust-sdk",
  "hickory-resolver",
  "moka",
- "ring",
  "serde",
  "serde_json",
  "tokio",

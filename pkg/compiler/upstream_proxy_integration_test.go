@@ -46,17 +46,16 @@ import (
 	"time"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
-	processmode "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	discoveryservice "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	extservice "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	api "github.com/openkruise/agents-api/agents/v1alpha1"
+	"golang.org/x/net/http2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/structpb"
 
@@ -78,7 +77,6 @@ import (
 	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/networking"
 	"github.com/openkruise/agentio/pkg/policy"
-	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
 type nativeProfileStore struct{ profile *securityprofile.Profile }
@@ -87,8 +85,8 @@ func discardTestErr(error) {}
 
 type nativePostProcessor struct {
 	extservice.UnimplementedExternalProcessorServer
-	body  bool
-	calls atomic.Int64
+	mutateRequest bool
+	calls         atomic.Int64
 }
 
 func (s *nativePostProcessor) Process(stream extservice.ExternalProcessor_ProcessServer) error {
@@ -103,32 +101,16 @@ func (s *nativePostProcessor) Process(stream extservice.ExternalProcessor_Proces
 		s.calls.Add(1)
 		out := &extservice.ProcessingResponse{}
 		if r.GetRequestHeaders() != nil {
+			response := &extservice.CommonResponse{}
+			if s.mutateRequest {
+				response.HeaderMutation = &extservice.HeaderMutation{
+					SetHeaders: []*corev3.HeaderValueOption{
+						{Header: &corev3.HeaderValue{Key: "x-post-processor", RawValue: []byte("modified")}},
+					},
+				}
+			}
 			out.Response = &extservice.ProcessingResponse_RequestHeaders{
-				RequestHeaders: &extservice.HeadersResponse{
-					Response: &extservice.CommonResponse{
-						HeaderMutation: &extservice.HeaderMutation{
-							SetHeaders: []*corev3.HeaderValueOption{
-								{Header: &corev3.HeaderValue{Key: "x-post-processor", RawValue: []byte("modified")}},
-							},
-						},
-					},
-				},
-			}
-			if s.body {
-				out.ModeOverride = &processmode.ProcessingMode{RequestBodyMode: processmode.ProcessingMode_BUFFERED}
-				out.GetRequestHeaders().Response.HeaderMutation.RemoveHeaders = []string{"content-length"}
-			}
-		} else if r.GetRequestBody() != nil {
-			out.Response = &extservice.ProcessingResponse_RequestBody{
-				RequestBody: &extservice.BodyResponse{
-					Response: &extservice.CommonResponse{
-						BodyMutation: &extservice.BodyMutation{
-							Mutation: &extservice.BodyMutation_Body{
-								Body: []byte(`{"jsonrpc":"2.0","method":"tools/call","params":{"name":"forbidden"}}`),
-							},
-						},
-					},
-				},
+				RequestHeaders: &extservice.HeadersResponse{Response: response},
 			}
 		} else if r.GetResponseHeaders() != nil {
 			out.Response = &extservice.ProcessingResponse_ResponseHeaders{
@@ -152,7 +134,7 @@ func (s *nativePostProcessor) Process(stream extservice.ExternalProcessor_Proces
 }
 
 // Use the production Aliyun signer with fixture credentials inside the engine,
-// before ext_proc publishes the final receipt; never rewrite a signed verdict.
+// so the proxy decision and signed query are returned in the same response.
 type nativeQuerySigner struct{ filter.Filter }
 
 func (s nativeQuerySigner) OnRequestHeaders(ctx context.Context, st *filter.Stream) (filter.Action, error) {
@@ -239,9 +221,6 @@ func (s nativeVerdictServer) Process(stream extservice.ExternalProcessor_Process
 func (s nativeVerdictStream) Send(response *extservice.ProcessingResponse) error {
 	metadata := response.GetDynamicMetadata().GetFields()["agentio.proxy"].GetStructValue()
 	if metadata != nil {
-		if s.fault == "missing-decision" {
-			delete(metadata.Fields, "decision")
-		}
 		if text := metadata.Fields["decision"].GetStringValue(); text != "" {
 			var decision map[string]any
 			if err := json.Unmarshal([]byte(text), &decision); err != nil {
@@ -250,8 +229,6 @@ func (s nativeVerdictStream) Send(response *extservice.ProcessingResponse) error
 			switch s.fault {
 			case "proxy-port":
 				decision["proxyURL"] = "http://proxy.test:1"
-			case "binding":
-				decision["binding"].(map[string]any)["authority"] = "other.test:443"
 			case "missing-pin":
 				delete(decision, "proxyAddress")
 			}
@@ -404,7 +381,7 @@ func nativeCertificate(t *testing.T, name string) nativeCert {
 // client and ext_proc processor, then through the production EPE resolver,
 // Rust module, and generated Envoy graph. HBONE uses a real mTLS client URI
 // SAN; fixture ADS supplies workload lookup data and compiled profile bodies.
-func TestNativeProxyIntegration(t *testing.T) {
+func TestUpstreamProxyIntegration(t *testing.T) {
 	binary, projector := os.Getenv("AGENTIO_TEST_ENVOY_BINARY"), os.Getenv("AGENTIO_TEST_PORTER_PROJECTOR")
 	if binary == "" || projector == "" {
 		t.Skip("requires rebuilt Linux module, pinned Envoy, and Porter native_projection example")
@@ -439,34 +416,35 @@ func TestNativeProxyIntegration(t *testing.T) {
 		{"only_proxy_origin_https_via_http", true, false, false, ""}, {"only_proxy_origin_https_via_https", true, true, false, ""},
 		{"sequence_http_http", false, false, false, ""}, {"sequence_http_https", false, true, false, ""},
 		{"sequence_https_http", true, false, false, ""}, {"sequence_https_https", true, true, false, ""},
+		{"concurrent_https_proxies", true, true, false, ""},
 		{"https_http", true, false, false, ""}, {"https_https", true, true, false, ""},
+		{"https_h2_http", true, false, false, ""}, {"https_h2_https", true, true, false, ""},
 		{"signed_query_http", false, false, false, ""}, {"signed_query_https", true, true, false, ""},
 		{"absolute_http_denied", false, false, false, "absolute"}, {"absolute_https_denied", true, true, false, "absolute"},
-		{"no_primary_http_denied", false, false, false, "no-primary"},
-		{"no_primary_https_denied", true, true, false, "no-primary"},
+
 		{"passthrough_http", true, false, true, ""}, {"passthrough_https", true, true, true, ""},
 		{"wrong_proxy_ca", true, true, false, "proxy-ca"}, {"wrong_origin_ca", true, true, false, "origin-ca"},
 		{"wrong_proxy_san", true, true, false, "proxy-san"}, {"wrong_origin_san", true, true, false, "origin-san"},
-		{"passthrough_missing_capability", true, true, true, "sni-capability"},
+
 		{"passthrough_dns_failure", true, true, true, "sni-dns"}, {"passthrough_proxy_ca_failure", true, true, true, "sni-proxy-ca"},
 		{"dns_pin", true, true, false, ""},
 		{"connect_502", true, true, false, "502"}, {"later_block", false, false, false, "block"},
 		{"mcp_body_deny", false, false, false, "mcp"},
 		{"mcp_body_allow", true, true, false, ""},
-		{"mcp_body_allow_post_mutation", true, true, false, "post-body"},
+		{"mcp_body_allow_post_observer", true, true, false, ""},
 		{"ordinary_http", false, false, false, ""}, {"ordinary_https", true, true, false, ""},
 		{"ordinary_http_no_primary", false, false, false, ""}, {"ordinary_https_no_primary", true, true, false, ""},
+		{"ordinary_http_no_primary_trailers", false, false, false, ""},
+		{"ordinary_https_no_primary_trailers", true, true, false, ""},
 		{"ordinary_http_postprocessor", false, false, false, ""},
 		{"ordinary_http_no_proxy_ca", false, false, false, ""}, {"ordinary_https_no_proxy_ca", true, true, false, ""},
 		{"ordinary_http_header_skip", false, false, false, ""},
-		{"proxy_primary_header_skip_denied", false, false, false, "header-skip"},
-		{"missing_proxy_trust_http", false, true, false, "proxy-trust"}, {"missing_proxy_trust_https", true, true, false, "proxy-trust"},
+
 		{"only_proxy_http_no_ca", false, false, false, ""},
 		{"proxy_response_only_processor", true, true, false, ""},
 		{"tampered_proxy_port", false, false, false, "proxy-port"},
-		{"tampered_binding", false, false, false, "binding"}, {"missing_pin", false, false, false, "missing-pin"},
-		{"missing_decision", false, false, false, "missing-decision"},
-		{"missing_capability", false, false, false, "capability"}, {"proxy_ip_acl", false, false, false, "acl"},
+		{"missing_pin", false, false, false, "missing-pin"},
+		{"proxy_ip_acl", false, false, false, "acl"},
 		{"unmanaged_connect_native", false, false, false, ""},
 		{"managed_connect_denied", false, false, false, ""},
 		{"proxy_dns_failure", false, false, false, "dns"},
@@ -477,6 +455,16 @@ func TestNativeProxyIntegration(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			applicationConnect := strings.HasPrefix(c.name, "unmanaged_connect_")
 			ordinary := strings.HasPrefix(c.name, "ordinary_")
+			observeProxiedRequest := c.name == "mcp_body_allow_post_observer"
+			concurrentProxies := c.name == "concurrent_https_proxies"
+			withTrailers := strings.HasSuffix(c.name, "_trailers")
+			var wantOriginProtocol string
+			switch c.name {
+			case "https_http", "https_https":
+				wantOriginProtocol = "HTTP/1.1"
+			case "https_h2_http", "https_h2_https":
+				wantOriginProtocol = "HTTP/2.0"
+			}
 			originCA, proxyCA, gatewayCA := nativeCertificate(
 				t,
 				"origin.test",
@@ -500,6 +488,9 @@ func TestNativeProxyIntegration(t *testing.T) {
 			release, canceled := make(chan struct{}), make(chan struct{})
 			origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				originCalls.Add(1)
+				if wantOriginProtocol != "" && r.Proto != wantOriginProtocol {
+					t.Errorf("origin protocol = %s, want %s", r.Proto, wantOriginProtocol)
+				}
 				if c.name == "https_http" && r.Host != "origin.test" {
 					t.Errorf("tunneled Host = %q, want origin.test", r.Host)
 				}
@@ -532,7 +523,7 @@ func TestNativeProxyIntegration(t *testing.T) {
 				if c.name == "large_upload" && count != 1<<20 {
 					t.Errorf("upload bytes=%d", count)
 				}
-				if c.name == "upload_trailers" && r.Trailer.Get("X-Sent") != "done" {
+				if withTrailers && r.Trailer.Get("X-Sent") != "done" {
 					t.Errorf("request trailers=%v", r.Trailer)
 				}
 				if c.name == "cancel" {
@@ -564,6 +555,14 @@ func TestNativeProxyIntegration(t *testing.T) {
 					return
 				}
 				w.Header().Set("Trailer", "X-End")
+				if concurrentProxies && r.URL.Path == "/a" {
+					w.(http.Flusher).Flush()
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
 				payload := "origin"
 				if c.name == "large_response" {
 					payload = strings.Repeat("r", 2<<20)
@@ -583,6 +582,7 @@ func TestNativeProxyIntegration(t *testing.T) {
 			}
 			if c.originTLS {
 				origin.TLS = &tls.Config{Certificates: []tls.Certificate{originCA.cert}}
+				origin.EnableHTTP2 = wantOriginProtocol == "HTTP/2.0"
 				origin.StartTLS()
 			} else {
 				origin.Start()
@@ -602,6 +602,9 @@ func TestNativeProxyIntegration(t *testing.T) {
 			proxy := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == "CONNECT" {
 					connects.Add(1)
+					if r.Proto != "HTTP/1.1" {
+						t.Errorf("proxy CONNECT protocol = %s, want HTTP/1.1", r.Proto)
+					}
 					if r.Host != originAuthority {
 						t.Errorf("CONNECT authority %q", r.Host)
 						w.WriteHeader(400)
@@ -697,7 +700,7 @@ func TestNativeProxyIntegration(t *testing.T) {
 			}
 			proxy.Config.Handler = wrap("A")
 			var proxyBURL string
-			if strings.HasPrefix(c.name, "sequence") {
+			if strings.HasPrefix(c.name, "sequence") || concurrentProxies {
 				b := httptest.NewUnstartedServer(wrap("B"))
 				if err := b.Listener.Close(); err != nil {
 					t.Fatal(err)
@@ -785,7 +788,7 @@ func TestNativeProxyIntegration(t *testing.T) {
 					Name:      "profile",
 					Namespace: "ns",
 					Uid:       "profile",
-					SniPolicy: policy.ProjectSNIPolicy(sni),
+					SniPolicy: sni,
 					TcpPolicy: &securityv1.TCPPolicy{},
 				},
 				spec,
@@ -794,21 +797,6 @@ func TestNativeProxyIntegration(t *testing.T) {
 				t.Fatal(err)
 			}
 			directory := t.TempDir()
-			profilePath := filepath.Join(directory, "profile.pb")
-			data, err := proto.Marshal(wire)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err = os.WriteFile(profilePath, data, 0600); err != nil {
-				t.Fatal(err)
-			}
-			projected, err := exec.Command(projector, profilePath).CombinedOutput()
-			if err != nil {
-				t.Fatalf("Porter: %v %s", err, projected)
-			}
-			if err = os.WriteFile(filepath.Join(directory, "projection.json"), projected, 0600); err != nil {
-				t.Fatal(err)
-			}
 			porterPort, ads, stopPorter := nativeLivePorter(t, projector, directory, wire)
 			edge := nativeHBONECertificates(t)
 			regs, err := wiring.BuildValidationFilters()
@@ -835,30 +823,22 @@ func TestNativeProxyIntegration(t *testing.T) {
 			defer server.Stop()
 			dns := dnsclient.NewClient(
 				dnsclient.LookupFunc(
-					func(ctx context.Context, host string, _ dnsclient.Family) (dnsclient.LookupResult, error) {
-						if (applicationConnect || ordinary) && host == "origin.test" {
-							// Tunnel-target authorization resolves the synthetic origin;
-							// the proxy fixture owns the separate physical origin socket.
-							return dnsclient.LookupResult{
-								Addresses: []netip.Addr{netip.MustParseAddr(proxyIP)},
-								TTL:       time.Minute,
-							}, nil
+					func(_ context.Context, host string, _ dnsclient.Family) (dnsclient.LookupResult, error) {
+						ip := netip.MustParseAddr(proxyIP)
+						switch host {
+						case "origin.test":
+							// The proxy fixture dials the separate origin listener.
+						case "proxy.test", "does-not-resolve.test":
+							if c.fault == "dns" {
+								return dnsclient.LookupResult{}, fmt.Errorf("fixture DNS unavailable")
+							}
+							if c.fault == "acl" {
+								ip = netip.MustParseAddr("127.0.0.1")
+							}
+						default:
+							return dnsclient.LookupResult{}, fmt.Errorf("unexpected fixture DNS name %q", host)
 						}
-						if host != "proxy.test" && host != "does-not-resolve.test" {
-							return dnsclient.LookupResult{}, fmt.Errorf("unexpected origin DNS %q", host)
-						}
-						addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
-						if c.name == "dns_pin" {
-							addresses = []netip.Addr{netip.MustParseAddr(proxyIP)}
-							err = nil
-						}
-						if c.fault == "dns" {
-							return dnsclient.LookupResult{}, fmt.Errorf("fixture DNS unavailable")
-						}
-						if c.fault == "acl" {
-							addresses = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
-						}
-						return dnsclient.LookupResult{Addresses: addresses, TTL: time.Minute}, err
+						return dnsclient.LookupResult{Addresses: []netip.Addr{ip}, TTL: time.Minute}, nil
 					},
 				),
 				time.Second,
@@ -875,26 +855,25 @@ func TestNativeProxyIntegration(t *testing.T) {
 			if c.fault == "origin-ca" {
 				originTrust = proxyCA.pem
 			}
-			if strings.Contains(c.name, "no_proxy_ca") || strings.HasSuffix(c.name, "no_ca") ||
-				c.fault == "proxy-trust" {
+			if strings.Contains(c.name, "no_proxy_ca") || strings.HasSuffix(c.name, "no_ca") {
 				proxyTrust = ""
 			}
 			gatewayConfig := &configv1.EgressGateway{
 				ExtProc: &configv1.ExtProcProvider{Service: "127.0.0.1", Port: uint32(rpc.Addr().(*net.TCPAddr).Port)},
 			}
-			if c.fault == "no-primary" || strings.Contains(c.name, "no_primary") {
+			if strings.Contains(c.name, "no_primary") {
 				gatewayConfig.ExtProc = nil
 			}
-			if strings.Contains(c.name, "header_skip") || c.fault == "header-skip" {
+			if strings.Contains(c.name, "header_skip") {
 				gatewayConfig.ExtProc.Request = &configv1.ProcessingModeOptions{
 					HeaderMode: configv1.HeaderSendMode_SKIP,
 				}
 			}
 			var post *nativePostProcessor
 			var additional []*configv1.ExtProcProvider
-			if c.fault == "post-body" || c.name == "ordinary_http_postprocessor" ||
+			if observeProxiedRequest || c.name == "ordinary_http_postprocessor" ||
 				c.name == "proxy_response_only_processor" {
-				post = &nativePostProcessor{body: c.fault == "post-body"}
+				post = &nativePostProcessor{mutateRequest: c.name == "ordinary_http_postprocessor"}
 				listener, err := net.Listen("tcp4", "127.0.0.1:0")
 				if err != nil {
 					t.Fatal(err)
@@ -922,19 +901,7 @@ func TestNativeProxyIntegration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !ordinary && !applicationConnect && !c.passthrough {
-				for i, resource := range resources {
-					if resource.Key.TypeURL == model.RouteType &&
-						(resource.XDSName == networking.HTTPForwardProxy || resource.XDSName == networking.TLSConnectOriginate) {
-						guarded, err := requireGatewayEPE(resource)
-						if err != nil {
-							t.Fatal(err)
-						}
-						resources[i] = guarded
-					}
-				}
-			}
-			address := nativeEnvoyFixture(t, binary, directory, resources, gatewayCA, c.fault, porterPort, edge)
+			address := nativeEnvoyFixture(t, binary, directory, resources, gatewayCA, porterPort, edge)
 			conn, err := net.DialTimeout("tcp", address, 3*time.Second)
 			if err != nil {
 				t.Fatal(err)
@@ -1026,7 +993,11 @@ func TestNativeProxyIntegration(t *testing.T) {
 				if c.passthrough {
 					roots = originCA.roots
 				}
-				secure := tls.Client(conn, &tls.Config{RootCAs: roots, ServerName: "origin.test"})
+				tlsConfig := &tls.Config{RootCAs: roots, ServerName: "origin.test"}
+				if concurrentProxies {
+					tlsConfig.NextProtos = []string{"h2"}
+				}
+				secure := tls.Client(conn, tlsConfig)
 				conn = secure
 				if err = secure.Handshake(); err != nil {
 					if c.fault == "sni-dns" || c.fault == "sni-proxy-ca" {
@@ -1039,16 +1010,56 @@ func TestNativeProxyIntegration(t *testing.T) {
 						}
 						return
 					}
-					if c.fault == "sni-capability" {
-						if proxyConnections.Load() != 0 || originCalls.Load() != 0 {
-							t.Fatal("missing SNI capability opened socket")
-						}
-						return
-					}
 					t.Fatal(err)
 				}
 				if strings.HasPrefix(c.fault, "sni-") {
-					t.Fatal("SNI proxy accepted missing native capability")
+					t.Fatal("SNI proxy unexpectedly completed TLS")
+				}
+				if concurrentProxies {
+					if protocol := secure.ConnectionState().NegotiatedProtocol; protocol != "h2" {
+						t.Fatalf("gateway negotiated %q, want h2", protocol)
+					}
+					client, err := (&http2.Transport{}).NewClientConn(secure)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { discardTestErr(client.Close()) }()
+					get := func(path string) io.ReadCloser {
+						t.Helper()
+						req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+originAuthority+path, nil)
+						if err != nil {
+							t.Fatal(err)
+						}
+						req.Header.Set("X-Agentio-Business-Id", "kept")
+						resp, err := client.RoundTrip(req)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if resp.StatusCode != http.StatusOK {
+							discardTestErr(resp.Body.Close())
+							t.Fatalf("%s: %s", path, resp.Status)
+						}
+						return resp.Body
+					}
+					// Keep /a active while /b selects a different proxy on the same HTTP/2 connection.
+					first := get("/a")
+					defer func() { discardTestErr(first.Close()) }()
+					second := get("/b")
+					defer func() { discardTestErr(second.Close()) }()
+					if body, err := io.ReadAll(second); err != nil || string(body) != "origin" {
+						t.Fatalf("/b response = %q, err = %v", body, err)
+					}
+					outletsMu.Lock()
+					got := strings.Join(outlets, ",")
+					outletsMu.Unlock()
+					if got != "A,B" || connects.Load() != 2 {
+						t.Fatalf("proxy outlets = %s, CONNECT count = %d, want A,B and 2", got, connects.Load())
+					}
+					close(release)
+					if body, err := io.ReadAll(first); err != nil || string(body) != "origin" {
+						t.Fatalf("/a response = %q, err = %v", body, err)
+					}
+					return
 				}
 				reader = bufio.NewReader(conn)
 			}
@@ -1079,7 +1090,7 @@ func TestNativeProxyIntegration(t *testing.T) {
 				requestHost = "origin.test"
 			}
 			for _, path := range paths {
-				if c.name == "upload_trailers" {
+				if withTrailers {
 					method = "POST"
 					if _, err := fmt.Fprintf(
 						conn,
@@ -1154,7 +1165,7 @@ func TestNativeProxyIntegration(t *testing.T) {
 					t.Fatal(err)
 				}
 				want := 200
-				if c.fault == "block" || c.fault == "mcp" || c.fault == "acl" || c.fault == "post-body" {
+				if c.fault == "block" || c.fault == "mcp" || c.fault == "acl" {
 					want = 403
 				} else if c.fault == "absolute" {
 					// Pinned Envoy returns 404 for the codec's absolute_path_rejected.
@@ -1174,11 +1185,7 @@ func TestNativeProxyIntegration(t *testing.T) {
 				if c.name == "proxy_response_only_processor" && response.Header.Get("x-post-response") != "kept" {
 					t.Fatal("response-only additional processor was restricted")
 				}
-				if c.fault == "block" || c.fault == "mcp" || c.fault == "absolute" || c.fault == "no-primary" ||
-					c.fault == "post-body" ||
-					c.fault == "header-skip" ||
-					c.fault == "proxy-trust" ||
-					ordinary {
+				if c.fault == "block" || c.fault == "mcp" || c.fault == "absolute" || ordinary {
 					if proxyConnections.Load() != 0 {
 						t.Fatalf("denial opened %d proxy sockets", proxyConnections.Load())
 					}
@@ -1202,12 +1209,15 @@ func TestNativeProxyIntegration(t *testing.T) {
 				if c.fault == "" && string(payload) != expected {
 					t.Fatalf("response %q originCalls %d", payload, originCalls.Load())
 				}
-				if c.name == "upload_trailers" && response.Trailer.Get("X-End") != "done" {
+				if withTrailers && response.Trailer.Get("X-End") != "done" {
 					t.Fatalf("response trailers=%v", response.Trailer)
 				}
 			}
 			if c.fault == "" && originCalls.Load() != int64(len(paths)) {
 				t.Fatalf("origin calls=%d", originCalls.Load())
+			}
+			if observeProxiedRequest && connects.Load() != 1 {
+				t.Fatalf("proxy CONNECTs=%d want 1 after observer ran", connects.Load())
 			}
 			if proxyBURL != "" {
 				outletsMu.Lock()
@@ -1224,14 +1234,8 @@ func TestNativeProxyIntegration(t *testing.T) {
 				connects.Load(),
 				proxyIP,
 			)
-			if post != nil {
-				want := int64(1)
-				if c.fault == "post-body" {
-					want = 2
-				}
-				if post.calls.Load() != want {
-					t.Fatalf("post processor calls=%d want %d", post.calls.Load(), want)
-				}
+			if post != nil && post.calls.Load() != 1 {
+				t.Fatalf("post processor calls=%d want 1", post.calls.Load())
 			}
 		})
 	}
@@ -1305,7 +1309,7 @@ func nativeLivePorter(
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command(binary, "--serve", "127.0.0.1:0", listener.Addr().String(), rootPath, tokenPath, readyPath)
+	command := exec.Command(binary, "127.0.0.1:0", listener.Addr().String(), rootPath, tokenPath, readyPath)
 	command.Stdout, command.Stderr = logs, logs
 	if err = command.Start(); err != nil {
 		t.Fatal(err)
@@ -1381,7 +1385,6 @@ func nativeEnvoyFixture(
 	binary, directory string,
 	resources []model.Resource,
 	certificate nativeCert,
-	fault string,
 	porterPort int,
 	edge nativeHBONE,
 ) string {
@@ -1407,7 +1410,7 @@ func nativeEnvoyFixture(
 				socket := value["loadAssignment"].(map[string]any)["endpoints"].([]any)[0].(map[string]any)["lbEndpoints"].([]any)[0].(map[string]any)["endpoint"].(map[string]any)["address"].(map[string]any)["socketAddress"].(map[string]any)
 				socket["portValue"] = porterPort
 			}
-			if name == networking.PorterCluster || strings.HasPrefix(name, "agentio.proxy.native.") ||
+			if name == networking.PorterCluster || strings.HasPrefix(name, "agentio.proxy.") ||
 				strings.HasPrefix(name, "agentio.additional-ext-proc.") ||
 				name == networking.MainInternal ||
 				name == networking.MainForward ||
@@ -1463,7 +1466,7 @@ func nativeEnvoyFixture(
 	connect["address"] = map[string]any{"socketAddress": map[string]any{"address": "127.0.0.1", "portValue": 0}}
 	delete(connect, "connectionBalanceConfig")
 	listeners := []any{connect, messages[networking.MainInternal], messages[networking.MainForward]}
-	if tunnel := messages[networking.NativeProxyTunnel]; tunnel != nil {
+	if tunnel := messages[networking.UpstreamProxyTunnel]; tunnel != nil {
 		listeners = append(listeners, tunnel)
 	}
 	downstream := map[string]any{
@@ -1471,6 +1474,7 @@ func nativeEnvoyFixture(
 		"typedConfig": map[string]any{
 			"@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext",
 			"commonTlsContext": map[string]any{
+				"alpnProtocols": []any{"h2", "http/1.1"},
 				"tlsCertificates": []any{
 					map[string]any{
 						"certificateChain": map[string]any{"inlineString": certificate.pem},
@@ -1496,14 +1500,6 @@ func nativeEnvoyFixture(
 				inline(item)
 			}
 		case map[string]any:
-			if fault == "sni-capability" {
-				if _, ok := value["policy_enabled"]; ok {
-					value["native_proxy"] = false
-				}
-			}
-			if fault == "capability" && value["inlineString"] == upstreamproxy.NativeProtocol {
-				value["inlineString"] = "unsupported"
-			}
 			if rds, ok := value["rds"].(map[string]any); ok {
 				value["routeConfig"] = routes[rds["routeConfigName"].(string)]
 				delete(value, "rds")

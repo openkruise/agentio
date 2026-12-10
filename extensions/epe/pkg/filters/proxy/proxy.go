@@ -18,6 +18,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/pkg/upstreamproxy"
@@ -38,7 +39,12 @@ type Filter struct {
 }
 
 // OnRequestHeaders selects the outlet and allows subsequent policy rules to run.
-func (f *Filter) OnRequestHeaders(context.Context, *filter.Stream) (filter.Action, error) {
+func (f *Filter) OnRequestHeaders(_ context.Context, stream *filter.Stream) (filter.Action, error) {
+	request := stream.Request
+	if strings.EqualFold(request.Method, "CONNECT") || strings.HasPrefix(request.Path, "http://") ||
+		strings.HasPrefix(request.Path, "https://") {
+		return filter.Stop(filter.Reply{Status: 403, Details: "agentio_proxy_client_tunnel_unsupported"}), nil
+	}
 	selection := f.selection
 	return filter.Continue(filter.Mutation{Route: &filter.RouteMutation{Proxy: &selection}}), nil
 }

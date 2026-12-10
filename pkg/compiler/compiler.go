@@ -56,8 +56,6 @@ type Inputs struct {
 	DiscoveryAddress   string
 	TrustDomain        string
 	GatewayTrustBundle string
-	// ProxyTrustBundle overrides proxy CA trust independently of per-gateway origin additions.
-	ProxyTrustBundle string
 }
 
 // Compiler turns registry state into an xDS snapshot. The derived collections

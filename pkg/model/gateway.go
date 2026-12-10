@@ -85,9 +85,6 @@ func (g Gateway) ValidateForUse() error {
 	if err := ValidateUpstreamTLS(g.Config.GetTls().GetOrigination()); err != nil {
 		return fmt.Errorf("gateway %s: %w", g.ResourceName(), err)
 	}
-	if err := ValidateUpstreamTrustBundle(g.Config.GetUpstreamTrustBundle()); err != nil {
-		return fmt.Errorf("gateway %s: %w", g.ResourceName(), err)
-	}
 	if err := ValidateDnsCacheSettings(g.Config.GetDnsCache()); err != nil {
 		return fmt.Errorf("gateway %s: %w", g.ResourceName(), err)
 	}

@@ -180,21 +180,6 @@ func loadGatewayTrustBundle(packagePath string) (string, error) {
 	return p.Bundle, nil
 }
 
-func loadProxyTrustBundle(path string) (string, error) {
-	if strings.TrimSpace(path) == "" {
-		return "", nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("read proxy trust bundle: %w", err)
-	}
-	bundle, _, err := clienttrust.Merge([][]byte{data}, time.Now())
-	if err != nil {
-		return "", fmt.Errorf("parse proxy trust bundle: %w", err)
-	}
-	return string(bundle), nil
-}
-
 func newControlPlane(
 	ctx context.Context,
 	options Options,
@@ -381,10 +366,6 @@ func (p *controlPlane) newResourceCompiler(
 	resolver *resolverdns.Resolver,
 	gatewayTrustBundle string,
 ) (*compiler.Compiler, error) {
-	proxyTrustBundle, err := loadProxyTrustBundle(features.ProxyTrustBundlePath)
-	if err != nil {
-		return nil, err
-	}
 	options, registry, sources := p.options, p.registry, p.sources
 	return compiler.New(compiler.Inputs{
 		SandboxMode:                features.SandboxMode,
@@ -410,7 +391,6 @@ func (p *controlPlane) newResourceCompiler(
 		DiscoveryAddress:           features.ServiceName + ":15012",
 		TrustDomain:                options.TrustDomain,
 		GatewayTrustBundle:         gatewayTrustBundle,
-		ProxyTrustBundle:           proxyTrustBundle,
 	}, p.krtBuilder)
 }
 

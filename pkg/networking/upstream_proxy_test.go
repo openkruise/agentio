@@ -15,96 +15,18 @@
 package networking
 
 import (
-	"crypto/sha256"
-	"fmt"
+	"slices"
 	"testing"
 
-	udpa "github.com/cncf/xds/go/udpa/type/v1"
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
-	listener "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
 	route "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	internal "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/internal_upstream/v3"
 	tls "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	http "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
-	"google.golang.org/protobuf/types/known/anypb"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/pkg/model"
 )
-
-func TestNativeProxyFilterTrustDigests(t *testing.T) {
-	check := func(t *testing.T, config *anypb.Any, values map[string]string) {
-		t.Helper()
-		var typed udpa.TypedStruct
-		if err := config.UnmarshalTo(&typed); err != nil {
-			t.Fatal(err)
-		}
-		fields := modulePolicy(&typed).GetFields()
-		for key, bundle := range values {
-			want := ""
-			if bundle != "" {
-				want = fmt.Sprintf("%x", sha256.Sum256([]byte(bundle)))
-			}
-			if fields[key] == nil || fields[key].GetStringValue() != want {
-				t.Errorf("unexpected trust digest for %s", key)
-			}
-		}
-	}
-	for _, tc := range []struct {
-		name   string
-		proxy  string
-		origin string
-	}{
-		{"active proxy rules", "proxy CA", "origin CA"},
-		{"rotated proxy", "new proxy CA", "origin CA"},
-		{"missing proxy", "", "origin CA"},
-		{"missing origin", "proxy CA", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			resources, err := Build(Inputs{
-				Gateway:             testGateway(nil),
-				DiscoveryAddress:    "unused:15012",
-				TrustDomain:         "cluster.local",
-				ProxyTrustBundle:    tc.proxy,
-				UpstreamTrustBundle: tc.origin,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			routes := messagesOf(
-				t,
-				resources,
-				model.RouteType,
-				func() *route.RouteConfiguration { return new(route.RouteConfiguration) },
-			)
-			routeValues := map[string]string{"proxy_trust_bundle": tc.proxy, "native_origin_trust": tc.origin}
-			for _, name := range []string{HTTPForwardProxy, TLSConnectOriginate} {
-				check(t, routes[name].TypedPerFilterConfig["agentio.egress_authorization"], routeValues)
-			}
-			for _, host := range routes[HTTPForwardProxy].VirtualHosts {
-				for _, r := range host.Routes {
-					if r.GetMatch().GetConnectMatcher() != nil {
-						check(t, r.TypedPerFilterConfig["agentio.egress_authorization"], routeValues)
-					}
-				}
-			}
-			listeners := messagesOf(
-				t,
-				resources,
-				model.ListenerType,
-				func() *listener.Listener { return new(listener.Listener) },
-			)
-			sni := findFilterChain(t, listeners[MainInternal], NativeProxySNIChain)
-			for _, chain := range []*listener.FilterChain{sni, listeners[NativeProxyTunnel].FilterChains[0]} {
-				check(
-					t,
-					chain.Filters[0].GetTypedConfig(),
-					map[string]string{"proxy_trust": tc.proxy, "origin_trust": tc.origin},
-				)
-			}
-		})
-	}
-}
 
 func TestProxyUsesIndependentTrustAndIsolatedPools(t *testing.T) {
 	input := Inputs{Gateway: testGateway(nil), DiscoveryAddress: "unused:15012", TrustDomain: "cluster.local"}
@@ -113,44 +35,56 @@ func TestProxyUsesIndependentTrustAndIsolatedPools(t *testing.T) {
 	}
 	input.UpstreamTrustBundle = "origin trust"
 	input.ProxyTrustBundle = "proxy trust"
+	cipherSuites := []string{"ECDHE-RSA-AES128-GCM-SHA256"}
+	input.Gateway = testGateway(&configv1.EgressGateway{Tls: &configv1.GatewayTlsSettings{
+		Origination: &configv1.UpstreamTlsSettings{
+			MinProtocolVersion: configv1.UpstreamTlsSettings_TLSV1_3,
+			CipherSuites:       cipherSuites,
+		},
+	}})
 	resources, err := Build(input)
 	if err != nil {
 		t.Fatal(err)
 	}
 	clusters := messagesOf(t, resources, model.ClusterType, func() *cluster.Cluster { return new(cluster.Cluster) })
-	for _, name := range []string{NativeProxyHTTP, NativeProxyHTTPS, NativeProxyTunnel, NativeProxyConnectHTTP, NativeProxyConnectTLS} {
+	for _, name := range []string{UpstreamProxyHTTP, UpstreamProxyHTTPS, UpstreamProxyTunnel} {
 		c := clusters[name]
 		if c == nil {
-			t.Fatalf("missing native cluster %s", name)
+			t.Fatalf("missing proxy cluster %s", name)
 		}
 		opts := new(http.HttpProtocolOptions)
 		if err := c.TypedExtensionProtocolOptions[httpProtocolOptionsType].UnmarshalTo(opts); err != nil {
 			t.Fatal(err)
 		}
-		if opts.GetExplicitHttpConfig().GetHttpProtocolOptions() == nil ||
-			opts.CommonHttpProtocolOptions.GetMaxRequestsPerConnection().GetValue() != 1 {
+		if opts.GetCommonHttpProtocolOptions().GetMaxRequestsPerConnection().GetValue() != 1 {
 			t.Fatalf("%s permits pooled tunnel reuse", name)
 		}
-		absolute := name == NativeProxyHTTP || name == NativeProxyHTTPS
-		if opts.GetExplicitHttpConfig().GetHttpProtocolOptions().SendFullyQualifiedUrl != absolute {
-			t.Fatalf("%s absolute-form=%t", name, !absolute)
-		}
-		if name != NativeProxyTunnel && c.GetType() != cluster.Cluster_ORIGINAL_DST {
-			t.Fatalf("%s resolves an unpinned endpoint", name)
+		if name == UpstreamProxyTunnel {
+			auto := opts.GetAutoConfig()
+			if !auto.GetHttpProtocolOptions().GetEnableTrailers() || auto.GetHttp2ProtocolOptions() == nil {
+				t.Fatal("tunnel must negotiate HTTP/1.1 with trailers or HTTP/2 with the origin")
+			}
+		} else {
+			if !opts.GetExplicitHttpConfig().GetHttpProtocolOptions().GetSendFullyQualifiedUrl() {
+				t.Fatalf("%s must use HTTP/1.1 absolute-form forwarding", name)
+			}
+			if c.GetType() != cluster.Cluster_ORIGINAL_DST {
+				t.Fatalf("%s resolves an unpinned endpoint", name)
+			}
 		}
 		if c.GetOriginalDstLbConfig().GetUseHttpHeader() {
 			t.Fatal("client header can select destination")
 		}
 	}
 	proxyTLS := new(tls.UpstreamTlsContext)
-	if err := clusters[NativeProxyHTTPS].TransportSocket.GetTypedConfig().UnmarshalTo(proxyTLS); err != nil {
+	if err := clusters[UpstreamProxyHTTPS].TransportSocket.GetTypedConfig().UnmarshalTo(proxyTLS); err != nil {
 		t.Fatal(err)
 	}
 	if proxyTLS.CommonTlsContext.GetValidationContext().TrustedCa.GetInlineString() != "proxy trust" {
 		t.Fatal("proxy trust was replaced by origin trust")
 	}
 	tunnel := new(internal.InternalUpstreamTransport)
-	if err := clusters[NativeProxyTunnel].TransportSocket.GetTypedConfig().UnmarshalTo(tunnel); err != nil {
+	if err := clusters[UpstreamProxyTunnel].TransportSocket.GetTypedConfig().UnmarshalTo(tunnel); err != nil {
 		t.Fatal(err)
 	}
 	originTLS := new(tls.UpstreamTlsContext)
@@ -159,6 +93,13 @@ func TestProxyUsesIndependentTrustAndIsolatedPools(t *testing.T) {
 	}
 	if originTLS.CommonTlsContext.GetValidationContext().TrustedCa.GetInlineString() != "origin trust" {
 		t.Fatal("origin trust was replaced by proxy trust")
+	}
+	for name, context := range map[string]*tls.UpstreamTlsContext{"proxy": proxyTLS, "origin": originTLS} {
+		params := context.GetCommonTlsContext().GetTlsParams()
+		if params.GetTlsMinimumProtocolVersion() != tls.TlsParameters_TLSv1_3 ||
+			!slices.Equal(params.GetCipherSuites(), cipherSuites) {
+			t.Fatalf("%s TLS parameters = %v", name, params)
+		}
 	}
 	routes := messagesOf(
 		t,
@@ -169,12 +110,9 @@ func TestProxyUsesIndependentTrustAndIsolatedPools(t *testing.T) {
 	for _, name := range []string{HTTPForwardProxy, TLSConnectOriginate} {
 		for _, host := range routes[name].VirtualHosts {
 			for _, r := range host.Routes {
-				if r.GetRoute().GetCluster() == "agentio.proxy.forward" {
-					t.Fatal("proxy path routes through an unsupported adapter")
-				}
-				if r.GetRoute().GetCluster() == NativeProxyTunnel &&
+				if r.GetRoute().GetCluster() == UpstreamProxyTunnel &&
 					(r.GetRoute().RetryPolicy != nil || len(r.Match.DynamicMetadata) != 1) {
-					t.Fatal("native route lacks final metadata gate or permits retries")
+					t.Fatal("proxy route lacks final metadata gate or permits retries")
 				}
 			}
 		}
@@ -185,7 +123,7 @@ func TestProxyUsesIndependentTrustAndIsolatedPools(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, resource := range legacy {
-		if resource.XDSName == NativeProxyHTTP {
+		if resource.XDSName == UpstreamProxyHTTP {
 			t.Fatal("legacy variant advertises unsupported proxy forwarding")
 		}
 	}

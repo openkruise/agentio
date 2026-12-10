@@ -20,9 +20,14 @@
 package securityprofile
 
 import (
+	"encoding/json"
 	"testing"
 
+	"github.com/openkruise/agentio/extensions/epe/pkg/filters/egressauthz"
+	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 	"github.com/openkruise/agentio/extensions/epe/pkg/testing/enginetest"
+	"github.com/openkruise/agentio/pkg/dns"
+	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
 // blockedAppProfileYAML renders a SecurityProfile named "p1" in namespace
@@ -172,26 +177,42 @@ func TestHandleRequestHeaders_BypassNotMatched_FallsThroughToBlock(t *testing.T)
 		RequireBlocked(t, 403)
 }
 
-// TestHandleRequestHeaders_BypassBeatsBlockSameRule verifies that when a
-// single rule pathologically declares both Bypass=true and a Block action,
-// Bypass wins because it runs ahead of Block in the production chain.
-func TestHandleRequestHeaders_BypassBeatsBlockSameRule(t *testing.T) {
-	h := New(t, Options{})
-	h.Fixture.ApplyYAML(blockedAppProfileYAML(`  - name: bypass-and-block
+func TestHandleRequestHeaders_BypassPreservesSameRuleActions(t *testing.T) {
+	h := New(t, Options{AuthorizeRequest: egressauthz.NewAggregate(dns.NewClient(nil, 0)).Authorize})
+	h.Fixture.ApplyYAML(blockedAppProfileYAML(`  - name: modify-proxy-and-bypass
     match:
-    - domains:
-      - "*"
+    - domains: ["*"]
+      schemes: ["http"]
     actions:
       bypass: true
+      headerManipulation:
+        set:
+        - name: x-before-bypass
+          value: preserved
+      proxy:
+        url: http://192.0.2.20:8080
+  - name: block-later
+    match:
+    - domains: ["*"]
+    actions:
       block:
         statusCode: 403
 `))
 
-	verdict := h.Run(t, blockedPeerRequest("GET", "api.example.com", "/x"))
-	verdict.RequireBypassed(t)
-	// Bypass beating Block within the rule is the claim, so the bypass action
-	// has to be the one on record.
+	request := enginetest.NewRequest("GET", "203.0.113.10", "/x").
+		Scheme("http").
+		Subject(subject.Subject{Workload: subject.Workload{
+			UID: "worker", Namespace: "default", Name: "pod-x", Labels: map[string]string{"app": "blocked"},
+		}})
+	verdict := h.Run(t, request)
+	verdict.RequireHeader(t, "x-before-bypass", "preserved")
 	verdict.RequireAction(t, ":bypass:")
+	metadata := verdict.Raw[0].GetDynamicMetadata().GetFields()["agentio.proxy"].GetStructValue()
+	var decision upstreamproxy.Decision
+	if err := json.Unmarshal([]byte(metadata.GetFields()["decision"].GetStringValue()), &decision); err != nil ||
+		decision.ProxyAddress.String() != "192.0.2.20:8080" {
+		t.Fatalf("proxy selection was not preserved: %+v, %v", decision, err)
+	}
 }
 
 // TestHandleRequestHeaders_BypassRuleSkipsLaterBlockRule verifies cross-rule

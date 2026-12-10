@@ -51,17 +51,6 @@ message SniTrafficPolicy {
 message SniRule {
   SniMatch match = 1;
   SniAction action = 2;
-  // Requires a native proxy-capable consumer. Never ignore this on passthrough.
-  oneof proxy {
-    ProxyAddress proxy_address = 3;
-  }
-}
-
-message ProxyAddress {
-  string host = 1;
-  uint32 port = 2;
-  // TLS to the proxy, independent of the client's origin TLS handshake.
-  bool require_tls = 3;
 }
 
 message SniMatch {

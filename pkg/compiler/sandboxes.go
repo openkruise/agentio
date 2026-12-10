@@ -78,6 +78,9 @@ func compileSandbox(sandbox model.Sandbox) (*compiledSandbox, error) {
 			return nil, fmt.Errorf("sandbox policies: %s", policies.InputError)
 		}
 		if spec := policies.SecurityProfile; spec != nil {
+			if err := policy.ValidateSandboxProxyRules(spec.Rules); err != nil {
+				return nil, fmt.Errorf("sandbox security rules: %w", err)
+			}
 			sni, err := policy.CompileSNIRules(spec.Rules)
 			if err != nil {
 				return nil, fmt.Errorf("sandbox security rules: %w", err)
@@ -94,7 +97,7 @@ func compileSandbox(sandbox model.Sandbox) (*compiledSandbox, error) {
 				Name:      name,
 				Namespace: sandbox.Namespace,
 				Uid:       sandbox.SourceIdentity.UID,
-				SniPolicy: policy.ProjectSNIPolicy(sni),
+				SniPolicy: sni,
 				TcpPolicy: tcp,
 			}, spec)
 			if err != nil {
@@ -104,9 +107,9 @@ func compileSandbox(sandbox model.Sandbox) (*compiledSandbox, error) {
 			if err != nil {
 				return nil, err
 			}
-			result.SNIPolicy = sni
-			if len(sni.GetRules()) > 0 {
-				extension, err := marshalDeterministicAny(sni)
+			result.SNIPolicy = policy.LegacySNIPolicy(sni)
+			if result.SNIPolicy != nil {
+				extension, err := marshalDeterministicAny(result.SNIPolicy)
 				if err != nil {
 					return nil, err
 				}

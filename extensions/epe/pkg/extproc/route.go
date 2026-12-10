@@ -45,17 +45,6 @@ func applyRouteMutation(
 	if err := route.Validate(); err != nil {
 		return invalidRouteMutationDeny
 	}
-	// Negotiated native proxy decisions use their separate translator. Consumers
-	// without that capability must never reinterpret a proxy as an IP route.
-	if route.Proxy != nil {
-		return immediateFromReply(
-			filter.Reply{
-				Status:  503,
-				Details: "agentio_proxy_dataplane_unavailable",
-				Body:    []byte("upstream proxy data plane unavailable"),
-			},
-		)
-	}
 	if route.Upstream == nil && !route.ClearCache {
 		return response
 	}

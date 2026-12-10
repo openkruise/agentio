@@ -148,9 +148,6 @@ func (sp *Profile) projection(i int, chain string) (RuleProjection, error) {
 func payloadsFor(rule *Rule) (map[string]json.RawMessage, error) {
 	m := map[string]json.RawMessage{}
 	if a := rule.Actions.Proxy; a != nil {
-		if rule.Actions.Bypass || rule.Actions.Block != nil || rule.Actions.TLS != nil {
-			return nil, fmt.Errorf("proxy cannot be combined with block, bypass or TLS")
-		}
 		raw, err := json.Marshal(a)
 		if err != nil {
 			return nil, fmt.Errorf("marshal proxy action: %w", err)

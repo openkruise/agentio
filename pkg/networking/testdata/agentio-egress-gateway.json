@@ -28,7 +28,9 @@
               "idleTimeout": "300s"
             },
             "useDownstreamProtocolConfig": {
-              "httpProtocolOptions": {},
+              "httpProtocolOptions": {
+                "enableTrailers": true
+              },
               "http2ProtocolOptions": {}
             }
           }
@@ -96,105 +98,10 @@
     },
     {
       "type_url": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
-      "name": "agentio.proxy.native.connect.http",
+      "name": "agentio.proxy.http",
       "resource": {
-        "name": "agentio.proxy.native.connect.http",
-        "altStatName": "agentio.proxy.native.connect.http;",
-        "type": "ORIGINAL_DST",
-        "connectTimeout": "7s",
-        "lbPolicy": "CLUSTER_PROVIDED",
-        "circuitBreakers": {
-          "thresholds": [
-            {
-              "maxConnections": 4294967295,
-              "maxPendingRequests": 4294967295,
-              "maxRequests": 4294967295,
-              "maxRetries": 4294967295
-            }
-          ]
-        },
-        "typedExtensionProtocolOptions": {
-          "envoy.extensions.upstreams.http.v3.HttpProtocolOptions": {
-            "@type": "type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions",
-            "commonHttpProtocolOptions": {
-              "maxRequestsPerConnection": 1
-            },
-            "explicitHttpConfig": {
-              "httpProtocolOptions": {
-                "enableTrailers": true
-              }
-            }
-          }
-        }
-      }
-    },
-    {
-      "type_url": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
-      "name": "agentio.proxy.native.connect.https",
-      "resource": {
-        "name": "agentio.proxy.native.connect.https",
-        "altStatName": "agentio.proxy.native.connect.https;",
-        "type": "ORIGINAL_DST",
-        "connectTimeout": "7s",
-        "lbPolicy": "CLUSTER_PROVIDED",
-        "circuitBreakers": {
-          "thresholds": [
-            {
-              "maxConnections": 4294967295,
-              "maxPendingRequests": 4294967295,
-              "maxRequests": 4294967295,
-              "maxRetries": 4294967295
-            }
-          ]
-        },
-        "typedExtensionProtocolOptions": {
-          "envoy.extensions.upstreams.http.v3.HttpProtocolOptions": {
-            "@type": "type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions",
-            "commonHttpProtocolOptions": {
-              "maxRequestsPerConnection": 1
-            },
-            "explicitHttpConfig": {
-              "httpProtocolOptions": {
-                "enableTrailers": true
-              }
-            }
-          }
-        },
-        "transportSocket": {
-          "name": "envoy.transport_sockets.tls",
-          "typedConfig": {
-            "@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext",
-            "commonTlsContext": {
-              "tlsParams": {
-                "tlsMinimumProtocolVersion": "TLSv1_2",
-                "tlsMaximumProtocolVersion": "TLSv1_3",
-                "cipherSuites": [
-                  "ECDHE-ECDSA-AES128-GCM-SHA256",
-                  "ECDHE-RSA-AES128-GCM-SHA256",
-                  "ECDHE-ECDSA-AES256-GCM-SHA384",
-                  "ECDHE-RSA-AES256-GCM-SHA384",
-                  "ECDHE-ECDSA-CHACHA20-POLY1305",
-                  "ECDHE-RSA-CHACHA20-POLY1305",
-                  "AES128-GCM-SHA256",
-                  "AES256-GCM-SHA384"
-                ]
-              },
-              "validationContext": {
-                "trustedCa": {
-                  "filename": "/etc/ssl/cert.pem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    {
-      "type_url": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
-      "name": "agentio.proxy.native.http",
-      "resource": {
-        "name": "agentio.proxy.native.http",
-        "altStatName": "agentio.proxy.native.http;",
+        "name": "agentio.proxy.http",
+        "altStatName": "agentio.proxy.http;",
         "type": "ORIGINAL_DST",
         "connectTimeout": "7s",
         "lbPolicy": "CLUSTER_PROVIDED",
@@ -226,10 +133,10 @@
     },
     {
       "type_url": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
-      "name": "agentio.proxy.native.https",
+      "name": "agentio.proxy.https",
       "resource": {
-        "name": "agentio.proxy.native.https",
-        "altStatName": "agentio.proxy.native.https;",
+        "name": "agentio.proxy.https",
+        "altStatName": "agentio.proxy.https;",
         "type": "ORIGINAL_DST",
         "connectTimeout": "7s",
         "lbPolicy": "CLUSTER_PROVIDED",
@@ -288,14 +195,14 @@
     },
     {
       "type_url": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
-      "name": "agentio.proxy.native.tunnel",
+      "name": "agentio.proxy.tunnel",
       "resource": {
-        "name": "agentio.proxy.native.tunnel",
-        "altStatName": "agentio.proxy.native.tunnel;",
+        "name": "agentio.proxy.tunnel",
+        "altStatName": "agentio.proxy.tunnel;",
         "type": "STATIC",
-        "connectTimeout": "10s",
+        "connectTimeout": "7s",
         "loadAssignment": {
-          "clusterName": "agentio.proxy.native.tunnel",
+          "clusterName": "agentio.proxy.tunnel",
           "endpoints": [
             {
               "lbEndpoints": [
@@ -303,7 +210,7 @@
                   "endpoint": {
                     "address": {
                       "envoyInternalAddress": {
-                        "serverListenerName": "agentio.proxy.native.tunnel"
+                        "serverListenerName": "agentio.proxy.tunnel"
                       }
                     }
                   }
@@ -328,10 +235,11 @@
             "commonHttpProtocolOptions": {
               "maxRequestsPerConnection": 1
             },
-            "explicitHttpConfig": {
+            "autoConfig": {
               "httpProtocolOptions": {
                 "enableTrailers": true
-              }
+              },
+              "http2ProtocolOptions": {}
             }
           }
         },
@@ -585,7 +493,9 @@
               "autoSanValidation": true
             },
             "autoConfig": {
-              "httpProtocolOptions": {},
+              "httpProtocolOptions": {
+                "enableTrailers": true
+              },
               "http2ProtocolOptions": {}
             }
           }
@@ -706,14 +616,14 @@
     },
     {
       "type_url": "type.googleapis.com/envoy.config.listener.v3.Listener",
-      "name": "agentio.proxy.native.tunnel",
+      "name": "agentio.proxy.tunnel",
       "resource": {
-        "name": "agentio.proxy.native.tunnel",
+        "name": "agentio.proxy.tunnel",
         "filterChains": [
           {
             "filters": [
               {
-                "name": "agentio.native_proxy",
+                "name": "agentio.proxy",
                 "typedConfig": {
                   "@type": "type.googleapis.com/udpa.type.v1.TypedStruct",
                   "typeUrl": "type.googleapis.com/envoy.extensions.filters.network.dynamic_modules.v3.DynamicModuleNetworkFilter",
@@ -743,13 +653,10 @@
                           "max_pending_requests": 4096,
                           "resolver": "agentio_dns_cache"
                         },
-                        "origin_trust": "",
-                        "proxy_trust": "",
-                        "sni": false,
-                        "tls": null
+                        "sni": false
                       }
                     },
-                    "filter_name": "envoy_agentio_native_proxy"
+                    "filter_name": "envoy_agentio_proxy"
                   }
                 }
               },
@@ -757,8 +664,9 @@
                 "name": "envoy.filters.network.tcp_proxy",
                 "typedConfig": {
                   "@type": "type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy",
-                  "statPrefix": "agentio.proxy.native.tunnel",
-                  "cluster": "agentio.proxy.native.connect.http",
+                  "statPrefix": "agentio.proxy.tunnel",
+                  "cluster": "agentio.proxy.http",
+                  "idleTimeout": "0s",
                   "maxConnectAttempts": 1,
                   "tunnelingConfig": {
                     "hostname": "%FILTER_STATE(envoy.string:PLAIN)%"
@@ -1560,24 +1468,6 @@
                       }
                     },
                     {
-                      "name": "agentio.proxy.protocol",
-                      "typedConfig": {
-                        "@type": "type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config",
-                        "onRequestHeaders": [
-                          {
-                            "objectKey": "agentio.proxy.protocol",
-                            "factoryKey": "envoy.string",
-                            "formatString": {
-                              "textFormatSource": {
-                                "inlineString": "agentio.proxy.native.v3"
-                              },
-                              "omitEmptyValues": true
-                            }
-                          }
-                        ]
-                      }
-                    },
-                    {
                       "name": "envoy.filters.http.ext_proc",
                       "typedConfig": {
                         "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor",
@@ -1593,7 +1483,6 @@
                         },
                         "requestAttributes": [
                           "request.id",
-                          "filter_state['agentio.proxy.protocol']",
                           "filter_state['agentio.sandbox.id']",
                           "filter_state['agentio.workload.name']",
                           "filter_state['agentio.workload.namespace']",
@@ -1788,20 +1677,19 @@
                       }
                     },
                     {
-                      "name": "agentio.proxy.isolation",
+                      "name": "agentio.proxy.authorized",
                       "typedConfig": {
                         "@type": "type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config",
                         "onRequestHeaders": [
                           {
-                            "objectKey": "agentio.proxy.isolation",
+                            "objectKey": "agentio.proxy.authorized",
                             "factoryKey": "envoy.hashable_string",
                             "formatString": {
                               "textFormatSource": {
-                                "inlineString": "%DYNAMIC_METADATA(agentio.proxy:isolation)%"
+                                "inlineString": "%FILTER_STATE(agentio.proxy.authorized:PLAIN)%"
                               },
                               "omitEmptyValues": true
                             },
-                            "readOnly": true,
                             "sharedWithUpstream": "ONCE",
                             "skipIfEmpty": true
                           }
@@ -1817,7 +1705,6 @@
                     }
                   ],
                   "httpProtocolOptions": {
-                    "allowAbsoluteUrl": false,
                     "acceptHttp10": true,
                     "enableTrailers": true
                   },
@@ -2033,24 +1920,6 @@
                   },
                   "httpFilters": [
                     {
-                      "name": "agentio.proxy.protocol",
-                      "typedConfig": {
-                        "@type": "type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config",
-                        "onRequestHeaders": [
-                          {
-                            "objectKey": "agentio.proxy.protocol",
-                            "factoryKey": "envoy.string",
-                            "formatString": {
-                              "textFormatSource": {
-                                "inlineString": "agentio.proxy.native.v3"
-                              },
-                              "omitEmptyValues": true
-                            }
-                          }
-                        ]
-                      }
-                    },
-                    {
                       "name": "envoy.filters.http.ext_proc",
                       "typedConfig": {
                         "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor",
@@ -2066,7 +1935,6 @@
                         },
                         "requestAttributes": [
                           "request.id",
-                          "filter_state['agentio.proxy.protocol']",
                           "filter_state['agentio.sandbox.id']",
                           "filter_state['agentio.workload.name']",
                           "filter_state['agentio.workload.namespace']",
@@ -2167,20 +2035,19 @@
                       }
                     },
                     {
-                      "name": "agentio.proxy.isolation",
+                      "name": "agentio.proxy.authorized",
                       "typedConfig": {
                         "@type": "type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config",
                         "onRequestHeaders": [
                           {
-                            "objectKey": "agentio.proxy.isolation",
+                            "objectKey": "agentio.proxy.authorized",
                             "factoryKey": "envoy.hashable_string",
                             "formatString": {
                               "textFormatSource": {
-                                "inlineString": "%DYNAMIC_METADATA(agentio.proxy:isolation)%"
+                                "inlineString": "%FILTER_STATE(agentio.proxy.authorized:PLAIN)%"
                               },
                               "omitEmptyValues": true
                             },
-                            "readOnly": true,
                             "sharedWithUpstream": "ONCE",
                             "skipIfEmpty": true
                           }
@@ -2196,7 +2063,6 @@
                     }
                   ],
                   "httpProtocolOptions": {
-                    "allowAbsoluteUrl": false,
                     "acceptHttp10": true,
                     "enableTrailers": true
                   },
@@ -2574,7 +2440,7 @@
           {
             "filters": [
               {
-                "name": "agentio.native_proxy",
+                "name": "agentio.proxy",
                 "typedConfig": {
                   "@type": "type.googleapis.com/udpa.type.v1.TypedStruct",
                   "typeUrl": "type.googleapis.com/envoy.extensions.filters.network.dynamic_modules.v3.DynamicModuleNetworkFilter",
@@ -2604,13 +2470,10 @@
                           "max_pending_requests": 4096,
                           "resolver": "agentio_dns_cache"
                         },
-                        "origin_trust": "",
-                        "proxy_trust": "",
-                        "sni": true,
-                        "tls": null
+                        "sni": true
                       }
                     },
-                    "filter_name": "envoy_agentio_native_proxy"
+                    "filter_name": "envoy_agentio_proxy"
                   }
                 }
               },
@@ -2618,8 +2481,8 @@
                 "name": "envoy.filters.network.tcp_proxy",
                 "typedConfig": {
                   "@type": "type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy",
-                  "statPrefix": "agentio.proxy.native.tunnel",
-                  "cluster": "agentio.proxy.native.connect.http",
+                  "statPrefix": "agentio.proxy.tunnel",
+                  "cluster": "agentio.proxy.http",
                   "idleTimeout": "120s",
                   "maxConnectAttempts": 1,
                   "tunnelingConfig": {
@@ -2629,7 +2492,7 @@
                 }
               }
             ],
-            "name": "native-proxy-sni"
+            "name": "proxy-sni"
           }
         ],
         "filterChainMatcher": {
@@ -2683,10 +2546,10 @@
                           },
                           "proxy": {
                             "action": {
-                              "name": "native-proxy-sni",
+                              "name": "proxy-sni",
                               "typedConfig": {
                                 "@type": "type.googleapis.com/google.protobuf.StringValue",
-                                "value": "native-proxy-sni"
+                                "value": "proxy-sni"
                               }
                             }
                           },
@@ -2860,7 +2723,6 @@
                 "filter_config": {
                   "@type": "type.googleapis.com/google.protobuf.Struct",
                   "value": {
-                    "native_proxy": true,
                     "policy_enabled": true
                   }
                 },
@@ -2920,7 +2782,7 @@
             ],
             "routes": [
               {
-                "name": "agentio.proxy.native.tunnel",
+                "name": "agentio.proxy.tunnel",
                 "match": {
                   "prefix": "/",
                   "dynamicMetadata": [
@@ -2933,20 +2795,20 @@
                       ],
                       "value": {
                         "stringMatch": {
-                          "exact": "agentio.proxy.native.tunnel.v1"
+                          "exact": "agentio.proxy.tunnel.v1"
                         }
                       }
                     }
                   ]
                 },
                 "route": {
-                  "cluster": "agentio.proxy.native.tunnel",
+                  "cluster": "agentio.proxy.tunnel",
                   "timeout": "4s",
                   "maxGrpcTimeout": "4s"
                 }
               },
               {
-                "name": "agentio.proxy.native.https",
+                "name": "agentio.proxy.https",
                 "match": {
                   "prefix": "/",
                   "dynamicMetadata": [
@@ -2959,20 +2821,20 @@
                       ],
                       "value": {
                         "stringMatch": {
-                          "exact": "agentio.proxy.native.http.tls.v1"
+                          "exact": "agentio.proxy.http.tls.v1"
                         }
                       }
                     }
                   ]
                 },
                 "route": {
-                  "cluster": "agentio.proxy.native.https",
+                  "cluster": "agentio.proxy.https",
                   "timeout": "4s",
                   "maxGrpcTimeout": "4s"
                 }
               },
               {
-                "name": "agentio.proxy.native.http",
+                "name": "agentio.proxy.http",
                 "match": {
                   "prefix": "/",
                   "dynamicMetadata": [
@@ -2985,14 +2847,14 @@
                       ],
                       "value": {
                         "stringMatch": {
-                          "exact": "agentio.proxy.native.http.v1"
+                          "exact": "agentio.proxy.http.v1"
                         }
                       }
                     }
                   ]
                 },
                 "route": {
-                  "cluster": "agentio.proxy.native.http",
+                  "cluster": "agentio.proxy.http",
                   "timeout": "4s",
                   "maxGrpcTimeout": "4s"
                 }
@@ -3042,11 +2904,7 @@
                             "max_pending_requests": 4096,
                             "resolver": "agentio_dns_cache"
                           },
-                          "mode": "ORIGINAL_DST",
-                          "native_origin_trust": "",
-                          "native_proxy": true,
-                          "proxy_trust_bundle": "",
-                          "reject_proxy_request_mutation": false
+                          "mode": "ORIGINAL_DST"
                         }
                       },
                       "filter_name": "envoy_agentio_egress_authorization"
@@ -3091,7 +2949,7 @@
             ],
             "routes": [
               {
-                "name": "agentio.proxy.native.tunnel",
+                "name": "agentio.proxy.tunnel",
                 "match": {
                   "prefix": "/",
                   "dynamicMetadata": [
@@ -3104,20 +2962,20 @@
                       ],
                       "value": {
                         "stringMatch": {
-                          "exact": "agentio.proxy.native.tunnel.v1"
+                          "exact": "agentio.proxy.tunnel.v1"
                         }
                       }
                     }
                   ]
                 },
                 "route": {
-                  "cluster": "agentio.proxy.native.tunnel",
+                  "cluster": "agentio.proxy.tunnel",
                   "timeout": "12s",
                   "maxGrpcTimeout": "12s"
                 }
               },
               {
-                "name": "agentio.proxy.native.https",
+                "name": "agentio.proxy.https",
                 "match": {
                   "prefix": "/",
                   "dynamicMetadata": [
@@ -3130,20 +2988,20 @@
                       ],
                       "value": {
                         "stringMatch": {
-                          "exact": "agentio.proxy.native.http.tls.v1"
+                          "exact": "agentio.proxy.http.tls.v1"
                         }
                       }
                     }
                   ]
                 },
                 "route": {
-                  "cluster": "agentio.proxy.native.https",
+                  "cluster": "agentio.proxy.https",
                   "timeout": "12s",
                   "maxGrpcTimeout": "12s"
                 }
               },
               {
-                "name": "agentio.proxy.native.http",
+                "name": "agentio.proxy.http",
                 "match": {
                   "prefix": "/",
                   "dynamicMetadata": [
@@ -3156,14 +3014,14 @@
                       ],
                       "value": {
                         "stringMatch": {
-                          "exact": "agentio.proxy.native.http.v1"
+                          "exact": "agentio.proxy.http.v1"
                         }
                       }
                     }
                   ]
                 },
                 "route": {
-                  "cluster": "agentio.proxy.native.http",
+                  "cluster": "agentio.proxy.http",
                   "timeout": "12s",
                   "maxGrpcTimeout": "12s"
                 }
@@ -3213,11 +3071,7 @@
                             "max_pending_requests": 4096,
                             "resolver": "agentio_dns_cache"
                           },
-                          "mode": "ORIGINAL_DST",
-                          "native_origin_trust": "",
-                          "native_proxy": true,
-                          "proxy_trust_bundle": "",
-                          "reject_proxy_request_mutation": false
+                          "mode": "ORIGINAL_DST"
                         }
                       },
                       "filter_name": "envoy_agentio_egress_authorization"
@@ -3279,11 +3133,7 @@
                     "max_pending_requests": 4096,
                     "resolver": "agentio_dns_cache"
                   },
-                  "mode": "DYNAMIC_FORWARD",
-                  "native_origin_trust": "",
-                  "native_proxy": true,
-                  "proxy_trust_bundle": "",
-                  "reject_proxy_request_mutation": false
+                  "mode": "DYNAMIC_FORWARD"
                 }
               },
               "filter_name": "envoy_agentio_egress_authorization"
@@ -3306,7 +3156,7 @@
             ],
             "routes": [
               {
-                "name": "agentio.proxy.native.tunnel",
+                "name": "agentio.proxy.tunnel",
                 "match": {
                   "prefix": "/",
                   "dynamicMetadata": [
@@ -3319,20 +3169,20 @@
                       ],
                       "value": {
                         "stringMatch": {
-                          "exact": "agentio.proxy.native.tunnel.v1"
+                          "exact": "agentio.proxy.tunnel.v1"
                         }
                       }
                     }
                   ]
                 },
                 "route": {
-                  "cluster": "agentio.proxy.native.tunnel",
+                  "cluster": "agentio.proxy.tunnel",
                   "timeout": "4s",
                   "maxGrpcTimeout": "4s"
                 }
               },
               {
-                "name": "agentio.proxy.native.https",
+                "name": "agentio.proxy.https",
                 "match": {
                   "prefix": "/",
                   "dynamicMetadata": [
@@ -3345,20 +3195,20 @@
                       ],
                       "value": {
                         "stringMatch": {
-                          "exact": "agentio.proxy.native.http.tls.v1"
+                          "exact": "agentio.proxy.http.tls.v1"
                         }
                       }
                     }
                   ]
                 },
                 "route": {
-                  "cluster": "agentio.proxy.native.https",
+                  "cluster": "agentio.proxy.https",
                   "timeout": "4s",
                   "maxGrpcTimeout": "4s"
                 }
               },
               {
-                "name": "agentio.proxy.native.http",
+                "name": "agentio.proxy.http",
                 "match": {
                   "prefix": "/",
                   "dynamicMetadata": [
@@ -3371,14 +3221,14 @@
                       ],
                       "value": {
                         "stringMatch": {
-                          "exact": "agentio.proxy.native.http.v1"
+                          "exact": "agentio.proxy.http.v1"
                         }
                       }
                     }
                   ]
                 },
                 "route": {
-                  "cluster": "agentio.proxy.native.http",
+                  "cluster": "agentio.proxy.http",
                   "timeout": "4s",
                   "maxGrpcTimeout": "4s"
                 }
@@ -3435,7 +3285,7 @@
             ],
             "routes": [
               {
-                "name": "agentio.proxy.native.tunnel",
+                "name": "agentio.proxy.tunnel",
                 "match": {
                   "prefix": "/",
                   "dynamicMetadata": [
@@ -3448,20 +3298,20 @@
                       ],
                       "value": {
                         "stringMatch": {
-                          "exact": "agentio.proxy.native.tunnel.v1"
+                          "exact": "agentio.proxy.tunnel.v1"
                         }
                       }
                     }
                   ]
                 },
                 "route": {
-                  "cluster": "agentio.proxy.native.tunnel",
+                  "cluster": "agentio.proxy.tunnel",
                   "timeout": "12s",
                   "maxGrpcTimeout": "12s"
                 }
               },
               {
-                "name": "agentio.proxy.native.https",
+                "name": "agentio.proxy.https",
                 "match": {
                   "prefix": "/",
                   "dynamicMetadata": [
@@ -3474,20 +3324,20 @@
                       ],
                       "value": {
                         "stringMatch": {
-                          "exact": "agentio.proxy.native.http.tls.v1"
+                          "exact": "agentio.proxy.http.tls.v1"
                         }
                       }
                     }
                   ]
                 },
                 "route": {
-                  "cluster": "agentio.proxy.native.https",
+                  "cluster": "agentio.proxy.https",
                   "timeout": "12s",
                   "maxGrpcTimeout": "12s"
                 }
               },
               {
-                "name": "agentio.proxy.native.http",
+                "name": "agentio.proxy.http",
                 "match": {
                   "prefix": "/",
                   "dynamicMetadata": [
@@ -3500,14 +3350,14 @@
                       ],
                       "value": {
                         "stringMatch": {
-                          "exact": "agentio.proxy.native.http.v1"
+                          "exact": "agentio.proxy.http.v1"
                         }
                       }
                     }
                   ]
                 },
                 "route": {
-                  "cluster": "agentio.proxy.native.http",
+                  "cluster": "agentio.proxy.http",
                   "timeout": "12s",
                   "maxGrpcTimeout": "12s"
                 }
@@ -3581,11 +3431,7 @@
                     "max_pending_requests": 4096,
                     "resolver": "agentio_dns_cache"
                   },
-                  "mode": "DYNAMIC_FORWARD",
-                  "native_origin_trust": "",
-                  "native_proxy": true,
-                  "proxy_trust_bundle": "",
-                  "reject_proxy_request_mutation": false
+                  "mode": "DYNAMIC_FORWARD"
                 }
               },
               "filter_name": "envoy_agentio_egress_authorization"

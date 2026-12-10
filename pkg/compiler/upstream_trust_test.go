@@ -20,6 +20,7 @@ import (
 	"time"
 
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
+	internalv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/internal_upstream/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
@@ -27,6 +28,7 @@ import (
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/internal/testutil"
+	agentioconfig "github.com/openkruise/agentio/pkg/config"
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/networking"
@@ -41,7 +43,7 @@ func TestGatewayUpstreamTrustBundleUpdates(t *testing.T) {
 	certs := make(map[string]string)
 	var privateKey string
 	var leaf string
-	for _, name := range []string{"public", "old", "new"} {
+	for _, name := range []string{"public", "old", "new", "proxy", "proxy-rotated"} {
 		ca, err := pki.NewSelfSignedCA(name, 365*24*time.Hour, time.Now())
 		if err != nil {
 			t.Fatal(err)
@@ -83,26 +85,31 @@ func TestGatewayUpstreamTrustBundleUpdates(t *testing.T) {
 	configMaps.ConditionalUpdateObject(wrongCM)
 	secrets.ConditionalUpdateObject(wrongSecret)
 	inputs.ConfigMaps, inputs.Secrets = configMaps.AsCollection(), secrets.AsCollection()
-	sources := []*configv1.UpstreamTrustSource{
-		{
-			Source: &configv1.UpstreamTrustSource_ConfigMapRef{
-				ConfigMapRef: &configv1.TrustSourceReference{Name: cm.Name, Key: "ca.crt"},
-			},
-		},
-		{
-			Source: &configv1.UpstreamTrustSource_SecretRef{
-				SecretRef: &configv1.TrustSourceReference{Name: secret.Name, Key: "ca.crt"},
-			},
-		},
+	config, err := agentioconfig.ApplyAgentioConfig(`
+egressGateways:
+  - name: custom
+    namespace: demo
+    upstreamTrustBundle:
+      additionalSources:
+        - configMapRef:
+            name: company-ca
+            key: ca.crt
+        - secretRef:
+            name: partner-ca
+            key: ca.crt
+    proxyTrustBundle:
+      additionalSources:
+        - configMapRef:
+            name: proxy-ca
+  - name: default
+    namespace: demo
+`, &configv1.AgentioConfig{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	config := &configv1.AgentioConfig{EgressGateways: []*configv1.EgressGateway{
-		{
-			Namespace:           "demo",
-			Name:                "custom",
-			UpstreamTrustBundle: &configv1.UpstreamTrustBundle{AdditionalSources: sources},
-		},
-		{Namespace: "demo", Name: "default"},
-	}}
+	customGateway := config.GetEgressGateways()[0]
+	sources := customGateway.GetUpstreamTrustBundle().GetAdditionalSources()
+	proxyRef := customGateway.GetProxyTrustBundle().GetAdditionalSources()[0].GetConfigMapRef()
 	configurations := krt.NewMutableCollection[model.AgentioConfiguration](
 		nil,
 		nil,
@@ -122,24 +129,87 @@ func TestGatewayUpstreamTrustBundleUpdates(t *testing.T) {
 	if !compiled.WaitUntilSynced(stop) {
 		t.Fatal("compiler did not sync")
 	}
+	publicCAs := []string{certs["public"]}
+	proxyCAs := publicCAs
+	bundlesMatch := func(want ...string) bool {
+		return gatewayHasTrust(t, compiled, "demo/custom", proxyCAs, want...) &&
+			gatewayHasTrust(t, compiled, "demo/default", publicCAs, certs["public"])
+	}
 	assertBundle := func(want ...string) {
 		t.Helper()
 		testutil.Eventually(t, func() bool {
-			return len(compiled.Failures()) == 0 && gatewayHasTrust(t, compiled, "demo/custom", want...) &&
-				gatewayHasTrust(t, compiled, "demo/default", certs["public"])
-		}, "gateway to publish the expected CA union")
+			return len(compiled.Failures()) == 0 && bundlesMatch(want...)
+		}, "gateways to publish the expected origin and proxy CA bundles")
 	}
-	assertRetained := func(wantError string, want ...string) {
+	assertUpstreamTrustError := func(wantError string, wantOrigin ...string) {
 		t.Helper()
 		testutil.Eventually(t, func() bool {
-			return strings.Contains(compiled.Failures()["Gateway/demo/custom"], wantError)
-		}, "source failure to identify the object and key")
-		if !gatewayHasTrust(t, compiled, "demo/custom", want...) ||
-			!gatewayHasTrust(t, compiled, "demo/default", certs["public"]) {
-			t.Fatal("failed source update changed the effective trust bundle")
-		}
+			failures := compiled.Failures()
+			return len(failures) == 1 && strings.Contains(failures["GatewayUpstreamTrust/demo/custom"], wantError) &&
+				bundlesMatch(wantOrigin...)
+		}, "upstream trust failure to keep both gateways published with the expected CA bundles")
 	}
+	const invalidProxyKey = "proxyTrustBundle.additionalSources[0].configMapRef.key must be a non-empty data key"
+	const missingProxySource = `proxyTrustBundle.additionalSources[0]: ConfigMap agentio-system/proxy-ca key "ca.crt": not found`
+	assertProxyTrustError := func(wantError string, wantOrigin ...string) {
+		t.Helper()
+		testutil.Eventually(t, func() bool {
+			failures := compiled.Failures()
+			return len(failures) == 1 && strings.Contains(failures["GatewayProxyTrust/demo/custom"], wantError) &&
+				bundlesMatch(wantOrigin...)
+		}, "proxy trust failure to keep both gateways published with the expected CA bundles")
+	}
+	assertProxyTrustError(invalidProxyKey, certs["public"], certs["old"], certs["new"])
+	proxyRef.Key = "ca.crt"
+	publish("missing-proxy-source")
+	assertProxyTrustError(missingProxySource, certs["public"], certs["old"], certs["new"])
+
+	proxyCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: inputs.RootNamespace, Name: "proxy-ca"},
+		Data:       map[string]string{"ca.crt": certs["proxy"]},
+	}
+	configMaps.ConditionalUpdateObject(proxyCM)
+	proxyCAs = []string{certs["public"], certs["proxy"]}
 	assertBundle(certs["public"], certs["old"], certs["new"])
+
+	rotatedProxyCM := proxyCM.DeepCopy()
+	rotatedProxyCM.Data["ca.crt"] = certs["proxy-rotated"]
+	configMaps.ConditionalUpdateObject(rotatedProxyCM)
+	proxyCAs = []string{certs["public"], certs["proxy-rotated"]}
+	assertBundle(certs["public"], certs["old"], certs["new"])
+
+	proxyRef.Key = ""
+	customGateway.UpstreamTrustBundle.AdditionalSources = sources[1:]
+	publish("invalid-proxy-reference-and-origin-ca-update")
+	assertProxyTrustError(invalidProxyKey, certs["public"], certs["new"])
+	proxyRef.Key = "ca.crt"
+	customGateway.UpstreamTrustBundle.AdditionalSources = sources
+	publish("fixed-proxy-reference")
+	assertBundle(certs["public"], certs["old"], certs["new"])
+
+	upstreamRef := sources[0].GetConfigMapRef()
+	proxyTrust := customGateway.GetProxyTrustBundle()
+	upstreamRef.Key = ""
+	customGateway.ProxyTrustBundle = nil
+	proxyCAs = publicCAs
+	publish("invalid-upstream-reference-and-proxy-ca-update")
+	assertUpstreamTrustError(
+		"upstreamTrustBundle.additionalSources[0].configMapRef.key must be a non-empty data key",
+		certs["public"], certs["old"], certs["new"],
+	)
+	upstreamRef.Key = "ca.crt"
+	customGateway.ProxyTrustBundle = proxyTrust
+	proxyCAs = []string{certs["public"], certs["proxy-rotated"]}
+	publish("fixed-upstream-reference")
+	assertBundle(certs["public"], certs["old"], certs["new"])
+
+	configMaps.DeleteObject(proxyCM.Namespace + "/" + proxyCM.Name)
+	assertProxyTrustError(missingProxySource, certs["public"], certs["old"], certs["new"])
+	customGateway.ProxyTrustBundle = nil
+	publish("public-proxy-trust")
+	proxyCAs = publicCAs
+	assertBundle(certs["public"], certs["old"], certs["new"])
+
 	for _, tc := range []struct {
 		value  string
 		reason string
@@ -153,16 +223,16 @@ func TestGatewayUpstreamTrustBundleUpdates(t *testing.T) {
 		updated.Data["ca.crt"] = tc.value
 		configMaps.ConditionalUpdateObject(updated)
 		testutil.Eventually(t, func() bool {
-			return strings.Contains(compiled.Failures()["Gateway/demo/custom"], tc.reason)
+			return strings.Contains(compiled.Failures()["GatewayUpstreamTrust/demo/custom"], tc.reason)
 		}, "specific invalid PEM update to be rejected")
-		assertRetained(`ConfigMap agentio-system/company-ca key "ca.crt"`, certs["public"], certs["old"], certs["new"])
+		assertUpstreamTrustError(`ConfigMap agentio-system/company-ca key "ca.crt"`, certs["public"], certs["old"], certs["new"])
 	}
 	configMaps.DeleteObject(cm.Namespace + "/" + cm.Name)
-	assertRetained("not found", certs["public"], certs["old"], certs["new"])
+	assertUpstreamTrustError("not found", certs["public"], certs["old"], certs["new"])
 	missingKey := cm.DeepCopy()
 	missingKey.Data = nil
 	configMaps.ConditionalUpdateObject(missingKey)
-	assertRetained("data key not found", certs["public"], certs["old"], certs["new"])
+	assertUpstreamTrustError("data key not found", certs["public"], certs["old"], certs["new"])
 	configMaps.ConditionalUpdateObject(cm)
 	assertBundle(certs["public"], certs["old"], certs["new"])
 
@@ -170,7 +240,7 @@ func TestGatewayUpstreamTrustBundleUpdates(t *testing.T) {
 	rotating := secret.DeepCopy()
 	rotating.Data["ca.crt"] = []byte(certs["old"] + certs["new"])
 	secrets.ConditionalUpdateObject(rotating)
-	config.EgressGateways[0].UpstreamTrustBundle.AdditionalSources = sources[1:]
+	customGateway.UpstreamTrustBundle.AdditionalSources = sources[1:]
 	publish("secret-only")
 	assertBundle(certs["public"], certs["old"], certs["new"])
 	secrets.ConditionalUpdateObject(secret)
@@ -178,100 +248,43 @@ func TestGatewayUpstreamTrustBundleUpdates(t *testing.T) {
 	invalidSecret := secret.DeepCopy()
 	invalidSecret.Data["ca.crt"] = []byte("invalid")
 	secrets.ConditionalUpdateObject(invalidSecret)
-	assertRetained(`Secret agentio-system/partner-ca key "ca.crt"`, certs["public"], certs["new"])
+	assertUpstreamTrustError(`Secret agentio-system/partner-ca key "ca.crt"`, certs["public"], certs["new"])
 	secrets.DeleteObject(secret.Namespace + "/" + secret.Name)
-	assertRetained("not found", certs["public"], certs["new"])
-	config.EgressGateways[0].UpstreamTrustBundle.AdditionalSources = nil
+	assertUpstreamTrustError("not found", certs["public"], certs["new"])
+	customGateway.UpstreamTrustBundle.AdditionalSources = nil
 	publish("public-only")
 	assertBundle(certs["public"])
 }
 
-func TestProxyCompilerUsesPublicOrIndependentTrust(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		proxyTrust string
-		wantNative bool
-	}{
-		{name: "public trust", wantNative: true},
-		{name: "independent trust", proxyTrust: "independent proxy CA", wantNative: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			stop := make(chan struct{})
-			t.Cleanup(func() { close(stop) })
-			options := krt.NewOptionsBuilder(stop, "", nil)
-			inputs := validCompilerInputs(stop)
-			inputs.GatewayTrustBundle = "origin CA"
-			inputs.ProxyTrustBundle = tc.proxyTrust
-			inputs.AgentioConfig = krt.NewStaticCollection[model.AgentioConfiguration](nil,
-				[]model.AgentioConfiguration{{Value: &configv1.AgentioConfig{EgressGateways: []*configv1.EgressGateway{
-					{Name: "native", Namespace: "demo"},
-				}}}}, options.WithName("native-config")...)
-			compiled, err := New(inputs, options)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !compiled.WaitUntilSynced(stop) {
-				t.Fatal("compiler did not sync")
-			}
-			failed := len(compiled.Failures()) != 0
-			if failed {
-				t.Fatalf("failures = %v", compiled.Failures())
-			}
-			found := false
-			for _, r := range currentSnapshot(t, compiled).ListResourcesOwnedByGateway(model.ClusterType, "demo/native") {
-				found = found || r.XDSName == networking.NativeProxyHTTP
-				if r.XDSName == networking.NativeProxyHTTPS {
-					cluster := new(clusterv3.Cluster)
-					if err := r.Value.UnmarshalTo(cluster); err != nil {
-						t.Fatal(err)
-					}
-					tls := new(tlsv3.UpstreamTlsContext)
-					if err := cluster.TransportSocket.GetTypedConfig().UnmarshalTo(tls); err != nil {
-						t.Fatal(err)
-					}
-					want := tc.proxyTrust
-					if want == "" {
-						want = inputs.GatewayTrustBundle
-					}
-					if got := tls.CommonTlsContext.GetValidationContext().TrustedCa.GetInlineString(); got != want {
-						t.Fatalf("proxy trust %q, want %q", got, want)
-					}
-				}
-			}
-			if found != tc.wantNative {
-				t.Fatalf("native cluster present = %v, want %v", found, tc.wantNative)
-			}
-		})
-	}
-}
-
-func gatewayHasTrust(t *testing.T, compiled *Compiler, gateway string, want ...string) bool {
+func gatewayHasTrust(t *testing.T, compiled *Compiler, gateway string, wantProxy []string, wantOrigin ...string) bool {
 	t.Helper()
-	count := 0
+	proxyCount, originCount := 0, 0
 	for _, resource := range currentSnapshot(t, compiled).ListResourcesOwnedByGateway(model.ClusterType, gateway) {
-		if resource.XDSName == networking.NativeProxyHTTPS {
-			cluster := new(clusterv3.Cluster)
-			if err := resource.Value.UnmarshalTo(cluster); err != nil {
-				t.Fatal(err)
-			}
-			ctx := new(tlsv3.UpstreamTlsContext)
-			if err := cluster.TransportSocket.GetTypedConfig().UnmarshalTo(ctx); err != nil {
-				t.Fatal(err)
-			}
-			// Origin-only ConfigMap/Secret CAs must never enter default proxy trust.
-			if ctx.CommonTlsContext.GetValidationContext().TrustedCa.GetInlineString() != want[0] {
-				return false
-			}
-		}
-		if resource.XDSName != networking.TLSConnectOriginate && resource.XDSName != networking.TLSProxyOriginate {
+		var want []string
+		switch resource.XDSName {
+		case networking.UpstreamProxyHTTPS:
+			want = wantProxy
+			proxyCount++
+		case networking.TLSConnectOriginate, networking.TLSProxyOriginate, networking.UpstreamProxyTunnel:
+			want = wantOrigin
+			originCount++
+		default:
 			continue
 		}
-		cluster := &clusterv3.Cluster{}
+		cluster := new(clusterv3.Cluster)
 		if err := resource.Value.UnmarshalTo(cluster); err != nil {
 			t.Fatal(err)
 		}
-		ctx := &tlsv3.UpstreamTlsContext{}
-		if err := cluster.GetTransportSocket().GetTypedConfig().UnmarshalTo(ctx); err != nil {
+		socket := cluster.GetTransportSocket()
+		if resource.XDSName == networking.UpstreamProxyTunnel {
+			tunnel := new(internalv3.InternalUpstreamTransport)
+			if err := socket.GetTypedConfig().UnmarshalTo(tunnel); err != nil {
+				t.Fatal(err)
+			}
+			socket = tunnel.GetTransportSocket()
+		}
+		ctx := new(tlsv3.UpstreamTlsContext)
+		if err := socket.GetTypedConfig().UnmarshalTo(ctx); err != nil {
 			t.Fatal(err)
 		}
 		ca := ctx.GetCommonTlsContext().GetValidationContext().GetTrustedCa()
@@ -284,75 +297,57 @@ func gatewayHasTrust(t *testing.T, compiled *Compiler, gateway string, want ...s
 				return false
 			}
 		}
-		count++
 	}
-	// Both origination clusters in both the legacy and community variants.
-	return count == 4
+	// Two ordinary origination clusters per variant, plus the proxy tunnel to the origin.
+	return proxyCount == 1 && originCount == 5
 }
 
-func TestGatewayUpstreamTrustMissingSourceHasNoInitialOutput(t *testing.T) {
-	ca, err := pki.NewSelfSignedCA("public", 365*24*time.Hour, time.Now())
+func TestGatewayUpstreamTrustMissingSourceUsesPublicCA(t *testing.T) {
+	publicCA, err := pki.NewSelfSignedCA("public", 365*24*time.Hour, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, base := range []string{"", "package"} {
-		t.Run(base, func(t *testing.T) {
-			stop := make(chan struct{})
-			t.Cleanup(func() { close(stop) })
-			inputs := validCompilerInputs(stop)
-			if base != "" {
-				inputs.GatewayTrustBundle = string(ca.CertificatePEM())
-			}
-			configMaps := krt.NewMutableCollection[*corev1.ConfigMap](nil, nil, krt.WithStop(stop))
-			inputs.ConfigMaps = configMaps.AsCollection()
-			inputs.AgentioConfig = krt.NewStaticCollection[model.AgentioConfiguration](
-				nil,
-				[]model.AgentioConfiguration{{
-					Value: &configv1.AgentioConfig{EgressGateways: []*configv1.EgressGateway{
-						{
-							Namespace: "demo",
-							Name:      "missing",
-							UpstreamTrustBundle: &configv1.UpstreamTrustBundle{
-								AdditionalSources: []*configv1.UpstreamTrustSource{
-									{
-										Source: &configv1.UpstreamTrustSource_ConfigMapRef{
-											ConfigMapRef: &configv1.TrustSourceReference{
-												Name: "missing",
-												Key:  "ca.crt",
-											},
-										},
-									},
-								},
-							},
-						},
-					}},
-				}},
-				krt.WithStop(stop),
-			)
-			compiled, err := New(inputs, krt.NewOptionsBuilder(stop, "", nil))
-			if err != nil {
-				t.Fatal(err)
-			}
-			wantError := "not found"
-			if base == "" {
-				wantError = "AGENTIO_CLIENT_TRUST_PACKAGE_PATH"
-			}
-			testutil.Eventually(t, func() bool {
-				return compiled.HasSynced() && strings.Contains(compiled.Failures()["Gateway/demo/missing"], wantError)
-			}, "invalid initial source to fail compilation")
-			if len(currentSnapshot(t, compiled).ListResourcesOwnedByGateway(model.ClusterType, "demo/missing")) != 0 {
-				t.Fatal("invalid initial trust published gateway clusters")
-			}
-			if base != "" {
-				configMaps.ConditionalUpdateObject(&corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{Namespace: inputs.RootNamespace, Name: "missing"},
-					Data:       map[string]string{"ca.crt": string(ca.CertificatePEM())},
-				})
-				testutil.Eventually(t, func() bool {
-					return len(compiled.Failures()) == 0 &&
-						gatewayHasTrust(t, compiled, "demo/missing", inputs.GatewayTrustBundle)
-				}, "creating the missing source to publish the initial gateway output")
-			}
-		})
+	privateCA, err := pki.NewSelfSignedCA("private", 365*24*time.Hour, time.Now())
+	if err != nil {
+		t.Fatal(err)
 	}
+	stop := t.Context().Done()
+	inputs := validCompilerInputs(stop)
+	inputs.GatewayTrustBundle = string(publicCA.CertificatePEM())
+	publicCAs := []string{inputs.GatewayTrustBundle}
+	configMaps := krt.NewMutableCollection[*corev1.ConfigMap](nil, nil, krt.WithStop(stop))
+	inputs.ConfigMaps = configMaps.AsCollection()
+	config, err := agentioconfig.ApplyAgentioConfig(`
+egressGateways:
+  - name: egress
+    namespace: demo
+    upstreamTrustBundle:
+      additionalSources:
+        - configMapRef:
+            name: origin-ca
+            key: ca.crt
+`, &configv1.AgentioConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs.AgentioConfig = krt.NewStaticCollection(nil, []model.AgentioConfiguration{{Value: config}}, krt.WithStop(stop))
+	compiled, err := New(inputs, krt.NewOptionsBuilder(stop, "", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.Eventually(t, func() bool {
+		failures := compiled.Failures()
+		return len(failures) == 1 && strings.Contains(failures["GatewayUpstreamTrust/demo/egress"], "not found") &&
+			gatewayHasTrust(t, compiled, "demo/egress", publicCAs, publicCAs...)
+	}, "the gateway to publish with public CA trust while the source is missing")
+
+	privatePEM := string(privateCA.CertificatePEM())
+	configMaps.ConditionalUpdateObject(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: inputs.RootNamespace, Name: "origin-ca"},
+		Data:       map[string]string{"ca.crt": privatePEM},
+	})
+	testutil.Eventually(t, func() bool {
+		return len(compiled.Failures()) == 0 &&
+			gatewayHasTrust(t, compiled, "demo/egress", publicCAs, inputs.GatewayTrustBundle, privatePEM)
+	}, "the gateway to publish both public and private origin CAs after the source appears")
 }

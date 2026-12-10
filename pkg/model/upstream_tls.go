@@ -25,42 +25,30 @@ import (
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 )
 
-// UpstreamTLSCipherSuites returns the effective TLS 1.2 cipher allowlist.
-func UpstreamTLSCipherSuites(settings *configv1.UpstreamTlsSettings) []string {
-	if suites := settings.GetCipherSuites(); len(suites) > 0 {
-		return suites
-	}
-	return []string{
-		"ECDHE-ECDSA-AES128-GCM-SHA256",
-		"ECDHE-RSA-AES128-GCM-SHA256",
-		"ECDHE-ECDSA-AES256-GCM-SHA384",
-		"ECDHE-RSA-AES256-GCM-SHA384",
-		"ECDHE-ECDSA-CHACHA20-POLY1305",
-		"ECDHE-RSA-CHACHA20-POLY1305",
-		"AES128-GCM-SHA256",
-		"AES256-GCM-SHA384",
-	}
-}
-
 // ValidateUpstreamTrustBundle checks references without resolving their contents.
 func ValidateUpstreamTrustBundle(bundle *configv1.UpstreamTrustBundle) error {
+	return ValidateTrustBundle("upstreamTrustBundle", bundle)
+}
+
+// ValidateTrustBundle checks CA source references for the named configuration field.
+func ValidateTrustBundle(field string, bundle *configv1.UpstreamTrustBundle) error {
 	for i, source := range bundle.GetAdditionalSources() {
-		field := fmt.Sprintf("upstreamTrustBundle.additionalSources[%d]", i)
+		path := fmt.Sprintf("%s.additionalSources[%d]", field, i)
 		ref := source.GetConfigMapRef()
-		if ref != nil {
-			field += ".configMapRef"
-		} else {
-			ref = source.GetSecretRef()
-			field += ".secretRef"
-		}
 		if ref == nil {
-			return fmt.Errorf("upstreamTrustBundle.additionalSources[%d] requires configMapRef or secretRef", i)
+			ref = source.GetSecretRef()
+			if ref == nil {
+				return fmt.Errorf("%s requires configMapRef or secretRef", path)
+			}
+			path += ".secretRef"
+		} else {
+			path += ".configMapRef"
 		}
 		if problems := validation.IsDNS1123Subdomain(ref.GetName()); len(problems) > 0 {
-			return fmt.Errorf("%s.name: %s", field, strings.Join(problems, "; "))
+			return fmt.Errorf("%s.name: %s", path, strings.Join(problems, "; "))
 		}
 		if problems := validation.IsConfigMapKey(ref.GetKey()); len(problems) > 0 || ref.GetKey() == "" {
-			return fmt.Errorf("%s.key must be a non-empty data key", field)
+			return fmt.Errorf("%s.key must be a non-empty data key", path)
 		}
 	}
 	return nil

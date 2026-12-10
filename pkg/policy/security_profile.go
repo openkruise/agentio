@@ -21,7 +21,6 @@ import (
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 	"google.golang.org/protobuf/proto"
 
-	extensionsv1 "github.com/openkruise/agentio/api/extensions/v1"
 	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/pkg/model"
 )
@@ -31,7 +30,7 @@ import (
 type CompiledSecurityProfile struct {
 	Name       string
 	Attachment *PolicyAttachment
-	SNIPolicy  *extensionsv1.SniTrafficPolicy
+	SNIPolicy  *securityv1.SNIPolicy
 	TCPPolicy  *securityv1.TCPPolicy
 	Spec       agentsv1alpha1.SecurityProfileSpec
 }

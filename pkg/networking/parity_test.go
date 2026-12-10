@@ -45,6 +45,7 @@ import (
 	tcpproxyv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/tcp_proxy/v3"
 	_ "github.com/envoyproxy/go-control-plane/envoy/extensions/retry/host/previous_hosts/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
+	httpupstreamv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -135,9 +136,27 @@ func TestSupportedGatewayClusterParity(t *testing.T) {
 			delete(want, key)
 		}
 	}
+	// Direct HTTP forwarding now preserves trailers on the supported gateway.
+	for _, name := range []string{PassthroughCluster, TLSConnectOriginate} {
+		cluster := want[gatewayResourceKey(model.ClusterType, name)].(*clusterv3.Cluster)
+		options := new(httpupstreamv3.HttpProtocolOptions)
+		if err := cluster.TypedExtensionProtocolOptions[httpProtocolOptionsType].UnmarshalTo(options); err != nil {
+			t.Fatalf("decode HTTP protocol options for %s: %v", name, err)
+		}
+		if name == PassthroughCluster {
+			options.GetUseDownstreamProtocolConfig().GetHttpProtocolOptions().EnableTrailers = true
+		} else {
+			options.GetAutoConfig().GetHttpProtocolOptions().EnableTrailers = true
+		}
+		typed, err := anypb.New(options)
+		if err != nil {
+			t.Fatalf("encode HTTP protocol options for %s: %v", name, err)
+		}
+		cluster.TypedExtensionProtocolOptions[httpProtocolOptionsType] = typed
+	}
 	delete(got, gatewayResourceKey(model.ClusterType, PorterCluster))
 	// Proxy-specific clusters have independent authorization/TLS/pool tests.
-	for _, name := range []string{NativeProxyHTTP, NativeProxyHTTPS, NativeProxyTunnel, NativeProxyConnectHTTP, NativeProxyConnectTLS} {
+	for _, name := range []string{UpstreamProxyHTTP, UpstreamProxyHTTPS, UpstreamProxyTunnel} {
 		delete(got, gatewayResourceKey(model.ClusterType, name))
 	}
 	// Native SNI routing is covered by the gateway golden and TLS forwarding tests.
@@ -217,8 +236,8 @@ func TestSupportedGatewayRuntimeInvariants(t *testing.T) {
 		}
 	}
 	for listenerName, want := range map[string][]string{
-		MainInternal: {"agentio.proxy.protocol", "envoy.filters.http.ext_proc", "agentio.egress_target", "agentio.egress_authorization", "agentio.proxy.isolation", "envoy.filters.http.router"},
-		MainForward:  {"envoy.filters.http.rbac", "agentio.proxy.protocol", "envoy.filters.http.ext_proc", "agentio.fqdn_upstream", "agentio.egress_target", connectProxyTLSIdentityFilter, "agentio.egress_authorization", "agentio.proxy.isolation", "envoy.filters.http.router"},
+		MainInternal: {"envoy.filters.http.ext_proc", "agentio.egress_target", "agentio.egress_authorization", proxyAuthorizedState, "envoy.filters.http.router"},
+		MainForward:  {"envoy.filters.http.rbac", "envoy.filters.http.ext_proc", "agentio.fqdn_upstream", "agentio.egress_target", connectProxyTLSIdentityFilter, "agentio.egress_authorization", proxyAuthorizedState, "envoy.filters.http.router"},
 	} {
 		manager := findHCM(t, listeners[listenerName])
 		if got := httpFilterNames(manager); !equalStrings(got, want) {

@@ -16,12 +16,10 @@ package extproc
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -37,37 +35,9 @@ import (
 	proxyfilter "github.com/openkruise/agentio/extensions/epe/pkg/filters/proxy"
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
+	"github.com/openkruise/agentio/pkg/dns"
 	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
-
-func TestProxyDecisionPreservesOriginFormWithoutChangingAuthority(t *testing.T) {
-	for _, path := range []string{"/v1?", "//other.invalid/path", "/a%2Fb?x=%2F"} {
-		parts := strings.SplitN(path, "?", 2)
-		request := httpreq.HTTPRequest{
-			Host:    "target.invalid",
-			Port:    80,
-			Scheme:  "http",
-			Method:  "GET",
-			Path:    parts[0],
-			Headers: map[string]string{":path": path},
-		}
-		if len(parts) == 2 {
-			request.RawQuery = parts[1]
-		}
-		stream := &filter.Stream{RequestContext: filter.RequestContext{Request: request}}
-		stream.Caller.Subject.Workload.UID = "workload"
-		route := &filter.RouteMutation{
-			Proxy: &filter.ProxySelection{
-				URL:     "http://proxy.invalid:80",
-				Address: netip.MustParseAddrPort("192.0.2.20:80"),
-			},
-		}
-		decision, err := proxyDecision(stream, route, nil)
-		if err != nil || decision.Binding.Path != path || decision.Binding.Authority != "target.invalid:80" {
-			t.Fatalf("origin form changed for %q: %+v %v", path, decision.Binding, err)
-		}
-	}
-}
 
 func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 	var calls atomic.Int64
@@ -94,10 +64,9 @@ func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 			units := []filter.Unit{{Cfgs: []any{nil, cfg}}, {Cfgs: []any{mcp, nil}}}
 			st := &filter.Stream{
 				RequestContext: filter.RequestContext{
-					ProxyProtocol: upstreamproxy.NativeProtocol,
 					Request: httpreq.HTTPRequest{
 						Scheme: "http",
-						Host:   "target.invalid",
+						Host:   "203.0.113.10",
 						Port:   80,
 						Path:   "/tools",
 						Method: "POST",
@@ -113,7 +82,7 @@ func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 			if err != nil || !h.NeedsBody() {
 				t.Fatalf("headers=%+v err=%v", h, err)
 			}
-			server := NewServer(ServerDeps{AuthorizeRequest: egressauthz.NewAggregate(nil).Authorize})
+			server := NewServer(ServerDeps{AuthorizeRequest: egressauthz.NewAggregate(dns.NewClient(nil, 0)).Authorize})
 			route, reply := server.authorize(t.Context(), st, h.HeaderOps, h.Route)
 			if reply != nil {
 				t.Fatalf("proxy authorization failed: %+v", reply)
@@ -142,17 +111,11 @@ func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 			if err := json.Unmarshal([]byte(encoded), &decision); err != nil {
 				t.Fatal(err)
 			}
-			binding := upstreamproxy.Binding{
-				WorkloadUID: "workload",
-				Scheme:      "http",
-				Authority:   "target.invalid:80",
-				Method:      "POST",
-				Path:        "/tools",
-			}
-			if decision.Protocol != 1 || decision.Binding != binding ||
-				decision.ProxyURL != proxy.URL ||
-				!decision.ProxyAddress.IsValid() {
+			if decision.ProxyURL != proxy.URL || !decision.ProxyAddress.IsValid() {
 				t.Fatalf("invalid final native verdict: %+v", decision)
+			}
+			if classifyResponse(response, false) != effectMutated {
+				t.Fatal("final proxy verdict must count as an audit mutation")
 			}
 			if calls.Load() != before {
 				t.Fatal("EPE final verdict dialed the business proxy")
@@ -162,127 +125,103 @@ func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 	}
 }
 
-func TestProxyManagedCONNECTRejectedWithoutMatchingHTTPRules(t *testing.T) {
-	s := NewServer(
-		ServerDeps{
-			Resolve: func(_ context.Context, _ subject.Subject, _ *httpreq.HTTPRequest) (engine.Resolution, error) {
-				return engine.Resolution{ProxyManaged: true}, nil
-			},
-		},
-	)
-	response, err := s.HandleRequestHeaders(
-		t.Context(),
-		makeRequestHeaders("proxy.example:443", "", "CONNECT"),
-		makeAttrsWithLabels("ns", "pod", ""),
-		newStreamState(),
-	)
-	if err != nil || len(response) != 1 || response[0].GetImmediateResponse().GetStatus().GetCode() != 403 {
-		t.Fatalf("managed CONNECT accepted: %v %v", response, err)
-	}
-}
-
-func TestProxyManagedUnselectedRequestStillCompletesExistingAuthorization(t *testing.T) {
-	s := NewServer(
-		ServerDeps{Resolve: func(context.Context, subject.Subject, *httpreq.HTTPRequest) (engine.Resolution, error) {
-			return engine.Resolution{ProxyManaged: true}, nil
-		}},
-	)
-	attrs := makeAttrsWithLabels("ns", "pod", "")
-	attrs[attributes.ExtProcAttrsKey].Fields["filter_state['agentio.proxy.protocol']"] = structpb.NewStringValue(
-		upstreamproxy.NativeProtocol,
-	)
-	headers := makeRequestHeaders("internal.example:80", "/", "GET")
-	headers.Headers.Headers = append(
-		headers.Headers.Headers,
-		&corev3.HeaderValue{Key: ":scheme", RawValue: []byte("http")},
-	)
-	responses, err := s.HandleRequestHeaders(
-		t.Context(),
-		headers,
-		attrs,
-		newStreamState(),
-	)
-	if err != nil || len(responses) != 1 || responses[0].GetImmediateResponse() != nil {
-		t.Fatalf("unselected request denied: %v %v", responses, err)
-	}
-	metadata := responses[0].GetDynamicMetadata().GetFields()["agentio.proxy"].GetStructValue()
-	if metadata.GetFields()["outcome"].GetStringValue() != "direct" || metadata.GetFields()["decision"] != nil {
-		t.Fatalf("invalid unselected completion: %v", metadata)
-	}
-}
-
-func TestProxyRealFinalAuthorizerDoesNotUseTargetDNSOrRouteIP(t *testing.T) {
+func TestExplicitCONNECTWithProxySelection(t *testing.T) {
 	regs, err := filter.Build(proxyfilter.Definition())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, protocol := range []string{"", "agentio.proxy.v1", "agentio.proxy.native.v1", upstreamproxy.NativeProtocol} {
-		t.Run(fmt.Sprint(protocol), func(t *testing.T) {
-			s := NewServer(ServerDeps{
-				Registrations:    regs,
-				AuthorizeRequest: egressauthz.NewAggregate(nil).Authorize,
-				Resolve: func(context.Context, subject.Subject, *httpreq.HTTPRequest) (engine.Resolution, error) {
-					return engine.Resolution{
-						ProxyManaged: true,
-						Units: []filter.Unit{
-							{
-								Cfgs: []any{
-									proxyfilter.Config{URL: "http://192.0.2.20:8080"},
-								},
-							},
-						},
-					}, nil
-				},
-			})
-			headers := makeRequestHeaders("TARGET.Invalid.:9443", "/v1", "GET")
-			headers.EndOfStream = true
-			headers.Headers.Headers = append(
-				headers.Headers.Headers,
-				&corev3.HeaderValue{Key: ":scheme", RawValue: []byte("https")},
-			)
-			attrs := makeAttrsWithLabels("ns", "pod", "")
-			attrs[attributes.ExtProcAttrsKey].Fields[attributes.FilterStateWorkloadUID] = structpb.NewStringValue(
-				"workload",
-			)
-			attrs[attributes.ExtProcAttrsKey].Fields[attributes.FilterStateRouteUpstream] = structpb.NewStringValue(
-				"10.1.2.3:443",
-			)
-			attrs[attributes.ExtProcAttrsKey].Fields[attributes.AttrDestinationAddress] = structpb.NewStringValue(
-				"192.0.2.1:8443",
-			)
-			attrs[attributes.ExtProcAttrsKey].Fields[attributes.AttrDestinationPort] = structpb.NewNumberValue(8443)
-			if protocol != "" {
-				attrs[attributes.ExtProcAttrsKey].Fields["filter_state['agentio.proxy.protocol']"] = structpb.NewStringValue(
-					protocol,
-				)
-			}
-			state := newStreamState()
-			responses, err := s.HandleRequestHeaders(t.Context(), headers, attrs, state)
-			if err != nil || len(responses) != 1 {
-				t.Fatalf("authorization failed: %v %v", responses, err)
-			}
-			if protocol != upstreamproxy.NativeProtocol {
-				if responses[0].GetImmediateResponse().GetDetails() != "agentio_proxy_dataplane_unavailable" {
-					t.Fatalf("proxy selection lost at authorization: %v", responses)
+	for _, selected := range []bool{false, true} {
+		server := NewServer(ServerDeps{
+			Registrations: regs,
+			Resolve: func(context.Context, subject.Subject, *httpreq.HTTPRequest) (engine.Resolution, error) {
+				if !selected {
+					return engine.Resolution{}, nil
 				}
-				return
-			}
-			if responses[0].GetImmediateResponse() != nil {
-				t.Fatalf("capable stream refused: %v", responses)
-			}
-			metadata := responses[0].GetDynamicMetadata()
-			if metadata.GetFields()["agentio.route"] != nil {
-				t.Fatalf("ServiceEntry IP escaped proxy path: %v", metadata)
-			}
-			var d upstreamproxy.Decision
-			if err := json.Unmarshal(
-				[]byte(metadata.GetFields()["agentio.proxy"].GetStructValue().GetFields()["decision"].GetStringValue()),
-				&d,
-			); err != nil ||
-				d.Binding.Authority != "target.invalid:8443" ||
-				d.ProxyAddress.String() != "192.0.2.20:8080" {
-				t.Fatalf("target changed: %+v %v", d, err)
-			}
+				return engine.Resolution{Units: []filter.Unit{
+					{Cfgs: []any{proxyfilter.Config{URL: "http://proxy.example:80"}}},
+				}}, nil
+			},
 		})
+		responses, err := server.HandleRequestHeaders(t.Context(),
+			makeRequestHeaders("origin.example:443", "", "CONNECT"),
+			makeAttrsWithLabels("ns", "pod", ""), newStreamState())
+		if err != nil || len(responses) != 1 {
+			t.Fatalf("CONNECT selected=%t: %v %v", selected, responses, err)
+		}
+		response := responses[0]
+		if reply := response.GetImmediateResponse(); selected && reply.GetStatus().GetCode() != 403 || !selected && reply != nil {
+			t.Fatalf("CONNECT selected=%t: %v", selected, response)
+		}
+		if response.GetDynamicMetadata().GetFields()[proxyMetadataNamespace] != nil {
+			t.Fatalf("CONNECT emitted proxy metadata: %v", response)
+		}
+	}
+}
+
+func TestProxyRealFinalAuthorizerResolvesOriginAndPinsProxy(t *testing.T) {
+	regs, err := filter.Build(proxyfilter.Definition())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resolvedHost string
+	client := dns.NewClient(dns.LookupFunc(func(_ context.Context, host string, _ dns.Family) (dns.LookupResult, error) {
+		resolvedHost = host
+		return dns.LookupResult{Addresses: []netip.Addr{netip.MustParseAddr("203.0.113.10")}}, nil
+	}), 0)
+	s := NewServer(ServerDeps{
+		Registrations:    regs,
+		AuthorizeRequest: egressauthz.NewAggregate(client).Authorize,
+		Resolve: func(context.Context, subject.Subject, *httpreq.HTTPRequest) (engine.Resolution, error) {
+			return engine.Resolution{
+				Units: []filter.Unit{
+					{
+						Cfgs: []any{
+							proxyfilter.Config{URL: "http://192.0.2.20:8080"},
+						},
+					},
+				},
+			}, nil
+		},
+	})
+	headers := makeRequestHeaders("TARGET.Invalid.:9443", "/v1", "GET")
+	headers.EndOfStream = true
+	headers.Headers.Headers = append(
+		headers.Headers.Headers,
+		&corev3.HeaderValue{Key: ":scheme", RawValue: []byte("https")},
+	)
+	attrs := makeAttrsWithLabels("ns", "pod", "")
+	attrs[attributes.ExtProcAttrsKey].Fields[attributes.FilterStateWorkloadUID] = structpb.NewStringValue(
+		"workload",
+	)
+	attrs[attributes.ExtProcAttrsKey].Fields[attributes.FilterStateRouteUpstream] = structpb.NewStringValue(
+		"10.1.2.3:443",
+	)
+	attrs[attributes.ExtProcAttrsKey].Fields[attributes.AttrDestinationAddress] = structpb.NewStringValue(
+		"192.0.2.1:8443",
+	)
+	attrs[attributes.ExtProcAttrsKey].Fields[attributes.AttrDestinationPort] = structpb.NewNumberValue(8443)
+	state := newStreamState()
+	responses, err := s.HandleRequestHeaders(t.Context(), headers, attrs, state)
+	if err != nil || len(responses) != 1 {
+		t.Fatalf("authorization failed: %v %v", responses, err)
+	}
+	if responses[0].GetImmediateResponse() != nil {
+		t.Fatalf("proxy request refused: %v", responses)
+	}
+	if resolvedHost != "target.invalid" {
+		t.Fatalf("resolved host = %q, want the request origin", resolvedHost)
+	}
+	metadata := responses[0].GetDynamicMetadata()
+	if metadata.GetFields()["agentio.route"] != nil {
+		t.Fatalf("ServiceEntry IP escaped proxy path: %v", metadata)
+	}
+	var d upstreamproxy.Decision
+	if err := json.Unmarshal(
+		[]byte(metadata.GetFields()["agentio.proxy"].GetStructValue().GetFields()["decision"].GetStringValue()),
+		&d,
+	); err != nil ||
+		d.ProxyURL != "http://192.0.2.20:8080" ||
+		d.ProxyAddress.String() != "192.0.2.20:8080" {
+		t.Fatalf("target changed: %+v %v", d, err)
 	}
 }

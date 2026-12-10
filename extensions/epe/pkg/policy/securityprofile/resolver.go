@@ -15,7 +15,6 @@ package securityprofile
 
 import (
 	"context"
-	"slices"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/audit"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
@@ -56,7 +55,6 @@ func NewResolver(
 	sink audit.Sink,
 	targets *egressauthz.Aggregate,
 ) engine.Resolver {
-	regs = slices.Clone(regs)
 	binder := newBinder(regs, targets)
 	if sink == nil {
 		sink = audit.NopSink()
@@ -79,18 +77,6 @@ func NewResolver(
 		}
 
 		return engine.Resolution{
-			ProxyManaged: profilesUseProxy(profiles),
-			MatchesProxy: func(req *httpreq.HTTPRequest) bool {
-				for _, profile := range profiles {
-					for i := range profile.Rules {
-						rule := &profile.Rules[i]
-						if rule.Actions.Proxy != nil && rule.MatchesRequest(req) {
-							return true
-						}
-					}
-				}
-				return false
-			},
 			Units:                 bound.units,
 			DestinationAuthorizer: bound.authorizer,
 			// The logger keeps the full units — profile, rule and the match
@@ -99,15 +85,6 @@ func NewResolver(
 			StreamLogger: streamLoggerFor(sink, bound.rules),
 		}, nil
 	}
-}
-
-func profilesUseProxy(profiles []*Profile) bool {
-	for _, profile := range profiles {
-		if profile.hasProxyRules {
-			return true
-		}
-	}
-	return false
 }
 
 // streamLoggerFor returns nil rather than a logger over zero units: a nil

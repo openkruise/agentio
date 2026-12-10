@@ -74,9 +74,6 @@ func decodeEgressGateway(content string) (*configv1.EgressGateway, error) {
 	if err := model.ValidateUpstreamTLS(value.GetTls().GetOrigination()); err != nil {
 		return nil, err
 	}
-	if err := model.ValidateUpstreamTrustBundle(value.GetUpstreamTrustBundle()); err != nil {
-		return nil, err
-	}
 	if err := model.ValidateAccessLogFormat(value.GetAccessLogFormat()); err != nil {
 		return nil, err
 	}

@@ -29,11 +29,16 @@ import (
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/pkg/config"
+	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
 func TestAdmission(t *testing.T) {
+	oldSNI := features.EnableSNITrafficPolicy
+	features.EnableSNITrafficPolicy = false
+	t.Cleanup(func() { features.EnableSNITrafficPolicy = oldSNI })
+
 	mux := http.NewServeMux()
 	Register(mux, nil)
 	for _, tc := range []struct {
@@ -44,6 +49,11 @@ func TestAdmission(t *testing.T) {
 	}{
 		{"empty profile", "SecurityProfile", `{}`, ""},
 		{"global profile", "GlobalSecurityProfile", `{}`, ""},
+		{"TLS passthrough proxy with SNI policy disabled", "SecurityProfile",
+			`{"rules":[{"name":"proxy","match":[{"domains":["origin.test"]}],
+				"actions":{"tls":{"action":"Passthrough"},"proxy":{"url":"http://proxy.test:80"}}}]}`, ""},
+		{"request-level proxy with SNI policy disabled", "SecurityProfile",
+			`{"rules":[{"name":"proxy","match":[{"domains":["origin.test"]}],"actions":{"proxy":{"url":"http://proxy.test:80"}}}]}`, ""},
 		{"negative priority", "SecurityProfile", `{"priority":-1}`, "negative"},
 		{"bad selector", "SecurityProfile", `{"selector":{"matchExpressions":[{"key":"app","operator":"Bad"}]}}`, "operator"},
 		{"regex", "SecurityProfile", `{"rules":[{"name":"r","match":[{"paths":[{"type":"Regex","value":"["}]}]}]}`, "error"},

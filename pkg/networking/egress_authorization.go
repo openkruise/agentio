@@ -15,64 +15,14 @@
 package networking
 
 import (
-	"fmt"
-
 	udpatypev1 "github.com/cncf/xds/go/udpa/type/v1"
-	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	common "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/common/set_filter_state/v3"
 	state "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/set_filter_state/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	"google.golang.org/protobuf/types/known/anypb"
-	"google.golang.org/protobuf/types/known/structpb"
 
-	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/pkg/model"
-	"github.com/openkruise/agentio/pkg/util/protoutil"
 )
-
-// RequireEPEVerdict adds the request-time guard to a compiled HTTP route.
-func RequireEPEVerdict(routes *routev3.RouteConfiguration) error {
-	const filter = "agentio.egress_authorization"
-	require := func(filters map[string]*anypb.Any) error {
-		current := filters[filter]
-		if current == nil {
-			return nil
-		}
-		var config udpatypev1.TypedStruct
-		if err := current.UnmarshalTo(&config); err != nil {
-			return err
-		}
-		settings := config.GetValue().GetFields()["filter_config"].GetStructValue().
-			GetFields()["value"].GetStructValue()
-		if settings.GetFields() == nil {
-			return fmt.Errorf("%s has no egress authorization settings", routes.GetName())
-		}
-		settings.Fields["require_epe_verdict"] = structpb.NewBoolValue(true)
-		updated, err := protoutil.MarshalAny(&config)
-		if err != nil {
-			return err
-		}
-		filters[filter] = updated
-		return nil
-	}
-	if routes.GetTypedPerFilterConfig()[filter] == nil {
-		return fmt.Errorf("%s has no egress authorization config", routes.GetName())
-	}
-	if err := require(routes.GetTypedPerFilterConfig()); err != nil {
-		return err
-	}
-	for _, host := range routes.GetVirtualHosts() {
-		if err := require(host.GetTypedPerFilterConfig()); err != nil {
-			return err
-		}
-		for _, route := range host.GetRoutes() {
-			if err := require(route.GetTypedPerFilterConfig()); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
 
 func (b *resourceBuilder) egressAuthorizationFilter() *hcm.HttpFilter {
 	return httpFilter("agentio.egress_authorization", b.pack(&udpatypev1.TypedStruct{
@@ -98,7 +48,6 @@ func egressModuleConfig() map[string]any {
 func (b *resourceBuilder) egressAuthorizationRouteConfig(
 	mode tcpDestinationMode,
 	defaultPort uint32,
-	tls *configv1.UpstreamTlsSettings,
 ) *anypb.Any {
 	denied := make([]any, 0)
 	for _, cidr := range b.egressAuthorization.EffectiveDeniedCIDRs() {
@@ -109,23 +58,6 @@ func (b *resourceBuilder) egressAuthorizationRouteConfig(
 		"denied_cidrs": denied,
 		"default_port": defaultPort,
 		"dns":          b.rustDNSSettings(),
-	}
-	if !b.legacyGateway {
-		settings["native_proxy"] = true
-		settings["reject_proxy_request_mutation"] = b.proxyRequestMutation
-		settings["proxy_trust_bundle"] = b.proxyTrustDigest
-		settings["native_origin_trust"] = b.originTrustDigest
-		if tls.GetMinProtocolVersion() != 0 || tls.GetMaxProtocolVersion() != 0 || len(tls.GetCipherSuites()) != 0 {
-			suites := make([]any, 0, len(tls.GetCipherSuites()))
-			for _, suite := range tls.GetCipherSuites() {
-				suites = append(suites, suite)
-			}
-			settings["proxy_tls"] = map[string]any{
-				"min_protocol_version": int32(tls.GetMinProtocolVersion()),
-				"max_protocol_version": int32(tls.GetMaxProtocolVersion()),
-				"cipher_suites":        suites,
-			}
-		}
 	}
 	return b.pack(&udpatypev1.TypedStruct{
 		TypeUrl: "type.googleapis.com/envoy.extensions.filters.http.dynamic_modules.v3.DynamicModuleFilterPerRoute",

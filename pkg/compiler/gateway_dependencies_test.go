@@ -15,7 +15,6 @@
 package compiler
 
 import (
-	"encoding/json"
 	"slices"
 	"testing"
 
@@ -24,10 +23,10 @@ import (
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	agents "github.com/openkruise/agents-api/agents/v1alpha1"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/anypb"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/internal/testutil"
+	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/networking"
@@ -62,11 +61,6 @@ func TestGatewayExtProcDependenciesFollowOverrides(t *testing.T) {
 		global,
 		authorizationConfig,
 		gateways.AsCollection(),
-		newGatewayProxyRequirement(
-			krt.NewStaticCollection[model.Resource](nil, nil, options.WithName("profiles")...),
-			krt.NewStaticCollection[model.Resource](nil, nil, options.WithName("sandboxes")...),
-			options.WithName,
-		),
 		newFailureRecorder(),
 		options.WithName,
 	)
@@ -191,133 +185,56 @@ func TestGatewayExtProcDependenciesFollowOverrides(t *testing.T) {
 	}
 }
 
-// A legacy gateway cannot enforce the new proxy fields. Its existing variant
-// remains available when proxy policy is absent and is withdrawn automatically
-// for both shared and Sandbox-inline proxy policy.
-func TestProxyPoliciesRequireCommunityVariantAndEPEVerdict(t *testing.T) {
-	fixture := newIncrementalFixture(t, func(inputs *Inputs) {
-		inputs.SandboxMode = true
-		inputs.GatewayTrustBundle = nativeCertificate(t, "public").pem
-	})
-	fixture.agentioConfig.UpdateObject(
-		model.AgentioConfiguration{
-			Value: &configv1.AgentioConfig{
-				EgressGateways: []*configv1.EgressGateway{{Namespace: "demo", Name: "proxy"}},
-			},
+func TestHTTPSProxyPolicyKeepsGatewayVariantsPublished(t *testing.T) {
+	previous := features.EnableSNITrafficPolicy
+	features.EnableSNITrafficPolicy = true
+	t.Cleanup(func() { features.EnableSNITrafficPolicy = previous })
+	fixture := newIncrementalFixture(t, func(inputs *Inputs) { inputs.SandboxMode = true })
+	before := &configv1.EgressGateway{
+		Namespace: "demo",
+		Name:      "before",
+		TlsTermination: &configv1.TlsTerminationConfig{
+			ExcludeHosts: []string{"api.origin.test"},
 		},
-	)
-	assertLegacy := func(want bool) {
+	}
+	assertGateway := func(name string) {
 		t.Helper()
 		testutil.Eventually(t, func() bool {
 			snapshot := currentSnapshot(t, fixture.compiler)
-			_, community := snapshot.Get(
-				model.ResourceKey{
-					TypeURL: model.ClusterType,
-					Name:    "demo/proxy|agentio-egress|" + networking.NativeProxyHTTP,
-				},
-			)
-			_, legacy := snapshot.Get(
-				model.ResourceKey{TypeURL: model.ClusterType, Name: "demo/proxy|" + networking.HTTPDynamicForwardProxy},
-			)
-			if !community || legacy != want {
-				return false
-			}
-			for _, name := range []string{networking.HTTPForwardProxy, networking.TLSConnectOriginate} {
-				resource, ok := snapshot.Get(
-					model.ResourceKey{TypeURL: model.RouteType, Name: "demo/proxy|agentio-egress|" + name},
-				)
-				if !ok {
-					return false
-				}
-				route := new(routev3.RouteConfiguration)
-				if err := resource.Value.UnmarshalTo(route); err != nil {
-					t.Fatal(err)
-				}
-				checkGuard := func(config *anypb.Any) bool {
-					t.Helper()
-					settings := new(udpatypev1.TypedStruct)
-					if err := config.UnmarshalTo(settings); err != nil {
-						t.Fatal(err)
-					}
-					value := settings.GetValue().GetFields()["filter_config"].GetStructValue().
-						GetFields()["value"].GetStructValue().GetFields()["require_epe_verdict"]
-					return value.GetBoolValue() == !want
-				}
-				if !checkGuard(route.GetTypedPerFilterConfig()["agentio.egress_authorization"]) {
-					return false
-				}
-				if name == networking.HTTPForwardProxy {
-					for _, host := range route.GetVirtualHosts() {
-						for _, entry := range host.GetRoutes() {
-							if entry.GetName() == "sandbox-connect" &&
-								!checkGuard(entry.GetTypedPerFilterConfig()["agentio.egress_authorization"]) {
-								return false
-							}
-						}
-					}
-				}
-			}
-			return true
-		}, "proxy policy capability to update gateway variants")
+			_, native := snapshot.Get(model.ResourceKey{
+				TypeURL: model.ClusterType,
+				Name:    "demo/" + name + "|agentio-egress|" + networking.UpstreamProxyHTTP,
+			})
+			_, legacy := snapshot.Get(model.ResourceKey{
+				TypeURL: model.ClusterType,
+				Name:    "demo/" + name + "|" + networking.HTTPDynamicForwardProxy,
+			})
+			return native && legacy
+		}, "both gateway variants published for "+name)
 	}
-	assertLegacy(true)
-	var spec agents.SecurityProfileSpec
-	if err := json.Unmarshal(
-		[]byte(`{"rules":[{"match":[{"schemes":["http"]}],"actions":{"proxy":{"url":"http://proxy.test:80"}}}]}`),
-		&spec,
-	); err != nil {
-		t.Fatal(err)
-	}
-	shared := model.SecurityProfile{UID: "proxy", Name: "proxy", Namespace: "demo", Spec: spec}
-	waitFailure := func(key string) {
-		t.Helper()
-		testutil.Eventually(t, func() bool { return fixture.compiler.Failures()[key] != "" }, key+" rejected")
-		settle()
-	}
-	gateway := &configv1.AgentioConfig{EgressGateways: []*configv1.EgressGateway{{Namespace: "demo", Name: "proxy"}}}
-	badGateway := proto.Clone(gateway).(*configv1.AgentioConfig)
-	badGateway.EgressGateways[0].UpstreamTrustBundle = &configv1.UpstreamTrustBundle{
-		AdditionalSources: []*configv1.UpstreamTrustSource{{
-			Source: &configv1.UpstreamTrustSource_ConfigMapRef{
-				ConfigMapRef: &configv1.TrustSourceReference{Name: "missing", Key: "ca.crt"},
+
+	fixture.agentioConfig.UpdateObject(model.AgentioConfiguration{Value: &configv1.AgentioConfig{
+		EgressGateways: []*configv1.EgressGateway{before},
+	}})
+	assertGateway(before.Name)
+
+	profile := model.SecurityProfile{
+		UID: "proxy", Name: "proxy", Namespace: "demo",
+		Spec: agents.SecurityProfileSpec{Rules: []agents.SecurityRule{{
+			Match: []agents.RuleMatch{{Domains: []string{"*.origin.test"}, Schemes: []string{"https"}}},
+			Actions: agents.SecurityRuleActions{
+				Proxy: &agents.ProxyAction{URL: "http://proxy.test:3128"},
 			},
-		}},
+		}}},
 	}
-	fixture.agentioConfig.UpdateObject(model.AgentioConfiguration{Value: badGateway})
-	waitFailure("Gateway/demo/proxy")
-	fixture.securityProfiles.UpdateObject(shared)
-	assertLegacy(false)
-	fixture.agentioConfig.UpdateObject(model.AgentioConfiguration{Value: gateway})
-	testutil.Eventually(
-		t,
-		func() bool { return fixture.compiler.Failures()["Gateway/demo/proxy"] == "" },
-		"gateway recovered",
-	)
-	invalid := shared
-	invalid.Spec = agents.SecurityProfileSpec{}
-	if err := json.Unmarshal(
-		[]byte(`{"rules":[{"match":[{"domains":["*bad.example"]}]}]}`),
-		&invalid.Spec,
-	); err != nil {
-		t.Fatal(err)
-	}
-	fixture.securityProfiles.UpdateObject(invalid)
-	waitFailure("SecurityProfile/" + shared.ResourceName())
-	assertLegacy(false)
-	fixture.securityProfiles.DeleteObject(shared.ResourceName())
-	assertLegacy(true)
-	sandbox := model.Sandbox{
-		UID:       "sandbox-proxy",
-		Name:      "proxy",
-		Namespace: "demo",
-		Policies:  &model.SandboxPolicies{SecurityProfile: &spec},
-	}
-	fixture.sandboxes.UpdateObject(sandbox)
-	assertLegacy(false)
-	sandbox.Policies = &model.SandboxPolicies{InputError: "invalid annotation JSON"}
-	fixture.sandboxes.UpdateObject(sandbox)
-	waitFailure("SandboxPolicies/" + sandbox.UID)
-	assertLegacy(false)
-	fixture.sandboxes.DeleteObject(sandbox.ResourceName())
-	assertLegacy(true)
+	fixture.securityProfiles.UpdateObject(profile)
+	awaitSteadyState(t, fixture.compiler, model.SecurityProfileType+"|"+profile.ResourceName())
+	assertGateway(before.Name)
+
+	after := proto.Clone(before).(*configv1.EgressGateway)
+	after.Name = "after"
+	fixture.agentioConfig.UpdateObject(model.AgentioConfiguration{Value: &configv1.AgentioConfig{
+		EgressGateways: []*configv1.EgressGateway{before, after},
+	}})
+	assertGateway(after.Name)
 }

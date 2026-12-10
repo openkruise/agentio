@@ -208,16 +208,16 @@ func (b *resourceBuilder) buildRoutes(gateway *configv1.EgressGateway) ([]*route
 		for _, config := range []*routev3.RouteConfiguration{http, tls} {
 			for _, host := range config.VirtualHosts {
 				direct := host.Routes[len(host.Routes)-1].GetRoute()
-				for _, native := range []struct {
+				for _, proxy := range []struct {
 					cluster string
 					ready   string
 				}{
-					{NativeProxyHTTP, "agentio.proxy.native.http.v1"},
-					{NativeProxyHTTPS, "agentio.proxy.native.http.tls.v1"},
-					{NativeProxyTunnel, "agentio.proxy.native.tunnel.v1"},
+					{UpstreamProxyHTTP, "agentio.proxy.http.v1"},
+					{UpstreamProxyHTTPS, "agentio.proxy.http.tls.v1"},
+					{UpstreamProxyTunnel, "agentio.proxy.tunnel.v1"},
 				} {
 					entry := &routev3.Route{
-						Name: native.cluster,
+						Name: proxy.cluster,
 						Match: &routev3.RouteMatch{
 							PathSpecifier: &routev3.RouteMatch_Prefix{Prefix: "/"},
 							DynamicMetadata: []*matcherv3.MetadataMatcher{
@@ -229,7 +229,7 @@ func (b *resourceBuilder) buildRoutes(gateway *configv1.EgressGateway) ([]*route
 									Value: &matcherv3.ValueMatcher{
 										MatchPattern: &matcherv3.ValueMatcher_StringMatch{
 											StringMatch: &matcherv3.StringMatcher{
-												MatchPattern: &matcherv3.StringMatcher_Exact{Exact: native.ready},
+												MatchPattern: &matcherv3.StringMatcher_Exact{Exact: proxy.ready},
 											},
 										},
 									},
@@ -237,7 +237,7 @@ func (b *resourceBuilder) buildRoutes(gateway *configv1.EgressGateway) ([]*route
 							},
 						},
 						Action: &routev3.Route_Route{Route: &routev3.RouteAction{
-							ClusterSpecifier:  &routev3.RouteAction_Cluster{Cluster: native.cluster},
+							ClusterSpecifier:  &routev3.RouteAction_Cluster{Cluster: proxy.cluster},
 							Timeout:           direct.Timeout,
 							MaxGrpcTimeout:    direct.MaxGrpcTimeout,
 							MaxStreamDuration: direct.MaxStreamDuration,
@@ -268,11 +268,7 @@ func (b *resourceBuilder) buildForwardRoute(name string, gateway *configv1.Egres
 			defaultPort = 443
 		}
 		result.TypedPerFilterConfig = map[string]*anypb.Any{
-			"agentio.egress_authorization": b.egressAuthorizationRouteConfig(
-				tcpDynamicForward,
-				defaultPort,
-				gateway.GetTls().GetOrigination(),
-			),
+			"agentio.egress_authorization": b.egressAuthorizationRouteConfig(tcpDynamicForward, defaultPort),
 		}
 	}
 	settings := gateway.GetHttp().GetRouting()
@@ -313,11 +309,7 @@ func (b *resourceBuilder) buildForwardRoute(name string, gateway *configv1.Egres
 		connect := forwardProxyConnectRoute(connectCluster)
 		if !b.legacyGateway && name != TLSConnectOriginate {
 			connect.TypedPerFilterConfig = map[string]*anypb.Any{
-				"agentio.egress_authorization": b.egressAuthorizationRouteConfig(
-					tcpOriginalDst,
-					80,
-					gateway.GetTls().GetOrigination(),
-				),
+				"agentio.egress_authorization": b.egressAuthorizationRouteConfig(tcpOriginalDst, 80),
 			}
 		}
 		virtualHost.Routes = append([]*routev3.Route{connect}, virtualHost.Routes...)

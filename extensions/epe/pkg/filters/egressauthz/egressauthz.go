@@ -22,8 +22,6 @@ import (
 	"math/rand/v2"
 	"net/netip"
 	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/pkg/dns"
@@ -40,8 +38,7 @@ func NewAggregate(client *dns.Client) *Aggregate {
 	return &Aggregate{client: client}
 }
 
-// Authorize applies the request-bound policy and pins a surviving address. Selection is random within the first
-// surviving candidate's address family; explicit and original targets stay fixed.
+// Authorize checks the request target and pins the gateway's next hop.
 func (a *Aggregate) Authorize(
 	ctx context.Context,
 	stream *filter.Stream,
@@ -52,8 +49,7 @@ func (a *Aggregate) Authorize(
 	if stream == nil {
 		return nil, nil, fmt.Errorf("request stream is required")
 	}
-	if stream.Proxy != nil && ((stream.Request.Scheme != "http" && stream.Request.Scheme != "https") ||
-		strings.EqualFold(stream.Request.Method, "CONNECT")) {
+	if stream.Proxy != nil && stream.Request.Scheme != "http" && stream.Request.Scheme != "https" {
 		return nil, nil, fmt.Errorf("unsupported proxy request")
 	}
 	candidates, err := a.Candidates(ctx, stream)
@@ -75,19 +71,27 @@ func (a *Aggregate) Authorize(
 			return denied()
 		}
 	}
-	// Prefer a stable proxy endpoint while DNS and authorization results are unchanged.
-	selected := candidates[0]
-	if stream.Proxy == nil {
-		selected = selectRandomCandidate(candidates)
+
+	if stream.Proxy != nil {
+		proxy, err := a.resolveProxy(ctx, stream)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !proxy.IsValid() {
+			return denied()
+		}
+		stream.Info.RecordAuthorizedDestination(candidates[0])
+		return &filter.UpstreamTarget{Address: &proxy}, nil, nil
 	}
+	selected := selectRandomCandidate(candidates)
 	stream.Info.RecordAuthorizedDestination(selected)
-	if stream.Proxy == nil && stream.Upstream != nil {
+	if stream.Upstream != nil {
 		return stream.Upstream, nil, nil
 	}
 	return &filter.UpstreamTarget{Address: &selected}, nil, nil
 }
 
-// Candidates resolves the current target without invoking the request-bound policy.
+// Candidates resolves the business destination for TCP policy.
 func (a *Aggregate) Candidates(ctx context.Context, stream *filter.Stream) ([]netip.AddrPort, error) {
 	return resolveCandidates(ctx, a.client, stream)
 }
@@ -123,36 +127,8 @@ func resolveCandidates(
 	client *dns.Client,
 	stream *filter.Stream,
 ) ([]netip.AddrPort, error) {
-	if stream.Proxy != nil {
-		endpoint, err := upstreamproxy.Parse(stream.Proxy.URL)
-		if err != nil {
-			return nil, err
-		}
-		port, err := strconv.ParseUint(endpoint.Port(), 10, 16)
-		if err != nil {
-			return nil, err
-		}
-		if ip, err := netip.ParseAddr(endpoint.Hostname()); err == nil {
-			return []netip.AddrPort{netip.AddrPortFrom(ip.Unmap(), uint16(port))}, nil
-		}
-		if client == nil {
-			return nil, fmt.Errorf("DNS client is required to resolve the upstream proxy")
-		}
-		result, err := client.Resolve(ctx, endpoint.Hostname(), dns.DualStack)
-		if err != nil {
-			stream.Info.RecordAuthorization(filter.AuthorizationDecision{
-				Action: "error",
-				Reason: filter.AuthorizationReasonResolutionFailed,
-			})
-			return nil, fmt.Errorf("resolve upstream proxy: %w", err)
-		}
-		candidates := make([]netip.AddrPort, 0, len(result.Addresses))
-		for _, ip := range result.Addresses {
-			candidates = append(candidates, netip.AddrPortFrom(ip, uint16(port)))
-		}
-		return candidates, nil
-	}
-	if stream.Upstream != nil {
+	// Direct routes use the explicit upstream. A forward proxy uses the request authority.
+	if stream.Proxy == nil && stream.Upstream != nil {
 		if err := (&filter.RouteMutation{Upstream: stream.Upstream}).Validate(); err != nil {
 			return nil, fmt.Errorf("egressauthz upstream: %w", err)
 		}
@@ -175,6 +151,31 @@ func resolveCandidates(
 		candidates = append(candidates, netip.AddrPortFrom(ip, uint16(stream.Request.Port)))
 	}
 	return candidates, nil
+}
+
+func (a *Aggregate) resolveProxy(ctx context.Context, stream *filter.Stream) (netip.AddrPort, error) {
+	endpoint, err := upstreamproxy.Parse(stream.Proxy.URL)
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	if ip, err := netip.ParseAddr(endpoint.Host); err == nil {
+		return netip.AddrPortFrom(ip.Unmap(), endpoint.Port), nil
+	}
+	if a.client == nil {
+		return netip.AddrPort{}, fmt.Errorf("DNS client is required to resolve the upstream proxy")
+	}
+	result, err := a.client.Resolve(ctx, endpoint.Host, dns.DualStack)
+	if err != nil {
+		stream.Info.RecordAuthorization(filter.AuthorizationDecision{
+			Action: "error",
+			Reason: filter.AuthorizationReasonResolutionFailed,
+		})
+		return netip.AddrPort{}, fmt.Errorf("resolve upstream proxy: %w", err)
+	}
+	if len(result.Addresses) == 0 {
+		return netip.AddrPort{}, nil
+	}
+	return netip.AddrPortFrom(result.Addresses[0], endpoint.Port), nil
 }
 
 func denied() (*filter.UpstreamTarget, *filter.Reply, error) {

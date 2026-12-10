@@ -40,8 +40,8 @@ pub fn new_config<C: EnvoyNetworkFilterConfig, N: EnvoyNetworkFilter>(
     name: &str,
     bytes: &[u8],
 ) -> Option<Box<dyn NetworkFilterConfig<N>>> {
-    if name == crate::native_proxy::FILTER_NAME {
-        return crate::native_proxy::new_config(bytes);
+    if name == crate::proxy_tunnel::FILTER_NAME {
+        return crate::proxy_tunnel::new_config(bytes);
     }
     if name != FILTER_NAME {
         return None;

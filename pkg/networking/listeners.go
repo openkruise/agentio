@@ -64,7 +64,6 @@ import (
 	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/networking/telemetry"
-	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
 const (
@@ -364,12 +363,12 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 		if config.telemetry != nil {
 			accessLogs = config.telemetry.TCPAccessLogs
 		}
-		proxyTCP := b.tcpProxy(NativeProxyConnectHTTP, tcpSettings, accessLogs)
+		proxyTCP := b.tcpProxy(UpstreamProxyHTTP, tcpSettings, accessLogs)
 		mainInternal.FilterChains = append(mainInternal.FilterChains, &listenerv3.FilterChain{
-			Name:    NativeProxySNIChain,
-			Filters: b.nativeProxyNetworkFilters(true, config.gateway.GetTls().GetOrigination(), proxyTCP),
+			Name:    ProxySNIChain,
+			Filters: b.proxyTunnelNetworkFilters(true, proxyTCP),
 		})
-		listeners = append(listeners, b.nativeTunnelListener(config.gateway.GetTls().GetOrigination()))
+		listeners = append(listeners, b.proxyTunnelListener())
 	}
 	if len(config.gateway.GetTcpPassthrough()) > 0 {
 		listeners = append(listeners, &listenerv3.Listener{
@@ -477,29 +476,6 @@ func (b *resourceBuilder) buildConnectHCM(config effectiveConfig) (*hcmv3.HttpCo
 	return hcm, nil
 }
 
-func (b *resourceBuilder) nativeProxyRequestFilters() []*hcmv3.HttpFilter {
-	proxyState := &setstatehttpv3.Config{
-		OnRequestHeaders: []*setstatecommonv3.FilterStateValue{
-			{
-				Key:        &setstatecommonv3.FilterStateValue_ObjectKey{ObjectKey: "agentio.proxy.protocol"},
-				FactoryKey: "envoy.string",
-				Value: &setstatecommonv3.FilterStateValue_FormatString{
-					FormatString: formatString(upstreamproxy.NativeProtocol),
-				},
-			},
-		},
-	}
-	if b.proxyRequestMutation {
-		// Keep the guard with the installed processors when RDS changes on an existing HCM.
-		proxyState.OnRequestHeaders = append(proxyState.OnRequestHeaders, &setstatecommonv3.FilterStateValue{
-			Key:        &setstatecommonv3.FilterStateValue_ObjectKey{ObjectKey: "agentio.proxy.request_mutation"},
-			FactoryKey: "envoy.string",
-			Value:      &setstatecommonv3.FilterStateValue_FormatString{FormatString: formatString("true")},
-		})
-	}
-	return []*hcmv3.HttpFilter{httpFilter("agentio.proxy.protocol", b.pack(proxyState))}
-}
-
 func (b *resourceBuilder) buildForwardExtProcFilters(
 	config effectiveConfig,
 ) ([]*hcmv3.HttpFilter, error) {
@@ -524,7 +500,7 @@ func (b *resourceBuilder) buildForwardExtProcFilters(
 
 func (b *resourceBuilder) buildForwardRoutingFilters(
 	config effectiveConfig,
-	terminatedTLS, nativeEPE bool,
+	terminatedTLS bool,
 ) []*hcmv3.HttpFilter {
 	var filters []*hcmv3.HttpFilter
 	if terminatedTLS {
@@ -533,17 +509,14 @@ func (b *resourceBuilder) buildForwardRoutingFilters(
 	if b.legacyGateway && len(config.gateway.GetServiceEntries()) > 0 {
 		filters = append(filters, b.routeUpstreamFilter())
 	}
-	if config.extProc != nil {
+	if !b.legacyGateway || config.extProc != nil {
 		filters = append(filters, b.egressTargetFilters()...)
 	}
 	if !b.legacyGateway {
 		if terminatedTLS {
 			filters = append(filters, connectProxyTLSIdentityHTTPFilter)
 		}
-		filters = append(filters, b.egressAuthorizationFilter())
-		if nativeEPE {
-			filters = append(filters, b.nativeProxyIsolationFilter())
-		}
+		filters = append(filters, b.egressAuthorizationFilter(), b.proxyTunnelStateFilter())
 		return filters
 	}
 	filters = append(filters, httpFilter("envoy.filters.http.dynamic_forward_proxy", b.pack(&dfphttpv3.FilterConfig{
@@ -576,17 +549,12 @@ func (b *resourceBuilder) buildForwardHCM(
 		}
 		filters = append(filters, guard)
 	}
-	nativeEPE := !b.legacyGateway && config.extProc != nil &&
-		config.extProc.GetRequest().GetHeaderMode() != configv1.HeaderSendMode_SKIP
-	if nativeEPE {
-		filters = append(filters, b.nativeProxyRequestFilters()...)
-	}
 	extProcFilters, err := b.buildForwardExtProcFilters(config)
 	if err != nil {
 		return nil, err
 	}
 	filters = append(filters, extProcFilters...)
-	filters = append(filters, b.buildForwardRoutingFilters(config, terminatedTLS, nativeEPE)...)
+	filters = append(filters, b.buildForwardRoutingFilters(config, terminatedTLS)...)
 	filters = append(
 		filters,
 		httpFilter("envoy.filters.http.router", b.pack(&routerv3.Router{SuppressEnvoyHeaders: true})),
@@ -610,16 +578,13 @@ func (b *resourceBuilder) buildForwardHCM(
 		StreamIdleTimeout:            streamIdle,
 		HttpProtocolOptions: &corev3.Http1ProtocolOptions{
 			AcceptHttp_10:  acceptHTTP10,
-			EnableTrailers: nativeEPE,
+			EnableTrailers: !b.legacyGateway,
 		},
 		HttpFilters:    filters,
 		UpgradeConfigs: []*hcmv3.HttpConnectionManager_UpgradeConfig{{UpgradeType: "websocket"}},
 		Http2ProtocolOptions: &corev3.Http2ProtocolOptions{
 			AllowConnect: true,
 		},
-	}
-	if nativeEPE {
-		hcm.HttpProtocolOptions.AllowAbsoluteUrl = wrapperspb.Bool(false)
 	}
 	if config.telemetry != nil {
 		for _, accessLog := range config.telemetry.HTTPAccessLogs {
@@ -797,7 +762,6 @@ func (b *resourceBuilder) extProcFilter(
 	}
 	attributes := append([]string(nil), provider.GetRequest().GetAttributes()...)
 	if !b.legacyGateway && name == "envoy.filters.http.ext_proc" {
-		attributes = append(attributes, "filter_state['agentio.proxy.protocol']")
 		if !slices.Contains(attributes, model.AttributeSandboxID) {
 			attributes = append(attributes, model.AttributeSandboxID)
 		}
@@ -1484,7 +1448,7 @@ func (b *resourceBuilder) tlsActionMatcher(
 	}
 	if !b.legacyGateway {
 		values["fallthrough"] = b.toChain(forwardTCPChain)
-		values["proxy"] = b.toChain(NativeProxySNIChain)
+		values["proxy"] = b.toChain(ProxySNIChain)
 	}
 	return exactMatcher(
 		typedExtension("tls-action", b.pack(&matchinginputv3.FilterStateInput{Key: tlsActionKey})),

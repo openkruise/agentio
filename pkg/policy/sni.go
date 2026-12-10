@@ -17,10 +17,7 @@ package policy
 import (
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
-
-	securityv1 "github.com/openkruise/agentio/api/security/v1"
 
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 	"istio.io/istio/pkg/util/sets"
@@ -29,33 +26,22 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	extensionsv1 "github.com/openkruise/agentio/api/extensions/v1"
-	"github.com/openkruise/agentio/pkg/features"
+	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
 // CompileSNIRules projects TLS and HTTPS-capable HTTP rules in source order.
 // Sandbox-owned rules and shared SecurityProfiles use the same projection.
-func CompileSNIRules(rules []agentsv1alpha1.SecurityRule) (*extensionsv1.SniTrafficPolicy, error) {
-	return compileSNIRules(rules, true)
-}
-
-// ValidateSNIRules preserves shape validation in HTTP-only consumers such as
-// EPE. Only the control plane that publishes SNI rules needs rollout capability.
-func ValidateSNIRules(rules []agentsv1alpha1.SecurityRule) error {
-	_, err := compileSNIRules(rules, false)
-	return err
-}
-
-func compileSNIRules(rules []agentsv1alpha1.SecurityRule, publish bool) (*extensionsv1.SniTrafficPolicy, error) {
-	var result *extensionsv1.SniTrafficPolicy
+func CompileSNIRules(rules []agentsv1alpha1.SecurityRule) (*securityv1.SNIPolicy, error) {
+	var result *securityv1.SNIPolicy
 	for ruleIndex, rule := range rules {
-		matches, action, proxy, err := compileSNIRule(ruleIndex, rule, publish)
+		matches, action, proxy, err := compileSNIRule(ruleIndex, rule)
 		if err != nil {
 			return nil, err
 		}
 		for _, matched := range matches {
 			if result == nil {
-				result = &extensionsv1.SniTrafficPolicy{}
+				result = &securityv1.SNIPolicy{}
 			}
 			appendOrMergeSNIRule(result, matched, action, proxy)
 		}
@@ -63,25 +49,25 @@ func compileSNIRules(rules []agentsv1alpha1.SecurityRule, publish bool) (*extens
 	return result, nil
 }
 
+// ValidateSNIRules checks rule shape for consumers such as EPE.
+func ValidateSNIRules(rules []agentsv1alpha1.SecurityRule) error {
+	_, err := CompileSNIRules(rules)
+	return err
+}
+
 func compileSNIRule(
 	ruleIndex int,
 	rule agentsv1alpha1.SecurityRule,
-	publish bool,
-) ([]*extensionsv1.SniMatch, extensionsv1.SniAction, *extensionsv1.ProxyAddress, error) {
-	if publish && rule.Actions.TLS != nil && rule.Actions.Proxy != nil && !features.EnableSNITrafficPolicy {
-		return nil, 0, nil, fmt.Errorf("rules[%d]: SNI proxy requires enabled SNI traffic policy", ruleIndex)
-	}
-	if err := ValidateProxyRule(rule); err != nil {
+) ([]*securityv1.SniMatch, securityv1.SniAction, *securityv1.ProxyAddress, error) {
+	endpoint, err := parseProxyRule(rule)
+	if err != nil {
 		return nil, 0, nil, fmt.Errorf("rules[%d]: %w", ruleIndex, err)
 	}
 	if err := ValidateTLSRule(rule); err != nil {
 		return nil, 0, nil, fmt.Errorf("rules[%d]: %w", ruleIndex, err)
 	}
-	action, proxy, err := compileSNIRuleAction(rule)
-	if err != nil {
-		return nil, 0, nil, err
-	}
-	matches, err := compileSNIRuleMatches(ruleIndex, rule, publish)
+	action, proxy := compileSNIRuleAction(rule, endpoint)
+	matches, err := compileSNIRuleMatches(ruleIndex, rule)
 	if err != nil {
 		return nil, 0, nil, err
 	}
@@ -91,27 +77,11 @@ func compileSNIRule(
 func compileSNIRuleMatches(
 	ruleIndex int,
 	rule agentsv1alpha1.SecurityRule,
-	publish bool,
-) ([]*extensionsv1.SniMatch, error) {
-	httpProxy := rule.Actions.TLS == nil && rule.Actions.Proxy != nil
-	if httpProxy && len(rule.Match) == 0 {
-		if publish && !features.EnableSNITrafficPolicy {
-			return nil, fmt.Errorf("rules[%d]: HTTPS proxy requires enabled SNI traffic policy", ruleIndex)
-		}
-		return []*extensionsv1.SniMatch{{Sni: []string{"*"}}}, nil
-	}
-	var matches []*extensionsv1.SniMatch
+) ([]*securityv1.SniMatch, error) {
+	var matches []*securityv1.SniMatch
 	for matchIndex, match := range rule.Match {
 		if rule.Actions.TLS == nil && !MayMatchHTTPS(match.Schemes) {
 			continue
-		}
-		if httpProxy {
-			if publish && !features.EnableSNITrafficPolicy {
-				return nil, fmt.Errorf("rules[%d]: HTTPS proxy requires enabled SNI traffic policy", ruleIndex)
-			}
-			if len(match.Domains) == 0 {
-				match.Domains = []string{"*"}
-			}
 		}
 		matched, err := compileSNIMatch(ruleIndex, matchIndex, match)
 		if err != nil {
@@ -126,39 +96,31 @@ func compileSNIRuleMatches(
 
 func compileSNIRuleAction(
 	rule agentsv1alpha1.SecurityRule,
-) (extensionsv1.SniAction, *extensionsv1.ProxyAddress, error) {
+	endpoint upstreamproxy.Endpoint,
+) (securityv1.SniAction, *securityv1.ProxyAddress) {
 	if rule.Actions.TLS == nil {
-		return extensionsv1.SniAction_SNI_ACTION_TLS_TERMINATION, nil, nil
+		return securityv1.SniAction_SNI_ACTION_TLS_TERMINATION, nil
 	}
 	switch rule.Actions.TLS.Action {
 	case agentsv1alpha1.TLSActionDeny:
-		return extensionsv1.SniAction_SNI_ACTION_DENY, nil, nil
+		return securityv1.SniAction_SNI_ACTION_DENY, nil
 	case agentsv1alpha1.TLSActionPassthrough:
 		if rule.Actions.Proxy == nil {
-			return extensionsv1.SniAction_SNI_ACTION_PASSTHROUGH, nil, nil
+			return securityv1.SniAction_SNI_ACTION_PASSTHROUGH, nil
 		}
-		endpoint, err := upstreamproxy.Parse(rule.Actions.Proxy.URL)
-		if err != nil {
-			return extensionsv1.SniAction_SNI_ACTION_UNSPECIFIED, nil, err
+		return securityv1.SniAction_SNI_ACTION_PASSTHROUGH, &securityv1.ProxyAddress{
+			Host:       endpoint.Host,
+			Port:       uint32(endpoint.Port),
+			RequireTls: endpoint.RequireTLS,
 		}
-		port, err := strconv.ParseUint(endpoint.Port(), 10, 16)
-		if err != nil {
-			return extensionsv1.SniAction_SNI_ACTION_UNSPECIFIED, nil, err
-		}
-		proxy := &extensionsv1.ProxyAddress{
-			Host:       endpoint.Hostname(),
-			Port:       uint32(port),
-			RequireTls: endpoint.Scheme == "https",
-		}
-		return extensionsv1.SniAction_SNI_ACTION_PASSTHROUGH, proxy, nil
 	default:
-		return extensionsv1.SniAction_SNI_ACTION_TLS_TERMINATION, nil, nil
+		return securityv1.SniAction_SNI_ACTION_TLS_TERMINATION, nil
 	}
 }
 
-func compileSNIMatch(ruleIndex, matchIndex int, match agentsv1alpha1.RuleMatch) (*extensionsv1.SniMatch, error) {
+func compileSNIMatch(ruleIndex, matchIndex int, match agentsv1alpha1.RuleMatch) (*securityv1.SniMatch, error) {
 	seen := sets.New[string]()
-	matched := &extensionsv1.SniMatch{}
+	matched := &securityv1.SniMatch{}
 	for domainIndex, domain := range match.Domains {
 		normalized, err := NormalizeDomain(domain)
 		if err != nil {
@@ -191,25 +153,21 @@ func compileSNIMatch(ruleIndex, matchIndex int, match agentsv1alpha1.RuleMatch) 
 }
 
 func appendOrMergeSNIRule(
-	result *extensionsv1.SniTrafficPolicy,
-	matched *extensionsv1.SniMatch,
-	action extensionsv1.SniAction,
-	proxy *extensionsv1.ProxyAddress,
+	result *securityv1.SNIPolicy,
+	matched *securityv1.SniMatch,
+	action securityv1.SniAction,
+	proxy *securityv1.ProxyAddress,
 ) {
-	compiled := &extensionsv1.SniRule{Match: matched, Action: action}
+	compiled := &securityv1.SniRule{Match: matched, Action: action}
 	if proxy != nil {
-		compiled.Proxy = &extensionsv1.SniRule_ProxyAddress{
-			ProxyAddress: proto.Clone(proxy).(*extensionsv1.ProxyAddress),
+		compiled.Proxy = &securityv1.SniRule_ProxyAddress{
+			ProxyAddress: proxy,
 		}
 	}
 	if n := len(result.Rules); n > 0 {
 		last := result.Rules[n-1]
-		// Compare the complete oneof, including its selected branch.
 		if last.Action == action &&
-			proto.Equal(
-				&extensionsv1.SniRule{Proxy: last.Proxy},
-				&extensionsv1.SniRule{Proxy: compiled.Proxy},
-			) &&
+			proto.Equal(last.GetProxyAddress(), proxy) &&
 			slices.Equal(last.Match.Ports, matched.Ports) {
 			for _, domain := range matched.Sni {
 				if !slices.Contains(last.Match.Sni, domain) {
@@ -291,25 +249,21 @@ func NormalizeDomain(value string) (string, error) {
 	return normalized, nil
 }
 
-// ProjectSNIPolicy adapts the legacy WDS projection to the SecurityProfile wire type.
-func ProjectSNIPolicy(legacy *extensionsv1.SniTrafficPolicy) *securityv1.SNIPolicy {
-	if legacy == nil {
+// LegacySNIPolicy projects only the actions understood by old Workload/Sandbox clients.
+func LegacySNIPolicy(native *securityv1.SNIPolicy) *extensionsv1.SniTrafficPolicy {
+	if native == nil {
 		return nil
 	}
-	result := &securityv1.SNIPolicy{}
-	for _, rule := range legacy.Rules {
-		projected := &securityv1.SniRule{
-			Match:  &securityv1.SniMatch{Sni: rule.Match.Sni, Ports: rule.Match.Ports},
-			Action: securityv1.SniAction(rule.Action),
+	result := &extensionsv1.SniTrafficPolicy{}
+	for _, rule := range native.Rules {
+		action := extensionsv1.SniAction(rule.Action)
+		if rule.GetProxyAddress() != nil {
+			action = extensionsv1.SniAction_SNI_ACTION_DENY
 		}
-		if proxy := rule.GetProxyAddress(); proxy != nil {
-			projected.Proxy = &securityv1.SniRule_ProxyAddress{ProxyAddress: &securityv1.ProxyAddress{
-				Host:       proxy.Host,
-				Port:       proxy.Port,
-				RequireTls: proxy.RequireTls,
-			}}
-		}
-		result.Rules = append(result.Rules, projected)
+		result.Rules = append(result.Rules, &extensionsv1.SniRule{
+			Match:  &extensionsv1.SniMatch{Sni: rule.Match.Sni, Ports: rule.Match.Ports},
+			Action: action,
+		})
 	}
 	return result
 }

@@ -214,7 +214,7 @@ func TestFinalAuthorizationCannotDropProxySelection(t *testing.T) {
 		route.Proxy.Address.String() != "192.0.2.9:443" || route.Upstream != nil || selected.Address.IsValid() {
 		t.Fatalf("authorization lost the proxy: route=%+v reply=%+v", route, reply)
 	}
-	response := applyRouteMutation(defaultPassThrough[0], route)
+	response := withProxyDecision(defaultPassThrough, filter.CallerContext{}, route)[0]
 	if response.GetImmediateResponse().GetStatus().GetCode() != 503 {
 		t.Fatalf("unsupported proxy escaped through a pinned IP: %v", response)
 	}

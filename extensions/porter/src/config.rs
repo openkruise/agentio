@@ -25,7 +25,6 @@ pub struct Config {
     pub request_timeout: Duration,
     pub worker_threads: usize,
     pub logging: telemetry::Config,
-    pub enable_sni_traffic_policy: bool,
     pub sandbox_mode: bool,
 }
 
@@ -102,11 +101,6 @@ fn construct(args: Args, read_env: impl Fn(&str) -> Result<Option<String>>) -> R
     if worker_threads == 0 {
         bail!("TOKIO_WORKER_THREADS must be positive");
     }
-    let enable_sni_traffic_policy = read_env("AGENTIO_ENABLE_SNI_TRAFFIC_POLICY")?
-        .map(|value| value.parse::<bool>())
-        .transpose()
-        .context("invalid AGENTIO_ENABLE_SNI_TRAFFIC_POLICY: expected true or false")?
-        .unwrap_or(false);
     let sandbox_mode = read_env("AGENTIO_SANDBOX_MODE")?
         .map(|value| value.parse::<bool>())
         .transpose()
@@ -159,7 +153,6 @@ fn construct(args: Args, read_env: impl Fn(&str) -> Result<Option<String>>) -> R
         request_timeout: args.request_timeout,
         worker_threads,
         logging,
-        enable_sni_traffic_policy,
         sandbox_mode,
     })
 }
@@ -215,27 +208,6 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.to_string().contains("AGENTIO_SANDBOX_MODE"));
-    }
-
-    #[test]
-    fn sni_traffic_policy_uses_gateway_feature_flag() {
-        assert!(!config(&[], &[]).unwrap().enable_sni_traffic_policy);
-        for (value, expected) in [("false", false), ("true", true)] {
-            assert_eq!(
-                config(&[], &[("AGENTIO_ENABLE_SNI_TRAFFIC_POLICY", value)])
-                    .unwrap()
-                    .enable_sni_traffic_policy,
-                expected
-            );
-        }
-        let error = config(&[], &[("AGENTIO_ENABLE_SNI_TRAFFIC_POLICY", "invalid")])
-            .err()
-            .unwrap();
-        assert!(
-            error
-                .to_string()
-                .contains("AGENTIO_ENABLE_SNI_TRAFFIC_POLICY")
-        );
     }
 
     #[test]

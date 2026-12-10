@@ -16,24 +16,9 @@ package upstreamproxy
 
 import "net/netip"
 
-// NativeProtocol identifies the gateway capability for per-request proxy verdicts.
-const NativeProtocol = "agentio.proxy.native.v3"
-
-// Binding is captured from authenticated stream state before policy execution.
-// The consumer must not construct it from application routing headers after evaluation.
-type Binding struct {
-	WorkloadUID string `json:"workloadUID"`
-	Scheme      string `json:"scheme"`
-	Authority   string `json:"authority"`
-	Method      string `json:"method"`
-	Path        string `json:"path"`
-}
-
 // Decision is an internal, finalized EPE verdict, not a public policy API.
 // Only the trusted primary ext_proc response may supply this value.
 type Decision struct {
-	Protocol     int            `json:"protocol"`
-	Binding      Binding        `json:"binding"`
 	ProxyURL     string         `json:"proxyURL"`
 	ProxyAddress netip.AddrPort `json:"proxyAddress"`
 }

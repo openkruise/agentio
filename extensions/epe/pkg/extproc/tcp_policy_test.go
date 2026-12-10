@@ -53,21 +53,30 @@ func (p fixedProxyProfiles) ResolveProfiles(context.Context, subject.Subject) ([
 	return p, nil
 }
 
-func TestSecurityProfileTCPRulesCheckSelectedProxyAddress(t *testing.T) {
-	regs, err := filter.Build(proxyfilter.Definition())
+func TestSecurityProfileTCPRulesCheckProxyRequestOrigin(t *testing.T) {
+	regs, err := filter.Build(proxyfilter.Definition(), block.Definition())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, proxyAllowed := range []bool{true, false} {
-		t.Run(fmt.Sprint(proxyAllowed), func(t *testing.T) {
+	lower, err := securityprofile.FromXDS(&securityv1.SecurityProfile{
+		Name:       "lower-block",
+		Namespace:  "ns",
+		Uid:        "lower-block",
+		PolicyJson: []byte(`{"rules":[{"name":"block","match":[{"domains":["*"]}],"actions":{"block":{"statusCode":451}}}]}`),
+	}, "", regs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, originAllowed := range []bool{true, false} {
+		t.Run(fmt.Sprint(originAllowed), func(t *testing.T) {
 			proxyAction, originAction := agents.TCPActionAllow, agents.TCPActionDeny
-			if !proxyAllowed {
+			if originAllowed {
 				proxyAction, originAction = originAction, proxyAction
 			}
 			spec := agents.SecurityProfileSpec{
 				Rules: []agents.SecurityRule{{
 					Name:    "proxy",
-					Match:   []agents.RuleMatch{{Domains: []string{"origin.invalid"}}},
+					Match:   []agents.RuleMatch{{Domains: []string{"203.0.113.10"}}},
 					Actions: agents.SecurityRuleActions{Proxy: &agents.ProxyAction{URL: "http://192.0.2.20:8080"}},
 				}},
 				TCPRules: []agents.TCPRule{
@@ -101,13 +110,13 @@ func TestSecurityProfileTCPRulesCheckSelectedProxyAddress(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			targets := egressauthz.NewAggregate(nil)
+			targets := egressauthz.NewAggregate(dns.NewClient(nil, 0))
 			server := NewServer(ServerDeps{
 				Registrations:    regs,
-				Resolve:          securityprofile.NewResolver(fixedProxyProfiles{compiled}, regs, nil, targets),
+				Resolve:          securityprofile.NewResolver(fixedProxyProfiles{compiled, lower}, regs, nil, targets),
 				AuthorizeRequest: targets.Authorize,
 			})
-			headers := makeRequestHeaders("origin.invalid", "/", "GET")
+			headers := makeRequestHeaders("203.0.113.10", "/", "GET")
 			headers.Headers.Headers = append(
 				headers.Headers.Headers,
 				&corev3.HeaderValue{Key: ":scheme", RawValue: []byte("http")},
@@ -115,7 +124,6 @@ func TestSecurityProfileTCPRulesCheckSelectedProxyAddress(t *testing.T) {
 			attrs := makeAttrsWithLabels("ns", "pod", "")
 			fields := attrs[attributes.ExtProcAttrsKey].Fields
 			fields[attributes.FilterStateWorkloadUID] = structpb.NewStringValue("workload")
-			fields["filter_state['agentio.proxy.protocol']"] = structpb.NewStringValue(upstreamproxy.NativeProtocol)
 			fields[attributes.AttrDestinationAddress] = structpb.NewStringValue("203.0.113.10:80")
 			state := newStreamState()
 			responses, err := server.HandleRequestHeaders(t.Context(), headers, attrs, state)
@@ -123,16 +131,16 @@ func TestSecurityProfileTCPRulesCheckSelectedProxyAddress(t *testing.T) {
 				t.Fatal(err)
 			}
 			response := responses[0]
-			if !proxyAllowed {
+			if !originAllowed {
 				if got := response.GetImmediateResponse().GetDetails(); got != "epe_egress_denied" {
-					t.Fatalf("expected proxy denial: %v (evaluation error: %s)", response, state.stream.Info.Error)
+					t.Fatalf("expected origin denial: %v (evaluation error: %s)", response, state.stream.Info.Error)
 				}
 				return
 			}
 			decision := response.GetDynamicMetadata().GetFields()["agentio.proxy"].GetStructValue().GetFields()["decision"].GetStringValue()
 			var got upstreamproxy.Decision
 			if err := json.Unmarshal([]byte(decision), &got); err != nil ||
-				got.ProxyAddress.String() != "192.0.2.20:8080" || got.Binding.Authority != "origin.invalid:80" {
+				got.ProxyAddress.String() != "192.0.2.20:8080" {
 				t.Fatalf(
 					"unexpected decision: %v, %v (%v, evaluation error: %s)",
 					got,

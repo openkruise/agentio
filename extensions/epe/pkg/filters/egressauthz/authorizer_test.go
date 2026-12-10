@@ -17,6 +17,7 @@ package egressauthz
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"testing"
@@ -28,14 +29,19 @@ import (
 
 type authorizerFunc func(context.Context, *filter.Stream, []netip.AddrPort) ([]netip.AddrPort, error)
 
-func TestProxyAuthorizationResolvesAndChecksOnlyTheProxy(t *testing.T) {
+func TestProxyAuthorizationChecksOriginAndPinsProxy(t *testing.T) {
 	address := netip.MustParseAddrPort("192.0.2.20:8080")
+	origin := netip.MustParseAddrPort("203.0.113.10:443")
 	client := dns.NewClient(
 		dns.LookupFunc(func(_ context.Context, host string, _ dns.Family) (dns.LookupResult, error) {
-			if host != "proxy.example" {
-				t.Fatalf("resolved %q instead of the proxy", host)
+			switch host {
+			case "origin.example":
+				return dns.LookupResult{Addresses: []netip.Addr{origin.Addr()}}, nil
+			case "proxy.example":
+				return dns.LookupResult{Addresses: []netip.Addr{address.Addr()}}, nil
+			default:
+				return dns.LookupResult{}, fmt.Errorf("unexpected DNS lookup for %q", host)
 			}
-			return dns.LookupResult{Addresses: []netip.Addr{address.Addr()}}, nil
 		}),
 		0,
 	)
@@ -43,7 +49,7 @@ func TestProxyAuthorizationResolvesAndChecksOnlyTheProxy(t *testing.T) {
 	override := netip.MustParseAddrPort("10.0.0.1:8443")
 	stream := &filter.Stream{
 		RequestContext: filter.RequestContext{
-			Request: httpreq.HTTPRequest{Scheme: "https", Host: "target.invalid", Port: 443, Method: "GET"},
+			Request: httpreq.HTTPRequest{Scheme: "https", Host: "origin.example", Port: 443, Method: "GET"},
 		},
 		StreamRuntime: filter.StreamRuntime{
 			Proxy:    &filter.ProxySelection{URL: "http://proxy.example:8080"},
@@ -52,8 +58,8 @@ func TestProxyAuthorizationResolvesAndChecksOnlyTheProxy(t *testing.T) {
 	}
 	stream.Policies.DestinationAuthorizer = authorizerFunc(
 		func(_ context.Context, _ *filter.Stream, candidates []netip.AddrPort) ([]netip.AddrPort, error) {
-			if !slices.Equal(candidates, []netip.AddrPort{address}) {
-				t.Fatalf("authorized %v instead of %v", candidates, address)
+			if !slices.Equal(candidates, []netip.AddrPort{origin}) {
+				t.Fatalf("authorized %v instead of %v", candidates, origin)
 			}
 			return candidates, nil
 		},
@@ -69,7 +75,7 @@ func TestProxyAuthorizationResolvesAndChecksOnlyTheProxy(t *testing.T) {
 	)
 	target, reply, err = a.Authorize(t.Context(), stream)
 	if err != nil || reply == nil || reply.Status != 403 || target != nil {
-		t.Fatalf("denied proxy accepted: %v %v %v", target, reply, err)
+		t.Fatalf("denied origin accepted: %v %v %v", target, reply, err)
 	}
 }
 

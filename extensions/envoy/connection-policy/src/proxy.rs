@@ -1,30 +1,16 @@
 // Copyright 2026 The Kruise Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Verifies EPE's final proxy decision and authenticated request binding
-//! before Envoy forwards the request.
-use serde::{Deserialize, Serialize};
+//! Decodes the final EPE proxy selection and validates its endpoint.
+use serde::Deserialize;
 use std::net::{IpAddr, SocketAddr};
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Binding {
-    #[serde(rename = "workloadUID")]
-    pub workload_uid: String,
-    pub scheme: String,
-    pub authority: String,
-    pub method: String,
-    pub path: String,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Decision {
-    pub protocol: u32,
-    pub binding: Binding,
+struct Decision {
     #[serde(rename = "proxyURL")]
-    pub proxy_url: String,
-    pub proxy_address: SocketAddr,
+    proxy_url: String,
+    proxy_address: SocketAddr,
 }
 
 #[derive(Debug, PartialEq)]
@@ -96,27 +82,11 @@ pub fn endpoint(url: &str) -> Result<Endpoint, &'static str> {
     })
 }
 
-pub fn verify(value: &[u8], binding: &Binding) -> Result<(Decision, Endpoint), &'static str> {
+pub fn verify(value: &[u8]) -> Result<(SocketAddr, Endpoint), &'static str> {
     let decision: Decision =
         serde_json::from_slice(value).map_err(|_| "agentio_proxy_decision_invalid")?;
-    if decision.protocol != 1 || binding.workload_uid.is_empty() || decision.binding != *binding {
-        return Err("agentio_proxy_binding_mismatch");
-    }
-    if !matches!(binding.scheme.as_str(), "http" | "https")
-        || binding.method.is_empty()
-        || binding.method.eq_ignore_ascii_case("CONNECT")
-        || !binding.path.starts_with('/')
-        || binding.path.contains('#')
-        || binding.path.chars().any(|c| c.is_control())
-    {
-        return Err("agentio_proxy_binding_invalid");
-    }
-    let endpoint = verify_endpoint(&decision.proxy_url, decision.proxy_address)?;
-    Ok((decision, endpoint))
-}
-
-pub fn verify_endpoint(url: &str, address: SocketAddr) -> Result<Endpoint, &'static str> {
-    let endpoint = endpoint(url)?;
+    let address = decision.proxy_address;
+    let endpoint = endpoint(&decision.proxy_url)?;
     if address.port() != endpoint.port
         || matches!(address, SocketAddr::V6(addr) if addr.scope_id() != 0)
         || endpoint
@@ -126,5 +96,5 @@ pub fn verify_endpoint(url: &str, address: SocketAddr) -> Result<Endpoint, &'sta
     {
         return Err("agentio_proxy_address_invalid");
     }
-    Ok(endpoint)
+    Ok((address, endpoint))
 }

@@ -30,20 +30,15 @@ type Body struct {
 // RequestContext is prepared before filters run and remains fixed for the stream.
 // Effective request views copy this value; maps and compiled policies stay shared and read-only.
 type RequestContext struct {
-	// ProxyProtocol is an internal gateway capability, read from filter state.
-	// Application headers must never populate it.
-	ProxyProtocol string
-	ProxyManaged  bool
-	Caller        CallerContext
-	Request       httpreq.HTTPRequest
-	RequestID     string
-	Policies      PolicySnapshot `json:"-"`
+	Caller    CallerContext
+	Request   httpreq.HTTPRequest
+	RequestID string
+	Policies  PolicySnapshot `json:"-"`
 }
 
 // PolicySnapshot keeps destination authorization and rule execution on one request snapshot.
 // Each unit owns its Profile/Rule scope and references that profile's immutable inputs.
 type PolicySnapshot struct {
-	MatchesProxy func(*httpreq.HTTPRequest) bool
 	// Global static restrictions run before this request-bound authorizer.
 	DestinationAuthorizer DestinationAuthorizer
 	FilterRules           []Unit

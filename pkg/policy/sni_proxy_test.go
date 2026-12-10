@@ -19,6 +19,7 @@ import (
 
 	agents "github.com/openkruise/agents-api/agents/v1alpha1"
 
+	extensionsv1 "github.com/openkruise/agentio/api/extensions/v1"
 	"github.com/openkruise/agentio/pkg/features"
 )
 
@@ -49,7 +50,7 @@ func TestSNIProxyProjectionAndMergeIdentity(t *testing.T) {
 	if len(compiled.Rules) != 5 || len(compiled.Rules[0].Match.Sni) != 2 {
 		t.Fatalf("incorrect merging: %v", compiled)
 	}
-	projected := ProjectSNIPolicy(compiled)
+	legacy := LegacySNIPolicy(compiled)
 	for i, want := range []struct {
 		host string
 		port uint32
@@ -57,13 +58,17 @@ func TestSNIProxyProjectionAndMergeIdentity(t *testing.T) {
 	}{
 		{"proxy.test", 443, false}, {"proxy.test", 443, true}, {"other.test", 443, true}, {"other.test", 80, true},
 	} {
-		got := projected.Rules[i].GetProxyAddress()
+		got := compiled.Rules[i].GetProxyAddress()
 		if got == nil || got.Host != want.host || got.Port != want.port || got.RequireTls != want.tls {
 			t.Fatalf("rule %d proxy = %v", i, got)
 		}
+		if legacy.Rules[i].GetAction() != extensionsv1.SniAction_SNI_ACTION_DENY {
+			t.Fatalf("legacy rule %d must reject a proxy it cannot execute", i)
+		}
 	}
-	if projected.Rules[4].GetProxyAddress() != nil {
-		t.Fatal("ordinary passthrough gained proxy")
+	if compiled.Rules[4].GetProxyAddress() != nil ||
+		legacy.Rules[4].GetAction() != extensionsv1.SniAction_SNI_ACTION_PASSTHROUGH {
+		t.Fatal("ordinary passthrough changed")
 	}
 	for _, modify := range []func(*agents.SecurityRule){
 		func(r *agents.SecurityRule) { r.Actions.TLS.Action = agents.TLSActionDeny },
@@ -77,8 +82,9 @@ func TestSNIProxyProjectionAndMergeIdentity(t *testing.T) {
 	}
 }
 
-func TestSNIProxyProjectionRequiresSNIPolicy(t *testing.T) {
+func TestSNIProxyProjectionWithSNIPolicyDisabled(t *testing.T) {
 	old := features.EnableSNITrafficPolicy
+	features.EnableSNITrafficPolicy = false
 	t.Cleanup(func() { features.EnableSNITrafficPolicy = old })
 	rule := agents.SecurityRule{
 		Match: []agents.RuleMatch{{Domains: []string{"origin.test"}}},
@@ -87,18 +93,18 @@ func TestSNIProxyProjectionRequiresSNIPolicy(t *testing.T) {
 			Proxy: &agents.ProxyAction{URL: "http://proxy.test:80"},
 		},
 	}
-	features.EnableSNITrafficPolicy = false
-	if _, err := CompileSNIRules([]agents.SecurityRule{rule}); err == nil {
-		t.Fatal("forced proxy projected while SNI policy is disabled")
-	}
-	features.EnableSNITrafficPolicy = true
-	if _, err := CompileSNIRules([]agents.SecurityRule{rule}); err != nil {
+	compiled, err := CompileSNIRules([]agents.SecurityRule{rule})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if rules := compiled.GetRules(); len(rules) != 1 || rules[0].GetProxyAddress().GetHost() != "proxy.test" {
+		t.Fatalf("missing proxy address in compiled SNI policy: %v", compiled)
 	}
 }
 
-func TestHTTPProxyProjectionRequiresSNIPolicyForHTTPS(t *testing.T) {
+func TestHTTPProxyProjectionWithSNIPolicyDisabled(t *testing.T) {
 	old := features.EnableSNITrafficPolicy
+	features.EnableSNITrafficPolicy = false
 	t.Cleanup(func() { features.EnableSNITrafficPolicy = old })
 
 	httpOnly := agents.SecurityRule{
@@ -110,27 +116,21 @@ func TestHTTPProxyProjectionRequiresSNIPolicyForHTTPS(t *testing.T) {
 		Actions: agents.SecurityRuleActions{Proxy: &agents.ProxyAction{URL: "http://proxy.test:80"}},
 	}
 	httpsWildcardMatch := agents.SecurityRule{
-		Match:   []agents.RuleMatch{{Schemes: []string{"https"}, Ports: []int32{8443}}},
+		Match:   []agents.RuleMatch{{Domains: []string{"*"}, Schemes: []string{"https"}, Ports: []int32{8443}}},
 		Actions: agents.SecurityRuleActions{Proxy: &agents.ProxyAction{URL: "http://proxy.test:80"}},
 	}
-	httpsEmptyMatch := agents.SecurityRule{
-		Actions: agents.SecurityRuleActions{Proxy: &agents.ProxyAction{URL: "http://proxy.test:80"}},
+	missingDomains := httpsWildcardMatch
+	missingDomains.Match = []agents.RuleMatch{{Schemes: []string{"https"}}}
+	for _, rule := range []agents.SecurityRule{{Actions: httpsWildcardMatch.Actions}, missingDomains} {
+		if err := ValidateSNIRules([]agents.SecurityRule{rule}); err == nil {
+			t.Fatal("invalid proxy rule gained an implicit wildcard match")
+		}
 	}
 
-	features.EnableSNITrafficPolicy = false
 	if compiled, err := CompileSNIRules([]agents.SecurityRule{httpOnly}); err != nil || compiled != nil {
-		t.Fatalf("HTTP-only proxy should not require SNI policy: compiled=%v err=%v", compiled, err)
-	}
-	for _, rule := range []agents.SecurityRule{httpsNamed, httpsWildcardMatch, httpsEmptyMatch} {
-		if _, err := CompileSNIRules([]agents.SecurityRule{rule}); err == nil {
-			t.Fatalf("HTTPS proxy accepted while SNI policy is disabled: %+v", rule)
-		}
-		if err := ValidateSNIRules([]agents.SecurityRule{rule}); err != nil {
-			t.Fatalf("HTTP-only validator should not require SNI policy flag: %v", err)
-		}
+		t.Fatalf("HTTP-only proxy compiled to an SNI rule: compiled=%v err=%v", compiled, err)
 	}
 
-	features.EnableSNITrafficPolicy = true
 	for _, tc := range []struct {
 		name      string
 		rule      agents.SecurityRule
@@ -139,7 +139,6 @@ func TestHTTPProxyProjectionRequiresSNIPolicyForHTTPS(t *testing.T) {
 	}{
 		{name: "named", rule: httpsNamed, wantSNI: "origin.test", wantPorts: []uint32{8443}},
 		{name: "wildcard match", rule: httpsWildcardMatch, wantSNI: "*", wantPorts: []uint32{8443}},
-		{name: "empty match", rule: httpsEmptyMatch, wantSNI: "*"},
 	} {
 		compiled, err := CompileSNIRules([]agents.SecurityRule{tc.rule})
 		if err != nil {

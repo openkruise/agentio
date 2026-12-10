@@ -356,7 +356,7 @@ func TestBuildWithoutSNITrafficPolicyUsesProtocolMatcher(t *testing.T) {
 		forwardTCPChain,
 		forwardTLSChain,
 		sniDenyChain,
-		NativeProxySNIChain,
+		ProxySNIChain,
 	}; !equalStrings(
 		gotChains,
 		want,
@@ -738,17 +738,12 @@ func TestSNIValidationUsesRustActions(t *testing.T) {
 				t.Fatal("SNI validation must not be duplicated in an Envoy predicate")
 			}
 			findFilterChain(t, internal, sniDenyChain)
-			if enabled {
-				settings := module.Value.Fields["filter_config"].GetStructValue().Fields["value"].GetStructValue()
-				if !settings.Fields["policy_enabled"].GetBoolValue() ||
-					!settings.Fields["native_proxy"].GetBoolValue() {
-					t.Fatal("enabled SNI policy must support proxy rules")
-				}
-			} else {
-				settings := module.Value.Fields["filter_config"].GetStructValue().Fields["value"].GetStructValue()
-				if settings.Fields["policy_enabled"] == nil || settings.Fields["policy_enabled"].GetBoolValue() {
-					t.Fatal("static routing must skip policy evaluation")
-				}
+			settings := module.Value.Fields["filter_config"].GetStructValue().Fields["value"].GetStructValue()
+			if len(settings.Fields) != 1 || settings.Fields["policy_enabled"] == nil ||
+				settings.Fields["policy_enabled"].GetBoolValue() != enabled {
+				t.Fatalf("SNI filter settings = %v, want policy_enabled=%v", settings, enabled)
+			}
+			if !enabled {
 				if got := internal.FilterChainMatcher.GetMatcherTree().GetExactMatchMap().GetMap()["deny"].GetAction().
 					GetName(); got != sniDenyChain {
 					t.Fatalf("invalid SNI routes to %q, want denial", got)

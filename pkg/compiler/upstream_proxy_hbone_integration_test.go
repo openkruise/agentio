@@ -58,7 +58,7 @@ func (*h2ProbeStream) SetDeadline(time.Time) error      { return nil }
 func (*h2ProbeStream) SetReadDeadline(time.Time) error  { return nil }
 func (*h2ProbeStream) SetWriteDeadline(time.Time) error { return nil }
 
-func TestNativeProxyH2MixedSNI(t *testing.T) {
+func TestUpstreamProxyOnMixedSNIHBONEStreams(t *testing.T) {
 	binary, projector := os.Getenv("AGENTIO_TEST_ENVOY_BINARY"), os.Getenv("AGENTIO_TEST_PORTER_PROJECTOR")
 	if binary == "" || projector == "" {
 		t.Skip("requires native runtime")
@@ -210,7 +210,7 @@ func TestNativeProxyH2MixedSNI(t *testing.T) {
 					Name:      "profile",
 					Namespace: "ns",
 					Uid:       "profile",
-					SniPolicy: policy.ProjectSNIPolicy(sni),
+					SniPolicy: sni,
 					TcpPolicy: &securityv1.TCPPolicy{},
 				},
 				spec,
@@ -237,7 +237,7 @@ func TestNativeProxyH2MixedSNI(t *testing.T) {
 				t.Fatal(e)
 			}
 			edge := nativeHBONECertificates(t)
-			address := nativeEnvoyFixture(t, binary, directory, resources, caA, "", porterPort, edge)
+			address := nativeEnvoyFixture(t, binary, directory, resources, caA, porterPort, edge)
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
 			conn, e := tls.DialWithDialer(

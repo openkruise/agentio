@@ -1178,8 +1178,6 @@ spec:
                       x-kubernetes-validations:
                       - message: proxy cannot be combined with block
                         rule: '!has(self.proxy) || !has(self.block)'
-                      - message: proxy cannot be combined with enabled bypass
-                        rule: '!has(self.proxy) || !has(self.bypass) || !self.bypass'
                     match:
                       description: Match lists match conditions. Multiple entries
                         are ORed.

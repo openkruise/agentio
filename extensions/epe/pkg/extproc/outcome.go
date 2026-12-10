@@ -61,12 +61,12 @@ func classifyResponse(resp *extProcPb.ProcessingResponse, upstreamMutation bool)
 	case *extProcPb.ProcessingResponse_ImmediateResponse:
 		return effectBlocked
 	case *extProcPb.ProcessingResponse_RequestHeaders:
-		if upstreamMutation && responseUpstream(resp) != nil {
+		if requestTargetChanged(resp, upstreamMutation) {
 			return effectMutated
 		}
 		return commonEffect(r.RequestHeaders.GetResponse())
 	case *extProcPb.ProcessingResponse_RequestBody:
-		if upstreamMutation && responseUpstream(resp) != nil {
+		if requestTargetChanged(resp, upstreamMutation) {
 			return effectMutated
 		}
 		return commonEffect(r.RequestBody.GetResponse())
@@ -81,6 +81,11 @@ func classifyResponse(resp *extProcPb.ProcessingResponse, upstreamMutation bool)
 		// enforcement, which is the one error an audit log must not make.
 		return effectNone
 	}
+}
+
+func requestTargetChanged(resp *extProcPb.ProcessingResponse, upstreamMutation bool) bool {
+	return upstreamMutation && responseUpstream(resp) != nil ||
+		resp.GetDynamicMetadata().GetFields()[proxyMetadataNamespace].GetStructValue().GetFields()[proxyDecisionField].GetStringValue() != ""
 }
 
 // commonEffect judges one direction's CommonResponse by its contents.

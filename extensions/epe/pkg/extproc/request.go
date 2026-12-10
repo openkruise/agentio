@@ -85,9 +85,6 @@ func (s *Server) HandleRequestHeaders(
 	caller, req := attributes.Extract(ctx, headers, attrs)
 	st.Caller = caller
 	st.Request = req
-	if value := attrs[attributes.ExtProcAttrsKey].GetFields()["filter_state['agentio.proxy.protocol']"]; value != nil {
-		st.ProxyProtocol = value.GetStringValue()
-	}
 	target, err := attributes.ExtractUpstream(attrs)
 	if err != nil {
 		return invalidRouteUpstreamDeny, nil
@@ -115,7 +112,6 @@ func (s *Server) HandleRequestHeaders(
 		if err != nil {
 			return policyUnavailableDeny, err
 		}
-		resolved.ProxyProtocol = st.ProxyProtocol
 		st.RequestContext = resolved
 		caller = resolved.Caller
 	}
@@ -135,15 +131,6 @@ func (s *Server) HandleRequestHeaders(
 		// A policy lookup failure must not become an ext_proc transport fail-open.
 		return policyUnavailableDeny, err
 	}
-	if res.ProxyManaged &&
-		(isConnect || strings.HasPrefix(req.Path, "http://") || strings.HasPrefix(req.Path, "https://")) {
-		return []*extProcPb.ProcessingResponse{
-			immediateFromReply(filter.Reply{Status: 403, Details: "agentio_proxy_client_tunnel_unsupported"}),
-		}, nil
-	}
-	st.ProxyManaged = res.ProxyManaged
-	st.Policies.MatchesProxy = res.MatchesProxy
-
 	// Single DEBUG summary line per request — subject identity, request
 	// identity, and resolved unit count.
 	if loggerV := logger.V(logging.DEBUG); loggerV.Enabled() {
@@ -153,12 +140,12 @@ func (s *Server) HandleRequestHeaders(
 			"units", len(res.Units))
 	}
 
-	if len(res.Units) == 0 && s.authorizeRequest == nil && !res.ProxyManaged {
+	if len(res.Units) == 0 && s.authorizeRequest == nil {
 		if loggerD.Enabled() {
 			loggerD.Info("no policy applies to this subject",
 				"workload", caller.Subject.Workload.String(), "sandbox", caller.Subject.Sandbox.String())
 		}
-		return finalizeProxyVerdict(defaultPassThrough, st, true, nil), nil
+		return defaultPassThrough, nil
 	}
 
 	// Record the resolved units only after the early returns, so a resolution
@@ -226,7 +213,6 @@ func (s *Server) requestHeadersResponse(
 	}
 	state.responseScope = reqHeadersRes.ResponseScope
 	responses := translateProxyHeaders(state.stream, reqHeadersRes, loggerD)
-	responses = finalizeProxyVerdict(responses, state.stream, !reqHeadersRes.NeedsBody(), reqHeadersRes.HeaderOps)
 	if len(responses) == 1 && responses[0].GetImmediateResponse() != nil {
 		reqHeadersRes.Disposition = engine.DispositionBlocked
 	}

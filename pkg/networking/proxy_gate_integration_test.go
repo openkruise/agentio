@@ -37,15 +37,25 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 )
 
-// This tests Envoy's BUFFERED ext_proc ordering with the real EPE and native gate.
+// This tests Envoy's BUFFERED ext_proc ordering with the real EPE and the Envoy policy filter.
 func TestEnvoyProxyGateWaitsForBody(t *testing.T) {
 	binary := os.Getenv("AGENTIO_TEST_ENVOY_BINARY")
 	library := os.Getenv("AGENTIO_TEST_CONNECTION_POLICY_LIBRARY")
 	if binary == "" || library == "" {
 		t.Skip("requires the pinned Envoy and Linux connection-policy module")
 	}
-	for _, action := range []string{"allow", "deny", "unavailable"} {
-		t.Run(action, func(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		policy           string
+		failureModeAllow bool
+		want             int
+	}{
+		{"allow", "allow", false, http.StatusOK},
+		{"deny", "deny", false, http.StatusForbidden},
+		{"unavailable_fail_closed", "", false, http.StatusServiceUnavailable},
+		{"unavailable_fail_open", "", true, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			var originCalls, originConnections atomic.Int64
 			origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				originCalls.Add(1)
@@ -67,7 +77,7 @@ func TestEnvoyProxyGateWaitsForBody(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if action == "unavailable" {
+			if tc.policy == "" {
 				if err := listener.Close(); err != nil {
 					t.Error(err)
 				}
@@ -76,14 +86,14 @@ func TestEnvoyProxyGateWaitsForBody(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				cfg, err := regs[0].Parse(json.RawMessage(`{"defaultAction":"` + action + `"}`))
+				cfg, err := regs[0].Parse(json.RawMessage(`{"defaultAction":"` + tc.policy + `"}`))
 				if err != nil {
 					t.Fatal(err)
 				}
 				epe := extproc.NewServer(extproc.ServerDeps{
 					Registrations: regs,
 					Resolve: func(context.Context, subject.Subject, *httpreq.HTTPRequest) (engine.Resolution, error) {
-						return engine.Resolution{ProxyManaged: true, Units: []filter.Unit{{Cfgs: []any{cfg}}}}, nil
+						return engine.Resolution{Units: []filter.Unit{{Cfgs: []any{cfg}}}}, nil
 					},
 				})
 				server := grpc.NewServer()
@@ -96,7 +106,7 @@ func TestEnvoyProxyGateWaitsForBody(t *testing.T) {
 				}()
 			}
 			identity := []any{}
-			for key, value := range map[string]string{"agentio.workload.namespace": "ns", "agentio.workload.name": "pod", "agentio.workload.uid": "workload", "agentio.proxy.protocol": "agentio.proxy.native.v3"} {
+			for key, value := range map[string]string{"agentio.workload.namespace": "ns", "agentio.workload.name": "pod", "agentio.workload.uid": "workload"} {
 				identity = append(
 					identity,
 					map[string]any{
@@ -138,14 +148,14 @@ func TestEnvoyProxyGateWaitsForBody(t *testing.T) {
 						"typed_config": map[string]any{
 							"@type":               "type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor",
 							"grpc_service":        map[string]any{"envoy_grpc": map[string]any{"cluster_name": "epe"}},
-							"failure_mode_allow":  true,
+							"failure_mode_allow":  tc.failureModeAllow,
+							"status_on_error":     map[string]any{"code": 503},
 							"allow_mode_override": true,
 							"message_timeout":     "2s",
 							"request_attributes": []string{
 								"filter_state['agentio.workload.namespace']",
 								"filter_state['agentio.workload.name']",
 								"filter_state['agentio.workload.uid']",
-								"filter_state['agentio.proxy.protocol']",
 							},
 							"metadata_options": map[string]any{
 								"receiving_namespaces": map[string]any{"untyped": []string{"agentio.proxy"}},
@@ -188,9 +198,8 @@ func TestEnvoyProxyGateWaitsForBody(t *testing.T) {
 					"filter_config": map[string]any{
 						"@type": "type.googleapis.com/google.protobuf.Struct",
 						"value": map[string]any{
-							"mode":                "DYNAMIC_FORWARD",
-							"default_port":        80,
-							"require_epe_verdict": true,
+							"mode":         "DYNAMIC_FORWARD",
+							"default_port": 80,
 						},
 					},
 				},
@@ -279,19 +288,14 @@ func TestEnvoyProxyGateWaitsForBody(t *testing.T) {
 			if err := response.Body.Close(); err != nil {
 				t.Error(err)
 			}
-			want := 200
-			if action == "deny" {
-				want = 403
-			} else if action == "unavailable" {
-				want = 503
+			if response.StatusCode != tc.want {
+				t.Fatalf("status=%d want=%d body=%s", response.StatusCode, tc.want, body)
 			}
-			if response.StatusCode != want {
-				t.Fatalf("status=%d want=%d body=%s", response.StatusCode, want, body)
+			forwarded := tc.want == http.StatusOK
+			if (originCalls.Load() == 1) != forwarded {
+				t.Fatalf("origin calls=%d for %s", originCalls.Load(), tc.name)
 			}
-			if (originCalls.Load() == 1) != (action == "allow") {
-				t.Fatalf("origin calls=%d for %s", originCalls.Load(), action)
-			}
-			if action != "allow" && originConnections.Load() != 0 {
+			if !forwarded && originConnections.Load() != 0 {
 				t.Fatalf("origin connection established before verdict: %d", originConnections.Load())
 			}
 		})

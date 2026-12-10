@@ -31,7 +31,7 @@ import (
 func ordinaryRoutes(host *route.VirtualHost) []*route.Route {
 	result := make([]*route.Route, 0, len(host.Routes))
 	for _, r := range host.Routes {
-		if r.Name != NativeProxyHTTP && r.Name != NativeProxyHTTPS && r.Name != NativeProxyTunnel {
+		if r.Name != UpstreamProxyHTTP && r.Name != UpstreamProxyHTTPS && r.Name != UpstreamProxyTunnel {
 			result = append(result, r)
 		}
 	}
@@ -45,32 +45,19 @@ func ordinaryHTTPAction(match *matcher.Matcher_OnMatch) string {
 	return match.GetAction().GetName()
 }
 
-func TestProxyNeverEmitsAdapterRoutes(t *testing.T) {
+func TestHTTPForwardingInstallsProxyTunnelState(t *testing.T) {
+	observer := &configv1.ExtProcProvider{Name: "observer", Service: "observer", Port: 9003}
 	resources, err := Build(
 		Inputs{
-			DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-			TrustDomain:      "cluster.local",
-			Gateway:          testGateway(nil),
-			GlobalExtProc:    &configv1.ExtProcProvider{Service: "epe", Port: 9002},
+			DiscoveryAddress:   "agentiod.agentio-system.svc:15012",
+			TrustDomain:        "cluster.local",
+			Gateway:            testGateway(nil),
+			GlobalExtProc:      &configv1.ExtProcProvider{Service: "epe", Port: 9002},
+			AdditionalExtProcs: []*configv1.ExtProcProvider{observer},
 		},
 	)
 	if err != nil {
 		t.Fatal(err)
-	}
-	routes := messagesOf(
-		t,
-		resources,
-		model.RouteType,
-		func() *route.RouteConfiguration { return new(route.RouteConfiguration) },
-	)
-	for _, name := range []string{HTTPForwardProxy, TLSConnectOriginate} {
-		for _, host := range routes[name].VirtualHosts {
-			for _, entry := range host.Routes {
-				if entry.GetRoute().GetCluster() == "agentio.proxy.forward" {
-					t.Fatal("removed Go forward route emitted")
-				}
-			}
-		}
 	}
 	listeners := messagesOf(
 		t,
@@ -84,15 +71,19 @@ func TestProxyNeverEmitsAdapterRoutes(t *testing.T) {
 		if err := chain.Filters[0].GetTypedConfig().UnmarshalTo(manager); err != nil {
 			t.Fatal(err)
 		}
-		if manager.GetHttpProtocolOptions().GetAllowAbsoluteUrl() == nil ||
-			manager.GetHttpProtocolOptions().GetAllowAbsoluteUrl().GetValue() {
-			t.Fatalf("native %s accepts absolute-form", name)
+		if allowAbsoluteURL := manager.GetHttpProtocolOptions().GetAllowAbsoluteUrl(); allowAbsoluteURL != nil && !allowAbsoluteURL.GetValue() {
+			t.Fatalf("listener %s rejects absolute-form", name)
 		}
 		filters := httpFilterNames(manager)
-		for _, required := range []string{"agentio.proxy.protocol", "agentio.proxy.isolation"} {
-			if !slices.Contains(filters, required) {
-				t.Fatalf("native %s missing %s", name, required)
-			}
+		want := []string{"envoy.filters.http.ext_proc", additionalExtProcName(observer)}
+		if manager.GetSchemeHeaderTransformation() != nil {
+			want = append([]string{sniHostMatchRBACFilter.GetName()}, want...)
+		}
+		if len(filters) < len(want) || !slices.Equal(filters[:len(want)], want) {
+			t.Fatalf("listener %s must run %v first, got %v", name, want, filters)
+		}
+		if !slices.Contains(filters, proxyAuthorizedState) {
+			t.Fatalf("listener %s missing authorized proxy tunnel state", name)
 		}
 	}
 }
@@ -126,10 +117,8 @@ func TestServiceEntryUsesEPEProxyFilters(t *testing.T) {
 			t.Fatal(err)
 		}
 		names := httpFilterNames(manager)
-		for _, name := range []string{"agentio.proxy.protocol", "agentio.proxy.isolation"} {
-			if !slices.Contains(names, name) {
-				t.Fatalf("%s missing %s: %v", listenerName, name, names)
-			}
+		if !slices.Contains(names, proxyAuthorizedState) {
+			t.Fatalf("%s missing authorized proxy tunnel state: %v", listenerName, names)
 		}
 	}
 }

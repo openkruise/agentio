@@ -24,14 +24,6 @@ pub struct Profile {
     sni_policy: policy::Policy,
     #[serde(default)]
     pub tcp_policy: tcp::Policy,
-    #[serde(default)]
-    pub sni_proxy_managed: bool,
-}
-
-impl Profile {
-    pub fn missing_sni_proxy_rules(&self) -> bool {
-        self.sni_proxy_managed && !self.sni_policy.has_proxy_rule()
-    }
 }
 
 impl Policy {

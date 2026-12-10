@@ -98,7 +98,7 @@ func TestSourceProxyAdmissionAndConsumerValidation(t *testing.T) {
 				{"tls callout", map[string]any{"tls": map[string]any{"action": "Passthrough"}, "httpCallout": map[string]any{}}, true, false},
 				{"tls token", map[string]any{"tls": map[string]any{"action": "Passthrough"}, "tokenTransformation": map[string]any{}}, true, false},
 				{"proxy block", map[string]any{"proxy": map[string]any{}, "block": map[string]any{}}, false, false},
-				{"proxy bypass", map[string]any{"proxy": map[string]any{}, "bypass": true}, false, false},
+				{"proxy bypass", map[string]any{"proxy": map[string]any{}, "bypass": true}, true, true},
 				{"proxy disabled bypass", map[string]any{"proxy": map[string]any{}, "bypass": false}, true, true},
 			} {
 				t.Run(c.name, func(t *testing.T) {

@@ -60,6 +60,6 @@ generate "$repo_root/docs/reference/traffic-policy-api.md" \
 
 generate "$repo_root/docs/reference/security-profile-api.md" \
   "SecurityProfile API reference" \
-  "This page is generated from the CustomResourceDefinition schemas installed by the Agentio chart. Upstream API descriptions state portable behavior across consumers; Agentio also supports Sandbox inline proxy actions. See [SecurityProfile reference](security-profile.md) for consumer-specific evaluation, native proxy verdict handling, and SNI requirements." \
+  "This page is generated from the CustomResourceDefinition schemas installed by the Agentio chart. See [SecurityProfile reference](security-profile.md) for policy evaluation, upstream proxy verdict handling, and SNI requirements." \
   "$crds_dir/securityprofiles.yaml" \
   "$crds_dir/globalsecurityprofiles.yaml"

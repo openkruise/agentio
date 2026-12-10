@@ -161,6 +161,9 @@ func TestEgressAuthorizationPinsOriginalDstTarget(t *testing.T) {
 				}
 			}
 		}
+		if !slices.Contains(names, proxyAuthorizedState) {
+			t.Errorf("%s missing proxy tunnel state filter: %v", name, names)
+		}
 		if slices.Index(names, "agentio.endpoint_upstream") < 0 ||
 			slices.Index(names, "agentio.endpoint_upstream") >= slices.Index(names, "envoy.filters.http.ext_proc") {
 			t.Fatalf("candidate must precede EPE: %v", names)
@@ -185,36 +188,9 @@ func TestNativeForwardingWithoutEPEOrServiceEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := httpFilterNames(
-		h,
-	); !slices.Equal(
-		got,
-		[]string{"agentio.egress_authorization", "envoy.filters.http.router"},
-	) {
-		t.Fatalf("unexpected filters: %v", got)
-	}
-}
-
-func TestProxyTLSOverridesArePublishedInForwardRoutes(t *testing.T) {
-	b := &resourceBuilder{}
-	gateway := &configv1.EgressGateway{}
-	for _, name := range []string{HTTPForwardProxy, TLSConnectOriginate} {
-		override := &configv1.UpstreamTlsSettings{
-			MinProtocolVersion: configv1.UpstreamTlsSettings_TLSV1_3,
-			CipherSuites:       []string{"ECDHE-RSA-AES128-GCM-SHA256"},
-		}
-		gateway.Tls = &configv1.GatewayTlsSettings{Origination: override}
-		route := b.buildForwardRoute(name, gateway)
-		config := &udpatypev1.TypedStruct{}
-		if err := route.TypedPerFilterConfig["agentio.egress_authorization"].UnmarshalTo(config); err != nil {
-			t.Fatal(err)
-		}
-		tls := config.GetValue().GetFields()["filter_config"].GetStructValue().GetFields()["value"].
-			GetStructValue().GetFields()["proxy_tls"].GetStructValue()
-		if tls.GetFields()["min_protocol_version"].GetNumberValue() != float64(override.MinProtocolVersion) ||
-			!slices.Equal(tls.AsMap()["cipher_suites"].([]any), []any{"ECDHE-RSA-AES128-GCM-SHA256"}) {
-			t.Fatalf("%s proxy TLS settings = %v", name, tls)
-		}
+	want := []string{"agentio.egress_target", "agentio.egress_authorization", proxyAuthorizedState, "envoy.filters.http.router"}
+	if got := httpFilterNames(h); !slices.Equal(got, want) {
+		t.Fatalf("filters = %v, want %v", got, want)
 	}
 }
 

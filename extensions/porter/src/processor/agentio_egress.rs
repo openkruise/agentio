@@ -39,10 +39,7 @@ pub(super) fn parse<'a>(
     })
 }
 
-pub(super) fn encode(
-    resolved: Resolved,
-    enable_sni_traffic_policy: bool,
-) -> extproc::ProcessingResponse {
+pub(super) fn encode(resolved: Resolved) -> extproc::ProcessingResponse {
     let mut metadata = identity_metadata(resolved.workload.as_ref(), resolved.instance);
     if let Some(sandbox) = &resolved.sandbox {
         let View::Sandbox(sandbox) = sandbox.as_ref() else {
@@ -58,14 +55,14 @@ pub(super) fn encode(
         let View::SecurityProfile(profile) = resource.as_ref() else {
             unreachable!("typed SecurityProfile watch")
         };
-        profiles.push(profile.project_connection(enable_sni_traffic_policy));
+        profiles.push(profile.project_connection());
     }
     if let Some(sandbox) = &resolved.sandbox {
         let View::Sandbox(sandbox) = sandbox.as_ref() else {
             unreachable!("typed Sandbox watch")
         };
         if let Some(profile) = &sandbox.profile {
-            profiles.push(profile.project_connection(enable_sni_traffic_policy));
+            profiles.push(profile.project_connection());
         }
     }
     metadata.insert(

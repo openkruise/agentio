@@ -25,62 +25,62 @@ import (
 	"strings"
 )
 
+// Endpoint is the canonical address and transport parsed from a proxy URL.
+type Endpoint struct {
+	Host       string
+	Port       uint16
+	RequireTLS bool
+}
+
+func (e Endpoint) String() string {
+	scheme := "http"
+	if e.RequireTLS {
+		scheme = "https"
+	}
+	return scheme + "://" + net.JoinHostPort(e.Host, strconv.Itoa(int(e.Port)))
+}
+
 // Parse validates the unauthenticated proxy endpoint. An explicit port is required.
-func Parse(raw string) (*url.URL, error) {
+func Parse(raw string) (Endpoint, error) {
 	if len(raw) > 2048 {
-		return nil, fmt.Errorf("proxy URL exceeds 2048 bytes")
+		return Endpoint{}, fmt.Errorf("proxy URL exceeds 2048 bytes")
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		// The parser error can include credentials from the original URL.
-		return nil, fmt.Errorf("invalid proxy URL")
+		return Endpoint{}, fmt.Errorf("invalid proxy URL")
 	}
-	u.Scheme = strings.ToLower(u.Scheme)
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, fmt.Errorf("unsupported upstream proxy scheme %q: only http and https are supported", u.Scheme)
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return Endpoint{}, fmt.Errorf("unsupported upstream proxy scheme %q: only http and https are supported", scheme)
 	}
 	if u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
 		strings.Contains(raw, "#") ||
 		(u.Path != "" && u.Path != "/") ||
 		u.RawPath != "" {
-		return nil, fmt.Errorf("proxy URL cannot contain userinfo, path, query or fragment")
+		return Endpoint{}, fmt.Errorf("proxy URL cannot contain userinfo, path, query or fragment")
 	}
-	host, err := canonicalProxyEndpoint(u.Host)
-	if err != nil {
-		return nil, err
-	}
-	u.Host = host
-	u.Path = ""
-	return u, nil
-}
-
-func canonicalProxyEndpoint(authority string) (string, error) {
-	host, port, err := net.SplitHostPort(authority)
+	host, port, err := net.SplitHostPort(u.Host)
 	if err != nil || host == "" || strings.ContainsAny(host, "% /\\") {
-		return "", fmt.Errorf("proxy requires a host and explicit port")
+		return Endpoint{}, fmt.Errorf("proxy requires a host and explicit port")
 	}
-	p, err := strconv.Atoi(port)
-	if err != nil || p < 1 || p > 65535 {
-		return "", fmt.Errorf("invalid proxy port")
-	}
-	for _, c := range port {
-		if c < '0' || c > '9' {
-			return "", fmt.Errorf("invalid proxy port")
-		}
+	p, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || p == 0 {
+		return Endpoint{}, fmt.Errorf("invalid proxy port")
 	}
 	if strings.Contains(host, ":") {
 		ip, err := netip.ParseAddr(host)
 		if err != nil || !ip.Is6() {
-			return "", fmt.Errorf("invalid proxy IPv6 address")
+			return Endpoint{}, fmt.Errorf("invalid proxy IPv6 address")
 		}
 		host = ip.String()
 	} else {
 		host = strings.TrimSuffix(strings.ToLower(host), ".")
 		if err := validateProxyDNSName(host); err != nil {
-			return "", err
+			return Endpoint{}, err
 		}
 	}
-	return net.JoinHostPort(host, strconv.Itoa(p)), nil
+	return Endpoint{Host: host, Port: uint16(p), RequireTLS: scheme == "https"}, nil
 }
 
 func validateProxyDNSName(host string) error {

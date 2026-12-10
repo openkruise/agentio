@@ -24,6 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	extensionsv1 "github.com/openkruise/agentio/api/extensions/v1"
+	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	workloadv1 "github.com/openkruise/agentio/api/workload/v1"
 	"github.com/openkruise/agentio/internal/testutil"
 	"github.com/openkruise/agentio/pkg/krt"
@@ -725,12 +726,13 @@ func TestWorkloadInlineSNIPolicyLifecycle(t *testing.T) {
 		}
 	}
 	payload := func(name, host string) policy.CompiledSecurityProfile {
+		sni := &securityv1.SNIPolicy{
+			Rules: []*securityv1.SniRule{{Match: &securityv1.SniMatch{Sni: []string{host}}}},
+		}
 		return policy.CompiledSecurityProfile{
 			Name:       name,
 			Attachment: &policy.PolicyAttachment{Name: name},
-			SNIPolicy: &extensionsv1.SniTrafficPolicy{
-				Rules: []*extensionsv1.SniRule{{Match: &extensionsv1.SniMatch{Sni: []string{host}}}},
-			},
+			SNIPolicy:  sni,
 		}
 	}
 	expect := func(hosts ...string) {
