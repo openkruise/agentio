@@ -142,6 +142,7 @@ func (s *Server) Process(srv extProcPb.ExternalProcessor_ProcessServer) (retErr 
 		}
 		if recvErr != nil {
 			logger.Error(recvErr, "cannot receive stream request")
+			state.failureReason = "ext_proc_receive_failed"
 			return status.Errorf(codes.Unknown, "cannot receive stream request: %v", recvErr)
 		}
 
@@ -175,6 +176,7 @@ func (s *Server) Process(srv extProcPb.ExternalProcessor_ProcessServer) (retErr 
 			// logged, for the same reason the failure path below does not.
 			logger.Error(nil, "unknown request type",
 				"messageType", fmt.Sprintf("%T", v))
+			state.failureReason = "processing_failed"
 			return status.Error(codes.Unknown, "unknown request type")
 		}
 
@@ -195,6 +197,7 @@ func (s *Server) Process(srv extProcPb.ExternalProcessor_ProcessServer) (retErr 
 					break
 				}
 			}
+			state.failureReason = "processing_failed"
 			return status.Errorf(status.Code(err), "failed to handle request: %v", err)
 		}
 
@@ -209,6 +212,7 @@ func (s *Server) Process(srv extProcPb.ExternalProcessor_ProcessServer) (retErr 
 			}
 			if err := srv.Send(resp); err != nil {
 				logger.Error(err, "send failed")
+				state.failureReason = "ext_proc_send_failed"
 				return status.Errorf(codes.Unknown, "failed to send response back to Envoy: %v", err)
 			}
 			state.effect.observe(classifyResponse(resp, state.upstreamMutation))
@@ -229,10 +233,15 @@ func (s *Server) finishStream(ctx context.Context, state *streamState, err error
 	// A transport error arriving afterwards must not overwrite that: the stream
 	// dying is the less useful of the two explanations, and it used to erase the
 	// only account of why the request was blocked at all.
-	if err != nil && info.Error == "" {
-		info.Error = err.Error()
+	if err != nil {
+		if info.Error == "" {
+			info.Error = err.Error()
+		}
+		if state.failureReason == "" {
+			state.failureReason = "stream_interrupted"
+		}
 	}
-	info.Outcome = deriveOutcome(state.effect, err != nil, len(info.Matched))
+	info.Outcome, info.OutcomeReasons = deriveOutcome(state.effect, state.failureReason, info.Matched)
 	for _, l := range s.loggers {
 		l.Log(ctx, state.stream, info)
 	}
@@ -297,10 +306,9 @@ type streamState struct {
 
 	// Lifecycle / audit — see streamLifecycle.
 	lifecycle streamLifecycle
-	// effect is the strongest message effect actually sent to Envoy on this
-	// stream, and the audit outcome's main input. Observed after each Send so a
-	// response Envoy never accepted is never reported as enforcement.
-	effect messageEffect
+	// Only responses successfully sent to Envoy contribute to the logged effect.
+	effect        messageEffect
+	failureReason string
 }
 
 func newStreamState() *streamState {

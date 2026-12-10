@@ -100,12 +100,9 @@ type StreamInfo struct {
 	// authorizationMatches holds rule matches until the final destination is selected.
 	// It is audit data only; authorizers do not consult it when making decisions.
 	authorizationMatches map[netip.AddrPort]AuthorizationDecision
-	// Outcome is written exactly once, at stream end, by the ext_proc layer —
-	// derived from the responses it actually sent, the stream's error, and
-	// len(Matched). The engine deliberately does not accumulate it: an outcome
-	// tracked as filters decide would keep claiming enforcement that the
-	// translation layer dropped.
-	Outcome Disposition
+	// The ext_proc layer sets the outcome and its reasons at stream end.
+	Outcome        Disposition
+	OutcomeReasons []string
 	// Error records the failure that resolved the stream, when one did.
 	Error string
 }

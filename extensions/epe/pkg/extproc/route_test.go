@@ -17,6 +17,7 @@ package extproc
 import (
 	"context"
 	"net/netip"
+	"slices"
 	"testing"
 
 	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
@@ -49,10 +50,13 @@ func TestRouteTranslation(t *testing.T) {
 				&engine.RequestBodyResult{Disposition: engine.DispositionMutated, Route: route},
 			)
 			for _, response := range []*extProcPb.ProcessingResponse{headers[0], body[0]} {
-				if classifyResponse(response, true) != effectMutated {
-					t.Fatal("upstream metadata was not recorded as a mutation")
+				if got := classifyResponse(response, true).mutationReasons; !slices.Equal(
+					got,
+					[]string{"upstream_target_overridden"},
+				) {
+					t.Fatalf("upstream mutation reasons = %v, want [upstream_target_overridden]", got)
 				}
-				if classifyResponse(response, false) != effectNone {
+				if len(classifyResponse(response, false).mutationReasons) != 0 {
 					t.Fatal("authorization-only target pinning was recorded as a mutation")
 				}
 				fields := responseUpstream(response).GetFields()
@@ -76,6 +80,18 @@ func TestRouteTranslation(t *testing.T) {
 	}
 	if defaultPassThrough[0].GetDynamicMetadata() != nil || defaultPassThroughBody[0].GetDynamicMetadata() != nil {
 		t.Fatal("shared response modified")
+	}
+}
+
+func TestRouteMutationAndHeaderMutationBothContributeReasons(t *testing.T) {
+	responses := translateRequestHeadersResult(&engine.RequestHeadersResult{
+		Disposition: engine.DispositionMutated,
+		HeaderOps:   []filter.HeaderOp{{Kind: filter.HeaderSet, Name: "x-a", Value: "1"}},
+		Route:       upstreamRoute("192.0.2.10:443", true),
+	}, logr.Discard(), filter.CallerContext{})
+	want := []string{"request_headers_modified", "upstream_target_overridden"}
+	if got := classifyResponse(responses[0], true).mutationReasons; !slices.Equal(got, want) {
+		t.Errorf("mutation reasons = %v, want %v", got, want)
 	}
 }
 

@@ -58,6 +58,7 @@ func (s *StreamLog) Log(_ context.Context, st *filter.Stream, info *filter.Strea
 		Path:          st.Request.Path,
 		Units:         len(info.Matched),
 		Outcome:       info.Outcome.String(),
+		Reasons:       info.OutcomeReasons,
 		Error:         info.Error,
 		Authorization: info.Authorization,
 	}

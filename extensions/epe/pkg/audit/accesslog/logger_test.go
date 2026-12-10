@@ -290,7 +290,7 @@ func counterValue(t *testing.T, c prometheus.Collector) float64 {
 	return testutil.ToFloat64(c)
 }
 
-func TestAuthorizationJSONFields(t *testing.T) {
+func TestAuditJSONFields(t *testing.T) {
 	var output bytes.Buffer
 	logger := zapr.NewLogger(
 		zap.New(
@@ -304,6 +304,7 @@ func TestAuthorizationJSONFields(t *testing.T) {
 	rule := 0
 	entry := Entry{
 		Outcome: "blocked",
+		Reasons: []string{"epe_egress_denied"},
 		Authorization: &filter.AuthorizationDecision{
 			Action:      "deny",
 			Reason:      filter.AuthorizationReasonPolicyDenied,
@@ -317,6 +318,9 @@ func TestAuthorizationJSONFields(t *testing.T) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(output.Bytes(), &fields); err != nil {
 		t.Fatal(err)
+	}
+	if string(fields["reasons"]) != `["epe_egress_denied"]` {
+		t.Fatalf("reasons: %s", fields["reasons"])
 	}
 	for _, key := range []string{"units", "actions", "skipped", "error"} {
 		if _, found := fields[key]; found {

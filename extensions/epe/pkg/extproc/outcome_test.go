@@ -14,6 +14,8 @@
 package extproc
 
 import (
+	"reflect"
+	"slices"
 	"testing"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
@@ -50,17 +52,17 @@ func TestClassifyResponse(t *testing.T) {
 		resp *extProcPb.ProcessingResponse
 		want messageEffect
 	}{
-		{"nil response", nil, effectNone},
-		{"nil oneof", &extProcPb.ProcessingResponse{}, effectNone},
+		{"nil response", nil, messageEffect{}},
+		{"nil oneof", &extProcPb.ProcessingResponse{}, messageEffect{}},
 		{
 			"request headers passthrough singleton shape",
 			requestHeadersResp(nil),
-			effectNone,
+			messageEffect{},
 		},
 		{
 			"request headers with allocated but empty mutation",
 			requestHeadersResp(emptyMutation),
-			effectNone,
+			messageEffect{},
 		},
 		{
 			"request headers set header",
@@ -69,14 +71,23 @@ func TestClassifyResponse(t *testing.T) {
 					SetHeaders: []*corev3.HeaderValueOption{setHeader("x-a", "1")},
 				},
 			}),
-			effectMutated,
+			messageEffect{mutationReasons: []string{"request_headers_modified"}},
 		},
 		{
 			"request headers remove header",
 			requestHeadersResp(&extProcPb.CommonResponse{
 				HeaderMutation: &extProcPb.HeaderMutation{RemoveHeaders: []string{"x-a"}},
 			}),
-			effectMutated,
+			messageEffect{mutationReasons: []string{"request_headers_modified"}},
+		},
+		{
+			"request headers and path changed together",
+			requestHeadersResp(&extProcPb.CommonResponse{
+				HeaderMutation: &extProcPb.HeaderMutation{
+					SetHeaders: []*corev3.HeaderValueOption{setHeader("x-a", "1"), setHeader(":path", "/other")},
+				},
+			}),
+			messageEffect{mutationReasons: []string{"request_headers_modified", "request_path_rewritten"}},
 		},
 		{
 			"request headers clear route cache only is not a modification",
@@ -84,21 +95,23 @@ func TestClassifyResponse(t *testing.T) {
 				HeaderMutation:  &extProcPb.HeaderMutation{},
 				ClearRouteCache: true,
 			}),
-			effectNone,
+			messageEffect{},
 		},
 		{
 			"request body mutation",
 			&extProcPb.ProcessingResponse{
 				Response: &extProcPb.ProcessingResponse_RequestBody{
 					RequestBody: &extProcPb.BodyResponse{Response: &extProcPb.CommonResponse{
-						HeaderMutation: &extProcPb.HeaderMutation{},
+						HeaderMutation: &extProcPb.HeaderMutation{
+							SetHeaders: []*corev3.HeaderValueOption{setHeader("content-length", "8")},
+						},
 						BodyMutation: &extProcPb.BodyMutation{
 							Mutation: &extProcPb.BodyMutation_Body{Body: []byte("replaced")},
 						},
 					}},
 				},
 			},
-			effectMutated,
+			messageEffect{mutationReasons: []string{"request_body_replaced"}},
 		},
 		{
 			// A BodyMutation whose oneof is unset replaces no byte of the body,
@@ -114,7 +127,7 @@ func TestClassifyResponse(t *testing.T) {
 					}},
 				},
 			},
-			effectNone,
+			messageEffect{},
 		},
 		{
 			"response headers status rewrite counts, unlike ParseVerdict.Kind",
@@ -122,12 +135,12 @@ func TestClassifyResponse(t *testing.T) {
 				Response: &extProcPb.ProcessingResponse_ResponseHeaders{
 					ResponseHeaders: &extProcPb.HeadersResponse{Response: &extProcPb.CommonResponse{
 						HeaderMutation: &extProcPb.HeaderMutation{
-							SetHeaders: []*corev3.HeaderValueOption{setHeader(":status", "418")},
+							SetHeaders: []*corev3.HeaderValueOption{setHeader(":status", "418"), setHeader("x-a", "1")},
 						},
 					}},
 				},
 			},
-			effectMutated,
+			messageEffect{mutationReasons: []string{"response_headers_modified", "response_status_overridden"}},
 		},
 		{
 			"response headers bare ack",
@@ -136,7 +149,7 @@ func TestClassifyResponse(t *testing.T) {
 					ResponseHeaders: &extProcPb.HeadersResponse{},
 				},
 			},
-			effectNone,
+			messageEffect{},
 		},
 		{
 			"response body mutation",
@@ -150,7 +163,7 @@ func TestClassifyResponse(t *testing.T) {
 					}},
 				},
 			},
-			effectMutated,
+			messageEffect{mutationReasons: []string{"response_body_replaced"}},
 		},
 		{
 			"immediate response",
@@ -161,7 +174,12 @@ func TestClassifyResponse(t *testing.T) {
 					},
 				},
 			},
-			effectBlocked,
+			messageEffect{blockReason: "policy_blocked"},
+		},
+		{
+			"immediate response with reason",
+			immediateFromReply(filter.Reply{Status: 403, Details: "epe_egress_denied"}),
+			messageEffect{blockReason: "epe_egress_denied"},
 		},
 		{
 			"request trailers ack",
@@ -170,7 +188,7 @@ func TestClassifyResponse(t *testing.T) {
 					RequestTrailers: &extProcPb.TrailersResponse{},
 				},
 			},
-			effectNone,
+			messageEffect{},
 		},
 		{
 			"response trailers ack",
@@ -179,14 +197,14 @@ func TestClassifyResponse(t *testing.T) {
 					ResponseTrailers: &extProcPb.TrailersResponse{},
 				},
 			},
-			effectNone,
+			messageEffect{},
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, upstreamMutation := range []bool{false, true} {
-				if got := classifyResponse(tc.resp, upstreamMutation); got != tc.want {
+				if got := classifyResponse(tc.resp, upstreamMutation); !reflect.DeepEqual(got, tc.want) {
 					t.Errorf("classifyResponse(upstreamMutation=%v) = %v, want %v", upstreamMutation, got, tc.want)
 				}
 			}
@@ -203,29 +221,38 @@ func TestClassifyResponse_ModeOverrideOnlyIsNotAMutation(t *testing.T) {
 		RequestBodyMode: extProcV3.ProcessingMode_BUFFERED,
 	}
 
-	if got := classifyResponse(resp, true); got != effectNone {
-		t.Errorf("classifyResponse(ModeOverride only) = %v, want effectNone", got)
+	if got := classifyResponse(resp, true); !reflect.DeepEqual(got, messageEffect{}) {
+		t.Errorf("classifyResponse(ModeOverride only) = %v, want no effect", got)
 	}
 }
 
 func TestMessageEffect_ObserveKeepsStrongest(t *testing.T) {
+	none := messageEffect{}
+	mutated := messageEffect{mutationReasons: []string{"request_headers_modified"}}
+	blocked := messageEffect{blockReason: "policy_blocked"}
 	tests := []struct {
 		name  string
 		start messageEffect
 		next  messageEffect
 		want  messageEffect
 	}{
-		{"none then mutated", effectNone, effectMutated, effectMutated},
-		{"mutated then none holds", effectMutated, effectNone, effectMutated},
-		{"mutated then blocked", effectMutated, effectBlocked, effectBlocked},
-		{"blocked then mutated holds", effectBlocked, effectMutated, effectBlocked},
-		{"none then none", effectNone, effectNone, effectNone},
+		{"none then mutated", none, mutated, mutated},
+		{"mutated then none holds", mutated, none, mutated},
+		{"mutated then blocked", mutated, blocked, blocked},
+		{"blocked then mutated holds", blocked, mutated, blocked},
+		{"none then none", none, none, none},
+		{
+			"mutations accumulate without duplicates",
+			mutated,
+			messageEffect{mutationReasons: []string{"request_headers_modified", "request_body_replaced"}},
+			messageEffect{mutationReasons: []string{"request_headers_modified", "request_body_replaced"}},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got := tc.start
 			got.observe(tc.next)
-			if got != tc.want {
+			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("observe() = %v, want %v", got, tc.want)
 			}
 		})
@@ -233,31 +260,48 @@ func TestMessageEffect_ObserveKeepsStrongest(t *testing.T) {
 }
 
 func TestDeriveOutcome(t *testing.T) {
+	none := messageEffect{}
+	mutated := messageEffect{mutationReasons: []string{"request_headers_modified"}}
+	blocked := messageEffect{blockReason: "policy_blocked"}
+	matched := []filter.UnitRecord{{}}
+	bypassed := []filter.UnitRecord{{FilterActions: []filter.UnitAction{{Kind: filter.ActionBypass}}}}
 	tests := []struct {
-		name         string
-		effect       messageEffect
-		streamFailed bool
-		matched      int
-		want         filter.Disposition
+		name          string
+		effect        messageEffect
+		failureReason string
+		matched       []filter.UnitRecord
+		want          filter.Disposition
+		wantReason    string
 	}{
-		{"no units, nothing sent", effectNone, false, 0, filter.DispositionPassthrough},
-		{"units matched, nothing modified", effectNone, false, 2, filter.DispositionBypassed},
-		{"mutation wins over bypass", effectMutated, false, 2, filter.DispositionMutated},
-		{"block wins over mutation", effectBlocked, false, 1, filter.DispositionBlocked},
-		{"error wins over block", effectBlocked, true, 1, filter.DispositionError},
-		{"error with nothing sent", effectNone, true, 0, filter.DispositionError},
+		{"no units, nothing sent", none, "", nil, filter.DispositionPassthrough, "no_rule_matched"},
+		{"units matched, nothing modified", none, "", matched, filter.DispositionBypassed, "matched_without_mutation"},
+		{"explicit bypass", none, "", bypassed, filter.DispositionBypassed, "explicit_bypass"},
+		{"mutation wins over bypass", mutated, "", bypassed, filter.DispositionMutated, "request_headers_modified"},
+		{"block wins over matching", blocked, "", matched, filter.DispositionBlocked, "policy_blocked"},
+		{
+			"error wins over block",
+			blocked,
+			"ext_proc_send_failed",
+			matched,
+			filter.DispositionError,
+			"ext_proc_send_failed",
+		},
+		{"error with nothing sent", none, "stream_interrupted", nil, filter.DispositionError, "stream_interrupted"},
 		// Unreachable in practice (a block requires a matched unit) but the
 		// function must be total, and blocked outranks the unit count.
-		{"block without matched units", effectBlocked, false, 0, filter.DispositionBlocked},
+		{"block without matched units", blocked, "", nil, filter.DispositionBlocked, "policy_blocked"},
 		// A mutation with no matched unit would mean EPE modified a message no
 		// policy selected. Report the modification rather than hiding it.
-		{"mutation without matched units", effectMutated, false, 0, filter.DispositionMutated},
+		{"mutation without matched units", mutated, "", nil, filter.DispositionMutated, "request_headers_modified"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := deriveOutcome(tc.effect, tc.streamFailed, tc.matched)
+			got, reasons := deriveOutcome(tc.effect, tc.failureReason, tc.matched)
 			if got != tc.want {
 				t.Errorf("deriveOutcome() = %q, want %q", got, tc.want)
+			}
+			if !slices.Equal(reasons, []string{tc.wantReason}) {
+				t.Errorf("deriveOutcome() reasons = %v, want [%s]", reasons, tc.wantReason)
 			}
 		})
 	}
