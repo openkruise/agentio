@@ -26,7 +26,6 @@ import (
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/internal/testutil"
-	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/networking"
@@ -186,9 +185,6 @@ func TestGatewayExtProcDependenciesFollowOverrides(t *testing.T) {
 }
 
 func TestHTTPSProxyPolicyKeepsGatewayVariantsPublished(t *testing.T) {
-	previous := features.EnableSNITrafficPolicy
-	features.EnableSNITrafficPolicy = true
-	t.Cleanup(func() { features.EnableSNITrafficPolicy = previous })
 	fixture := newIncrementalFixture(t, func(inputs *Inputs) { inputs.SandboxMode = true })
 	before := &configv1.EgressGateway{
 		Namespace: "demo",
