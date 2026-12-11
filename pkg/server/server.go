@@ -433,7 +433,8 @@ func (p *controlPlane) serve(
 	if err != nil {
 		return err
 	}
-	discoveryServer, err := p.newDiscoveryServer(store, onDemandIssuer)
+	podScopes := p.registry.PodScopeResolver(p.sources.Workloads)
+	discoveryServer, err := p.newDiscoveryServer(store, onDemandIssuer, xds.KubernetesScopeFunc(podScopes))
 	if err != nil {
 		return err
 	}
@@ -589,9 +590,10 @@ func (p *controlPlane) newDomainSigner(ctx context.Context) (mitm.DomainSignerSo
 func (p *controlPlane) newDiscoveryServer(
 	store *xdsstore.Store,
 	onDemandIssuer *mitm.OnDemandIssuer,
+	kubernetesScope xds.ScopeFunc,
 ) (*xds.Server, error) {
 	scopeFuncs, err := mergeScopeFuncs(xds.ScopeFuncs{
-		model.AttestationKubernetes: xds.KubernetesScopeFunc(p.registry.PodScopeResolver(p.sources.Workloads)),
+		model.AttestationKubernetes: kubernetesScope,
 	}, p.composition.scopeFuncs)
 	if err != nil {
 		return nil, err

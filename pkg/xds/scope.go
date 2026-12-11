@@ -44,7 +44,11 @@ func (s ScopeFuncs) ResolveScope(
 	if !found || scopeFunc == nil {
 		return model.ClientScope{}, fmt.Errorf("no scope function is registered for attestation %q", peer.AttestedBy)
 	}
-	scope, err := scopeFunc(node, peer)
+	return waitForScope(ctx, func() (model.ClientScope, error) { return scopeFunc(node, peer) })
+}
+
+func waitForScope(ctx context.Context, resolve func() (model.ClientScope, error)) (model.ClientScope, error) {
+	scope, err := resolve()
 	if !errors.Is(err, model.ErrScopeNotReady) {
 		return scope, err
 	}
@@ -58,7 +62,7 @@ func (s ScopeFuncs) ResolveScope(
 		false,
 		func(context.Context) (bool, error) {
 			var resolveErr error
-			scope, resolveErr = scopeFunc(node, peer)
+			scope, resolveErr = resolve()
 			if errors.Is(resolveErr, model.ErrScopeNotReady) {
 				pending = resolveErr
 				return false, nil
