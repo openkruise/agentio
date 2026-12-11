@@ -32,6 +32,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/labels"
 	"github.com/openkruise/agentio/extensions/epe/pkg/logging"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
+	"github.com/openkruise/agentio/pkg/model"
 )
 
 const (
@@ -127,6 +128,7 @@ func Extract(
 	}
 
 	req := parseHTTPRequest(ctx, ExtractHeaders(headers))
+	isConnect := strings.EqualFold(req.Method, "CONNECT")
 
 	// For ordinary requests, prefer the real TCP destination port observed by
 	// Envoy. A CONNECT authority is different: it is the RFC-defined tunnel
@@ -134,15 +136,17 @@ func Extract(
 	if dstPort := extractAttributeInt(
 		attrs,
 		AttrDestinationPort,
-	); !strings.EqualFold(req.Method, "CONNECT") && dstPort > 0 &&
+	); !isConnect && dstPort > 0 &&
 		dstPort <= 65535 {
 		req.Port = int32(dstPort)
 	}
-	if !strings.EqualFold(req.Method, "CONNECT") {
-		req.OriginalDestination = extractOriginalDestination(attrs)
-		if req.OriginalDestination.IsValid() {
-			req.Port = int32(req.OriginalDestination.Port())
-		}
+	destination := extractOriginalDestination(attrs)
+	if !isConnect && destination.IsValid() {
+		req.OriginalDestination = destination
+		req.Port = int32(destination.Port())
+	}
+	if sni := extractFilterStateString(attrs, model.AttributeOuterSNI); sni != "" && destination.IsValid() {
+		req.TerminatedTLS = &httpreq.TLSConnection{ServerName: sni, Destination: destination}
 	}
 
 	return caller, req
@@ -150,7 +154,6 @@ func Extract(
 
 // destination.address is Envoy's restored downstream local IP:port, not a
 // client header. Also accept an IP with a separate destination.port attribute.
-// CONNECT is excluded by the caller because its local address is the proxy.
 func extractOriginalDestination(attrs map[string]*structpb.Struct) netip.AddrPort {
 	raw := extractFilterStateString(attrs, AttrDestinationAddress)
 	port := extractAttributeInt(attrs, AttrDestinationPort)

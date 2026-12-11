@@ -15,7 +15,10 @@ package securityprofile
 
 import (
 	"context"
+	"net/http"
+	"slices"
 
+	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/extensions/epe/pkg/audit"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
@@ -23,6 +26,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
+	"github.com/openkruise/agentio/pkg/policy"
 )
 
 // Matcher is the profile lookup NewResolver needs. It is declared here, on
@@ -67,6 +71,17 @@ func NewResolver(
 		if len(profiles) == 0 {
 			return engine.Resolution{}, nil
 		}
+		if req.TerminatedTLS != nil && deniesTerminatedTLS(profiles, req.TerminatedTLS) {
+			return engine.Resolution{Units: []engine.Unit{{
+				ID:   filter.UnitID{Name: "tlsDeny"},
+				Cfgs: make([]any, len(regs)),
+				CheckRequest: func(context.Context, *filter.Stream) (filter.Action, error) {
+					return filter.Stop(
+						filter.Reply{Status: http.StatusForbidden, Details: "epe_tls_policy_denied"},
+					), nil
+				},
+			}}}, nil
+		}
 		bound, err := binder.bind(profiles, req, inputs.WorkloadFromSubject(subject))
 		if err != nil {
 			// The request fails closed, but the rules that matched still
@@ -85,6 +100,25 @@ func NewResolver(
 			StreamLogger: streamLoggerFor(sink, bound.rules),
 		}, nil
 	}
+}
+
+// Use the gateway's connection-policy order to find an effective explicit TLS deny.
+func deniesTerminatedTLS(profiles []*Profile, conn *httpreq.TLSConnection) bool {
+	for _, profile := range profiles {
+		for _, rule := range profile.SNIPolicy.GetRules() {
+			match := rule.GetMatch()
+			if ports := match.GetPorts(); len(ports) > 0 && !slices.Contains(ports, uint32(conn.Destination.Port())) {
+				continue
+			}
+			if (&Match{Domains: match.GetSni()}).matchDomain(conn.ServerName) {
+				return rule.GetAction() == securityv1.SniAction_SNI_ACTION_DENY
+			}
+		}
+		if _, index := policy.MatchTCPRules(profile.TCPPolicy.GetRules(), conn.Destination); index >= 0 {
+			return false
+		}
+	}
+	return false
 }
 
 // streamLoggerFor returns nil rather than a logger over zero units: a nil

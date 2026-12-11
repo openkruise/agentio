@@ -399,6 +399,7 @@ func (m MatchMode) String() string {
 // GlobalSecurityProfile with its label selector, rule regexps, and audit
 // entries compiled once at write time.
 type Profile struct {
+	SNIPolicy *securityv1.SNIPolicy `json:"-"`
 	TCPPolicy *securityv1.TCPPolicy `json:"-"`
 	Meta      Meta
 	Selector  labels.Selector
@@ -481,6 +482,11 @@ func NewProfile(obj metav1.Object, spec *v1alpha1.SecurityProfileSpec) (*Profile
 	if err != nil {
 		return nil, err
 	}
+	sni, err := policy.CompileSNIRules(spec.Rules)
+	if err != nil {
+		return nil, err
+	}
+	profile.SNIPolicy = policy.ProjectSNIPolicy(sni)
 	profile.Selector = selector
 	return profile, nil
 }

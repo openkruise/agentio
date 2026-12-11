@@ -15,14 +15,20 @@
 package epe
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/openkruise/agentio/test/e2e/components/hbone"
 	"github.com/openkruise/agentio/test/e2e/kube"
 	"github.com/openkruise/agentio/test/e2e/suites/internal/harness"
 )
@@ -145,6 +151,95 @@ func TestSandboxInlineTLSPolicies(t *testing.T) {
 			t.Fatalf("TLS termination certificate: %v", err)
 		}
 	}
+}
+
+func TestSandboxTLSDenyOnEstablishedHTTPS(t *testing.T) {
+	f := newSandboxPolicyFixture(t)
+	f.useTrustedE2BOrigin(t)
+	caller := f.caller(t, "sandbox-tls-deny-update", true)
+	const inspect = `{"name":"inspect","match":[{"domains":["*"],"schemes":["https"]}],"actions":{"bypass":true}}`
+	f.rules(t, caller, "["+inspect+"]")
+	f.check(t, caller, caller.id, "/before-tls-deny", true, http.StatusOK, "Hostname=")
+
+	dial := func(ctx context.Context) (net.Conn, error) {
+		headers := http.Header{"X-Agentio-Sandbox-Id": {caller.id}}
+		tunnel, status, err := hbone.Dial(ctx, f.gateway, net.JoinHostPort(f.serverIP, "443"), caller.tls, headers)
+		if err == nil && status != http.StatusOK {
+			return nil, fmt.Errorf("HBONE CONNECT returned %d", status)
+		}
+		return tunnel, err
+	}
+	tlsConfig := &tls.Config{ServerName: f.serverName, RootCAs: f.mitmRoots, NextProtos: []string{"http/1.1"}}
+	tunnel, err := dial(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tunnel.Close() //nolint:errcheck // The gateway can close the tunnel.
+	conn := tls.Client(tunnel, tlsConfig)
+	handshakeCtx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+	err = conn.HandshakeContext(handshakeCtx)
+	cancel()
+	if err != nil {
+		t.Fatalf("establish terminated TLS: %v", err)
+	}
+	reader := bufio.NewReader(conn)
+	checkStatus := func(path string, want int) {
+		t.Helper()
+		if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequestWithContext(f.ctx, http.MethodGet, "https://"+f.serverName+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := req.Write(conn); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(reader, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close() //nolint:errcheck // The read below reports response errors.
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.SetDeadline(time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != want {
+			t.Fatalf("%s on established TLS: HTTP %d, want %d, body %q", path, resp.StatusCode, want, body)
+		}
+	}
+	checkStatus("/before-tls-deny", http.StatusOK)
+
+	f.rules(t, caller, fmt.Sprintf(`[
+  {"name":"deny","match":[{"domains":[%q],"ports":[443]}],"actions":{"tls":{"action":"Deny"}}},
+  %s,
+  {"name":"revision","match":[{"domains":[%q],"schemes":["http"]}],
+   "actions":{"block":{"statusCode":409,"body":"tls-deny-loaded"}}}
+]`, f.serverName, inspect, f.serverName))
+	// A separate cleartext request observes the same profile revision in EPE.
+	f.check(t, caller, caller.id, "/policy-revision", false, http.StatusConflict, "tls-deny-loaded")
+	checkStatus("/after-tls-deny", http.StatusForbidden)
+
+	harness.RetryAssertion(t, 90*time.Second, time.Second, func() error {
+		ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+		defer cancel()
+		fresh, err := dial(ctx)
+		if err != nil {
+			return err
+		}
+		defer fresh.Close() //nolint:errcheck // TLS rejection can close the tunnel.
+		err = tls.Client(fresh, tlsConfig).HandshakeContext(ctx)
+		if err == nil {
+			return errors.New("new TLS handshake succeeded after Deny")
+		}
+		if !sandboxTLSRejected(err) {
+			return fmt.Errorf("new TLS handshake failed for an unexpected reason: %w", err)
+		}
+		return nil
+	})
 }
 
 func TestSandboxInlinePolicyLifecycle(t *testing.T) {

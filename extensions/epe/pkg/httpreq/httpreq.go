@@ -58,6 +58,7 @@ type HTTPRequest struct {
 	// A zero value means it is unavailable. It is never taken from HTTP headers,
 	// and a CONNECT proxy's listener address is not a tunnel destination.
 	OriginalDestination netip.AddrPort
+	TerminatedTLS       *TLSConnection
 	Path                string
 	// Query is the parsed query, convenient for matching. It is lossy:
 	// url.ParseQuery drops pairs it cannot parse (';' separators, invalid
@@ -70,6 +71,12 @@ type HTTPRequest struct {
 	Method   string
 	Scheme   string
 	Headers  Headers
+}
+
+// TLSConnection identifies the terminated connection as seen by the gateway.
+type TLSConnection struct {
+	ServerName  string
+	Destination netip.AddrPort
 }
 
 // HTTPResponse is the response tuple recorded from Envoy response headers.

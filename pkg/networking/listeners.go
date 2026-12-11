@@ -482,7 +482,14 @@ func (b *resourceBuilder) buildForwardHCM(
 		filters = append(filters, guard)
 	}
 	if config.extProc != nil {
-		filter, err := b.extProcFilter(config, config.extProc, "envoy.filters.http.ext_proc", ExtProcCluster)
+		includeOuterSNI := terminatedTLS && !b.legacyGateway && features.EnableSNITrafficPolicy
+		filter, err := b.extProcFilter(
+			config,
+			config.extProc,
+			"envoy.filters.http.ext_proc",
+			ExtProcCluster,
+			includeOuterSNI,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -490,7 +497,7 @@ func (b *resourceBuilder) buildForwardHCM(
 	}
 	for _, provider := range config.additionalExtProcs {
 		name := AdditionalExtProcName(provider)
-		filter, err := b.extProcFilter(config, provider, name, name)
+		filter, err := b.extProcFilter(config, provider, name, name, false)
 		if err != nil {
 			return nil, err
 		}
@@ -692,6 +699,7 @@ func (b *resourceBuilder) extProcFilter(
 	config effectiveConfig,
 	provider *configv1.ExtProcProvider,
 	name, cluster string,
+	includeOuterSNI bool,
 ) (*hcmv3.HttpFilter, error) {
 	timeout := (*durationpb.Duration)(nil)
 	if provider.GetMessageTimeout() != "" {
@@ -740,6 +748,9 @@ func (b *resourceBuilder) extProcFilter(
 				attributes = append(attributes, attribute)
 			}
 		}
+	}
+	if includeOuterSNI && !slices.Contains(attributes, model.AttributeOuterSNI) {
+		attributes = append(attributes, model.AttributeOuterSNI)
 	}
 
 	return httpFilter(name, b.pack(&extprocv3.ExternalProcessor{

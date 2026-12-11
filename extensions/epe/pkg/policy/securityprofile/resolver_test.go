@@ -17,17 +17,99 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/netip"
 	"reflect"
 	"testing"
 
 	v1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 
 	securityv1 "github.com/openkruise/agentio/api/security/v1"
+	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/block"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 )
+
+func TestResolverRejectsOnlyEffectiveTLSConnectionDeny(t *testing.T) {
+	regs := claimAll(t, nil)
+	denyRule := v1alpha1.SecurityRule{
+		Name:  "deny",
+		Match: []v1alpha1.RuleMatch{{Domains: []string{"*.example.com"}, Ports: []int32{8443}}},
+		Actions: v1alpha1.SecurityRuleActions{
+			TLS: &v1alpha1.TLSAction{Action: v1alpha1.TLSActionDeny},
+		},
+	}
+	deny := compile(t, regs, "deny", "ns", "1", []v1alpha1.SecurityRule{denyRule, matchAllRule("later")})
+	denyFromXDS, err := FromXDS(&securityv1.SecurityProfile{
+		Name:       "deny",
+		PolicyJson: []byte("{}"),
+		SniPolicy:  deny.SNIPolicy,
+	}, "", regs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspect := compile(t, regs, "inspect", "ns", "1", []v1alpha1.SecurityRule{matchAllRule("inspect")})
+	passthroughRule := denyRule
+	passthroughRule.Name = "passthrough"
+	passthroughRule.Actions.TLS = &v1alpha1.TLSAction{Action: v1alpha1.TLSActionPassthrough}
+	passthrough := compile(t, regs, "passthrough", "ns", "1", []v1alpha1.SecurityRule{passthroughRule, denyRule})
+	tcpAllow := &Profile{TCPPolicy: &securityv1.TCPPolicy{Rules: []*securityv1.TCPRule{{
+		Match:  []*securityv1.TCPMatch{{}},
+		Action: securityv1.TCPAction_TCP_ACTION_ALLOW,
+	}}}}
+	terminated := &httpreq.TLSConnection{
+		ServerName:  "API.example.com.",
+		Destination: netip.MustParseAddrPort("192.0.2.1:8443"),
+	}
+	for _, tc := range []struct {
+		name     string
+		profiles []*Profile
+		conn     *httpreq.TLSConnection
+		blocked  bool
+	}{
+		{"explicit deny from Kubernetes", []*Profile{deny}, terminated, true},
+		{"explicit deny from xDS", []*Profile{denyFromXDS}, terminated, true},
+		{"earlier termination wins", []*Profile{inspect, deny}, terminated, false},
+		{"earlier passthrough wins", []*Profile{passthrough}, terminated, false},
+		{"earlier TCP match ends SNI evaluation", []*Profile{tcpAllow, deny}, terminated, false},
+		{"cleartext request", []*Profile{deny}, nil, false},
+		{"original port misses", []*Profile{deny}, &httpreq.TLSConnection{
+			ServerName:  terminated.ServerName,
+			Destination: netip.MustParseAddrPort("192.0.2.1:443"),
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := testRequest("api.example.com")
+			req.Port = 443
+			req.TerminatedTLS = tc.conn
+			resolve := NewResolver(benchStore{profiles: tc.profiles}, regs, nil, nil)
+			res, err := resolve(t.Context(), subject.Subject{}, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.blocked {
+				if len(res.Units) == 1 && res.Units[0].ID.Name == "tlsDeny" {
+					t.Fatal("request denied by an ineffective TLS rule")
+				}
+				return
+			}
+			stream := &filter.Stream{
+				RequestContext: filter.RequestContext{Request: *req},
+				StreamRuntime:  filter.StreamRuntime{Info: filter.NewStreamInfo()},
+			}
+			result, err := engine.NewEngine(regs, 0).EvalRequestHeaders(t.Context(), stream, res.Units)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Disposition != engine.DispositionBlocked || result.Reply.Status != http.StatusForbidden {
+				t.Fatalf("request disposition %v with reply %+v, want 403", result.Disposition, result.Reply)
+			}
+		})
+	}
+}
 
 func TestResolverInterleavesTCPCheckpointsAndPreservesAuditIDs(t *testing.T) {
 	regs := claimAll(t, nil)
