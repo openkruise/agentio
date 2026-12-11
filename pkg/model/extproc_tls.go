@@ -26,7 +26,7 @@ import (
 
 // ExtProcUsesCertificateRefs selects Kubernetes credentials for the processor.
 func ExtProcUsesCertificateRefs(settings *configv1.ExtProcTLSSettings) bool {
-	return settings.GetClientCertificateSecretRef() != nil || settings.GetCaSource() != nil ||
+	return settings.GetClientCertificate() != nil || settings.GetTrustBundle() != nil ||
 		len(settings.GetGatewayClientCertificateSecretRefs()) > 0
 }
 
@@ -88,28 +88,29 @@ func validateExtProcCertificateRefs(settings *configv1.ExtProcTLSSettings) error
 			return fmt.Errorf("extProc.tls.serverName: %s", problem)
 		}
 	}
-	if settings.GetCaSource() == nil {
-		return fmt.Errorf("extProc.tls Kubernetes client identity requires caSecretRef or caConfigMapRef")
-	}
-	for _, ref := range []struct {
-		field string
-		ref   *configv1.TargetReference
-	}{
-		{"caSecretRef", settings.GetCaSecretRef()},
-		{"caConfigMapRef", settings.GetCaConfigMapRef()},
-		{"clientCertificateSecretRef", settings.GetClientCertificateSecretRef()},
-	} {
-		if ref.ref != nil {
-			if err := validateExtProcReference(ref.field, ref.ref); err != nil {
-				return err
-			}
+	bundle := settings.GetTrustBundle()
+	switch {
+	case bundle.GetConfigMapRef() != nil:
+		if err := validateExtProcReference("trustBundle.configMapRef", bundle.GetConfigMapRef()); err != nil {
+			return err
 		}
+	case bundle.GetSecretRef() != nil:
+		if err := validateExtProcReference("trustBundle.secretRef", bundle.GetSecretRef()); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("extProc.tls requires trustBundle.configMapRef or trustBundle.secretRef")
 	}
 	overrides := settings.GetGatewayClientCertificateSecretRefs()
-	if settings.GetClientCertificateSecretRef() == nil && len(overrides) == 0 {
-		return fmt.Errorf(
-			"extProc.tls CA reference requires clientCertificateSecretRef or gatewayClientCertificateSecretRefs",
-		)
+	if client := settings.GetClientCertificate(); client != nil {
+		if client.GetSecretRef() == nil {
+			return fmt.Errorf("extProc.tls.clientCertificate.secretRef is required")
+		}
+		if err := validateExtProcReference("clientCertificate.secretRef", client.GetSecretRef()); err != nil {
+			return err
+		}
+	} else if len(overrides) == 0 {
+		return fmt.Errorf("extProc.tls requires clientCertificate.secretRef or gatewayClientCertificateSecretRefs")
 	}
 	names := make([]string, 0, len(overrides))
 	for gateway := range overrides {

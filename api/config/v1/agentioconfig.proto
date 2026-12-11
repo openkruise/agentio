@@ -389,15 +389,12 @@ message ExtProcTLSSettings {
   // Exact SPIFFE URI SANs accepted when using the gateway workload certificate.
   repeated string peer_spiffe_ids = 2 [json_name = "peerSpiffeIDs"];
 
-  // Default Kubernetes client identity, read from tls.crt and tls.key.
+  // Default Kubernetes client identity.
   // Namespaces on all certificate references default to agentiod's root namespace.
-  TargetReference client_certificate_secret_ref = 3;
+  ExtProcClientCertificate client_certificate = 3;
 
-  // A Kubernetes client identity requires a CA bundle from the referenced object's ca.crt key.
-  oneof ca_source {
-    TargetReference ca_secret_ref = 4;
-    TargetReference ca_config_map_ref = 5;
-  }
+  // A Kubernetes client identity requires a CA trust bundle for the processor.
+  ExtProcTrustBundle trust_bundle = 4;
 
   // DNS name used for SNI and server certificate verification with Kubernetes credentials.
   // Mutually exclusive with server_spiffe_ids.
@@ -405,7 +402,7 @@ message ExtProcTLSSettings {
 
   // Per-gateway Kubernetes client identities, keyed by the
   // gateway's verified namespace/ServiceAccount. An unmatched gateway uses
-  // client_certificate_secret_ref. Without a matching or default reference,
+  // client_certificate.secret_ref. Without a matching or default reference,
   // that gateway cannot connect to the processor.
   map<string, TargetReference> gateway_client_certificate_secret_refs = 7;
 
@@ -413,6 +410,19 @@ message ExtProcTLSSettings {
   // This is separate from peer_spiffe_ids so older controllers reject the configuration
   // instead of ignoring the references and falling back to workload credentials.
   repeated string server_spiffe_ids = 8 [json_name = "serverSpiffeIDs"];
+}
+
+message ExtProcClientCertificate {
+  // Required Secret containing the certificate chain and private key in tls.crt and tls.key.
+  TargetReference secret_ref = 1;
+}
+
+message ExtProcTrustBundle {
+  // Select exactly one source containing the CA bundle in ca.crt.
+  oneof source {
+    TargetReference config_map_ref = 1;
+    TargetReference secret_ref = 2;
+  }
 }
 
 // ClusterSettings configures upstream cluster behavior.

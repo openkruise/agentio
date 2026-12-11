@@ -257,7 +257,7 @@ See [EPE configuration](epe-configuration.md) for the deployed EPE service, list
 
 ### Use a dedicated client certificate
 
-For an external processor that expects a dedicated TLS client identity, set `tls.mode: MUTUAL` with Kubernetes certificate references in AgentioConfig. Put the client certificate chain and key in a Secret under `tls.crt` and `tls.key`. Put the processor's CA bundle under `ca.crt` and select it with either `caConfigMapRef` or `caSecretRef`.
+For an external processor that expects a dedicated TLS client identity, set `tls.mode: MUTUAL` with Kubernetes certificate references in AgentioConfig. Reference a Secret containing `tls.crt` and `tls.key` through `clientCertificate.secretRef`. Put the processor's CA bundle under `ca.crt` and select it through either `trustBundle.configMapRef` or `trustBundle.secretRef`.
 
 Each reference accepts a `namespace`. Omission uses agentiod's root namespace, normally `agentio-system`. To reference a Secret in another namespace, set `AGENTIO_SCOPED_SECRETS=false` and grant the agentiod ServiceAccount cluster-wide Secret list/watch access. See [Shared Secret informer](agentiod-environment-variables.md#shared-secret-informer).
 
@@ -271,16 +271,18 @@ additionalExtProcs:
   tls:
     mode: MUTUAL
     serverName: processor.example.com
-    clientCertificateSecretRef:
-      name: processor-client
-    caConfigMapRef:
-      name: processor-ca
-      namespace: security-system
+    clientCertificate:
+      secretRef:
+        name: processor-client
+    trustBundle:
+      configMapRef:
+        name: processor-ca
+        namespace: security-system
 ```
 
 `serverName` sets the DNS identity to verify, TLS SNI, and gRPC authority. For a processor with a SPIFFE certificate, use `serverSpiffeIDs` in place of `serverName`. Mutual TLS using the gateway workload identity still uses `peerSpiffeIDs`. The processor must trust the CA that issued the gateway's client certificate. Mutual TLS uses TLS 1.3 with HTTP/2.
 
-When gateways need separate identities, set `tls.gatewayClientCertificateSecretRefs`. Each key is the gateway's verified `namespace/ServiceAccount` and each value accepts a `name` and optional `namespace`, for example `demo/egress: {name: demo-egress-client, namespace: security-system}`. Matching entries take precedence over `clientCertificateSecretRef`. Omit the default reference to require an explicit identity for every gateway using this processor.
+When gateways need separate identities, set `tls.gatewayClientCertificateSecretRefs`. Each key is the gateway's verified `namespace/ServiceAccount` and each value accepts a `name` and optional `namespace`, for example `demo/egress: {name: demo-egress-client, namespace: security-system}`. Matching entries take precedence over `clientCertificate.secretRef`. Omit the default reference to require an explicit identity for every gateway using this processor.
 
 Agentiod watches the referenced objects and sends updates through SDS to the matching Envoy gateways. New handshakes use the updated material. If the selected client Secret or CA bundle is missing or invalid, the processor becomes unavailable on the affected gateway and `failureModeAllow` controls request handling. Configure these references in the central AgentioConfig, including for gateways created through the Gateway API.
 

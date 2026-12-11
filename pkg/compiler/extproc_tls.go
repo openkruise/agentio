@@ -72,7 +72,7 @@ func loadExtProcSecrets(
 	var resources [2]model.Resource
 	ref := settings.GetGatewayClientCertificateSecretRefs()[gateway]
 	if ref == nil {
-		ref = settings.GetClientCertificateSecretRef()
+		ref = settings.GetClientCertificate().GetSecretRef()
 	}
 	if ref == nil {
 		return resources, fmt.Errorf("no client certificate Secret configured for gateway %s", gateway)
@@ -126,7 +126,8 @@ func loadExtProcSecrets(
 func loadExtProcCA(ctx krt.HandlerContext, inputs Inputs, settings *configv1.ExtProcTLSSettings) ([]byte, error) {
 	var pem []byte
 	var source string
-	if ref := settings.GetCaConfigMapRef(); ref != nil {
+	bundle := settings.GetTrustBundle()
+	if ref := bundle.GetConfigMapRef(); ref != nil {
 		name := extProcTLSReferenceKey(inputs.RootNamespace, ref)
 		source = "ConfigMap " + name
 		object := krt.FetchOne(ctx, inputs.ConfigMaps, krt.FilterKey(name))
@@ -135,7 +136,7 @@ func loadExtProcCA(ctx krt.HandlerContext, inputs Inputs, settings *configv1.Ext
 		}
 		pem = []byte((*object).Data["ca.crt"])
 	} else {
-		name := extProcTLSReferenceKey(inputs.RootNamespace, settings.GetCaSecretRef())
+		name := extProcTLSReferenceKey(inputs.RootNamespace, bundle.GetSecretRef())
 		source = "Secret " + name
 		object := krt.FetchOne(ctx, inputs.Secrets, krt.FilterKey(name))
 		if object == nil {

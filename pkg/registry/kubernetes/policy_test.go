@@ -634,24 +634,26 @@ func TestAdditionalExtProcOverlay(t *testing.T) {
 }
 
 func TestExtProcSecretTLSConfig(t *testing.T) {
-	const valid = `{mode: MUTUAL, serverName: processor.example.com, clientCertificateSecretRef: {name: client}, caConfigMapRef: {name: processor-ca, namespace: processor-system}}`
+	const valid = `{mode: MUTUAL, serverName: processor.example.com, clientCertificate: {secretRef: {name: client}}, trustBundle: {configMapRef: {name: processor-ca, namespace: processor-system}}}`
 	for _, tc := range []struct {
 		settings string
 		valid    bool
 	}{
 		{valid, true},
 		{`{mode: MUTUAL, peerSpiffeIDs: ["spiffe://cluster.local/ns/demo/sa/policy"]}`, true},
-		{`{mode: MUTUAL, serverSpiffeIDs: ["spiffe://cluster.local/ns/demo/sa/policy"], gatewayClientCertificateSecretRefs: {demo/egress: {name: client, namespace: credentials}}, caSecretRef: {name: ca, namespace: security}}`, true},
-		{`{mode: MUTUAL, serverName: processor.example.com, caConfigMapRef: {name: ca}}`, false},
-		{`{mode: MUTUAL, serverName: processor.example.com, clientCertificateSecretRef: {name: client}}`, false},
-		{`{mode: MUTUAL, clientCertificateSecretRef: {name: client}, caSecretRef: {name: ca}}`, false},
-		{`{mode: MUTUAL, clientCertificateSecretRef: {name: client}, caConfigMapRef: {name: ca}, caSecretRef: {name: other}, serverName: processor.example.com}`, false},
-		{`{mode: MUTUAL, peerSpiffeIDs: ["spiffe://cluster.local/ns/demo/sa/policy"], clientCertificateSecretRef: {name: client}, caSecretRef: {name: ca}}`, false},
-		{`{mode: MUTUAL, serverName: processor.example.com, gatewayClientCertificateSecretRefs: {invalid: {name: client}}, caSecretRef: {name: ca}}`, false},
-		{`{mode: MUTUAL, serverName: processor.example.com, clientCertificateSecretRef: {name: client, namespace: invalid/ns}, caSecretRef: {name: ca}}`, false},
-		{`{mode: MUTUAL, serverName: processor.example.com, clientCertificateSecretRef: {name: client}, caConfigMapRef: {name: ca, namespace: invalid/ns}}`, false},
-		{`{mode: MUTUAL, serverName: processor.example.com, clientCertificateSecretRef: {name: client}, caSecretRef: {name: ca, namespace: invalid/ns}}`, false},
-		{`{mode: DISABLE, serverName: processor.example.com, clientCertificateSecretRef: {name: client}, caSecretRef: {name: ca}}`, false},
+		{`{mode: MUTUAL, serverSpiffeIDs: ["spiffe://cluster.local/ns/demo/sa/policy"], gatewayClientCertificateSecretRefs: {demo/egress: {name: client, namespace: credentials}}, trustBundle: {secretRef: {name: ca, namespace: security}}}`, true},
+		{`{mode: MUTUAL, serverName: processor.example.com, trustBundle: {configMapRef: {name: ca}}}`, false},
+		{`{mode: MUTUAL, serverName: processor.example.com, clientCertificate: {secretRef: {name: client}}}`, false},
+		{`{mode: MUTUAL, serverName: processor.example.com, clientCertificate: {}, trustBundle: {secretRef: {name: ca}}}`, false},
+		{`{mode: MUTUAL, serverName: processor.example.com, clientCertificate: {secretRef: {name: client}}, trustBundle: {}}`, false},
+		{`{mode: MUTUAL, clientCertificate: {secretRef: {name: client}}, trustBundle: {secretRef: {name: ca}}}`, false},
+		{`{mode: MUTUAL, serverName: processor.example.com, clientCertificate: {secretRef: {name: client}}, trustBundle: {configMapRef: {name: ca}, secretRef: {name: other}}}`, false},
+		{`{mode: MUTUAL, peerSpiffeIDs: ["spiffe://cluster.local/ns/demo/sa/policy"], clientCertificate: {secretRef: {name: client}}, trustBundle: {secretRef: {name: ca}}}`, false},
+		{`{mode: MUTUAL, serverName: processor.example.com, gatewayClientCertificateSecretRefs: {invalid: {name: client}}, trustBundle: {secretRef: {name: ca}}}`, false},
+		{`{mode: MUTUAL, serverName: processor.example.com, clientCertificate: {secretRef: {name: client, namespace: invalid/ns}}, trustBundle: {secretRef: {name: ca}}}`, false},
+		{`{mode: MUTUAL, serverName: processor.example.com, clientCertificate: {secretRef: {name: client}}, trustBundle: {configMapRef: {name: ca, namespace: invalid/ns}}}`, false},
+		{`{mode: MUTUAL, serverName: processor.example.com, clientCertificate: {secretRef: {name: client}}, trustBundle: {secretRef: {name: ca, namespace: invalid/ns}}}`, false},
+		{`{mode: DISABLE, serverName: processor.example.com, clientCertificate: {secretRef: {name: client}}, trustBundle: {secretRef: {name: ca}}}`, false},
 	} {
 		content := "additionalExtProcs:\n- name: policy\n  service: processor.example.com\n  tls: " + tc.settings
 		if _, err := applyAgentioConfig(content, defaultAgentioConfiguration()); (err == nil) != tc.valid {
@@ -663,7 +665,8 @@ func TestExtProcSecretTLSConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := value.GetAdditionalExtProcs()[0].GetTls().GetCaConfigMapRef().GetNamespace(); got != "processor-system" {
+	trust := value.GetAdditionalExtProcs()[0].GetTls().GetTrustBundle()
+	if got := trust.GetConfigMapRef().GetNamespace(); got != "processor-system" {
 		t.Fatalf("CA reference namespace = %q", got)
 	}
 	if _, err := decodeEgressGateway("extProc:\n  service: processor.example.com\n  tls: " + valid); err == nil {

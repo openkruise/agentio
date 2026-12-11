@@ -79,14 +79,18 @@ func TestAdditionalExtProcSecretTLS(t *testing.T) {
 		Data:       map[string]string{"ca.crt": string(ca.BundlePEM())},
 	})
 	settings := &configv1.ExtProcTLSSettings{
-		Mode:                       configv1.ExtProcTLSSettings_MUTUAL,
-		ServerName:                 host,
-		ClientCertificateSecretRef: &configv1.TargetReference{Name: "default-client"},
+		Mode:       configv1.ExtProcTLSSettings_MUTUAL,
+		ServerName: host,
+		ClientCertificate: &configv1.ExtProcClientCertificate{
+			SecretRef: &configv1.TargetReference{Name: "default-client"},
+		},
 		GatewayClientCertificateSecretRefs: map[string]*configv1.TargetReference{
 			gateway: {Name: "egress-client", Namespace: credentialNamespace},
 		},
-		CaSource: &configv1.ExtProcTLSSettings_CaConfigMapRef{
-			CaConfigMapRef: &configv1.TargetReference{Name: caName, Namespace: credentialNamespace},
+		TrustBundle: &configv1.ExtProcTrustBundle{
+			Source: &configv1.ExtProcTrustBundle_ConfigMapRef{
+				ConfigMapRef: &configv1.TargetReference{Name: caName, Namespace: credentialNamespace},
+			},
 		},
 	}
 	provider := &configv1.ExtProcProvider{
@@ -186,8 +190,8 @@ func TestAdditionalExtProcSecretTLS(t *testing.T) {
 		Data:       map[string][]byte{"ca.crt": rotatedCA.BundlePEM()},
 	})
 	next := proto.Clone(config).(*configv1.AgentioConfig)
-	next.GetAdditionalExtProcs()[0].Tls.CaSource = &configv1.ExtProcTLSSettings_CaSecretRef{
-		CaSecretRef: &configv1.TargetReference{Name: "secret-ca", Namespace: credentialNamespace},
+	next.GetAdditionalExtProcs()[0].Tls.TrustBundle.Source = &configv1.ExtProcTrustBundle_SecretRef{
+		SecretRef: &configv1.TargetReference{Name: "secret-ca", Namespace: credentialNamespace},
 	}
 	fixture.agentioConfig.ConditionalUpdateObject(model.AgentioConfiguration{Value: next})
 	configMaps.DeleteObject(credentialNamespace + "/" + caName)
