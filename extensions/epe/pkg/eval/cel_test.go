@@ -230,7 +230,7 @@ func valueActivation(tag string, in map[string]any) cel.Activation {
 			Path:    "/v1",
 			Scheme:  "https",
 			Method:  "POST",
-			Headers: map[string]string{"x-tenant": tag},
+			Headers: httpreq.Headers{"x-tenant": {tag}},
 			Query:   map[string][]string{"q": {tag}},
 		}),
 		inputs.Workload{Name: "pod-" + tag, Namespace: "ns", IP: "10.0.0.1", Labels: map[string]string{"tenant": tag}},

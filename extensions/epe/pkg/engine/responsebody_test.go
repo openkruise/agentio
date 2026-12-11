@@ -47,7 +47,7 @@ func (f *observingResponseBodyFilter) OnResponseHeaders(_ context.Context, st *f
 		*f.seenStatuses = append(*f.seenStatuses, st.Response.Status)
 	}
 	if f.seenHeaders != nil {
-		*f.seenHeaders = append(*f.seenHeaders, st.Response.Headers["x-original"])
+		*f.seenHeaders = append(*f.seenHeaders, st.Response.Headers.Last("x-original"))
 	}
 	return f.headerAct, nil
 }
@@ -134,7 +134,7 @@ func TestEvalResponseBody_FoldsPendingAndPreservesOriginalInput(t *testing.T) {
 	})
 	e := NewEngine(regs, 0)
 	st := &filter.Stream{StreamRuntime: filter.StreamRuntime{Info: filter.NewStreamInfo()}}
-	st.Response = httpreq.HTTPResponse{Status: 418, Headers: map[string]string{"x-original": "yes"}}
+	st.Response = httpreq.HTTPResponse{Status: 418, Headers: httpreq.Headers{"x-original": {"yes"}}}
 	units := unitsFor([][]string{{"before", "paused", "later", "after"}})
 
 	headersResult, err := e.EvalResponseHeaders(context.Background(), st, units, ResponseScope{})

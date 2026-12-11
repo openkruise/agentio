@@ -23,10 +23,34 @@ import (
 	"net/url"
 )
 
+// Headers maps lowercase header names to values in gateway order.
+type Headers map[string][]string
+
+// Last returns the last value for a lowercase name, or "" if absent.
+func (h Headers) Last(name string) string {
+	values := h[name]
+	if len(values) == 0 {
+		return ""
+	}
+	return values[len(values)-1]
+}
+
+// LastValues builds the single-value map used by policy expressions and signers.
+func (h Headers) LastValues() map[string]string {
+	if len(h) == 0 {
+		return nil
+	}
+	last := make(map[string]string, len(h))
+	for name, values := range h {
+		if len(values) > 0 {
+			last[name] = values[len(values)-1]
+		}
+	}
+	return last
+}
+
 // HTTPRequest is the request tuple parsed from Envoy request headers: what
-// the caller asked for. Headers is the canonical lowercase-keyed header
-// map — the single holder of the request headers for the whole request
-// path.
+// the caller asked for.
 type HTTPRequest struct {
 	Host string
 	Port int32
@@ -47,7 +71,7 @@ type HTTPRequest struct {
 	RawQuery string
 	Method   string
 	Scheme   string
-	Headers  map[string]string
+	Headers  Headers
 }
 
 // TLSConnection is the ClientHello identity and the socket destination used by SNI policy.
@@ -59,5 +83,5 @@ type TLSConnection struct {
 // HTTPResponse is the response tuple recorded from Envoy response headers.
 type HTTPResponse struct {
 	Status  int
-	Headers map[string]string
+	Headers Headers
 }

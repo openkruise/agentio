@@ -127,7 +127,7 @@ func Extract(
 		caller.Token = filter.NewSandboxToken(extractFilterStateString(attrs, FilterStateSandboxToken))
 	}
 
-	req := parseHTTPRequest(ctx, extractHeaderMap(headers))
+	req := parseHTTPRequest(ctx, ExtractHeaders(headers))
 
 	// For ordinary requests, prefer the real TCP destination port observed by
 	// Envoy. A CONNECT authority is different: it is the RFC-defined tunnel
@@ -264,22 +264,18 @@ func valueToString(v *structpb.Value) string {
 	return ""
 }
 
-// extractHeaderMap converts Envoy's HeaderMap to a plain string map for easier processing.
-// Envoy normalizes header names to lowercase per HTTP/2 spec, so keys are stored in lowercase.
-func extractHeaderMap(headers *extProcPb.HttpHeaders) map[string]string {
-	if headers == nil || headers.GetHeaders() == nil {
-		return map[string]string{}
-	}
-	hs := headers.GetHeaders().GetHeaders()
-	// Sized up front: without the hint the map rehashes several times on a
-	// realistic header count, and the header count is known here.
-	result := make(map[string]string, len(hs))
-	for _, h := range hs {
-		if h.Key != "" {
-			result[strings.ToLower(h.Key)] = HeaderValue(h)
+// ExtractHeaders groups values by lowercase name in the order Envoy supplied them.
+func ExtractHeaders(headers *extProcPb.HttpHeaders) httpreq.Headers {
+	entries := headers.GetHeaders().GetHeaders()
+	values := make(httpreq.Headers, len(entries))
+	for _, h := range entries {
+		if h.Key == "" {
+			continue
 		}
+		name := strings.ToLower(h.Key)
+		values[name] = append(values[name], HeaderValue(h))
 	}
-	return result
+	return values
 }
 
 // ExtractUpstream parses the gateway-selected target, returning nil when absent.

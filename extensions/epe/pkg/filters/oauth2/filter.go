@@ -100,7 +100,7 @@ func (f *Filter) OnRequestBody(ctx context.Context, st *filter.Stream, body filt
 	if f.cfg.Operation == credential.OAuth2OperationResource {
 		return filter.Continue(), nil
 	}
-	mediaType, _, err := mime.ParseMediaType(st.Request.Headers["content-type"])
+	mediaType, _, err := mime.ParseMediaType(st.Request.Headers.Last("content-type"))
 	if err != nil || !body.Complete {
 		return oauthErrorReply(
 			400,

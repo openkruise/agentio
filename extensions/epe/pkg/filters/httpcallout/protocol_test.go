@@ -18,158 +18,86 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 )
 
 func TestInvocationMarshalsRequestContract(t *testing.T) {
 	invocation := Invocation{
-		Version: ProtocolVersion,
-		Phase:   PhaseRequest,
-		Source: SourceContext{
-			Namespace: "default",
-			Workload:  "agent-0",
-			IP:        "10.0.0.8",
-			Labels:    map[string]string{"app": "agent"},
+		Subject: SubjectContext{
+			Workload: &WorkloadContext{
+				Namespace: "default",
+				Name:      "agent-0",
+				Labels:    map[string]string{"app": "agent"},
+			},
+			Sandbox: &SandboxContext{UID: "kruise:sbx"},
 		},
-		Policy: PolicyContext{Scope: "default/profile", Rule: "inspect", Ordinal: 2},
+		Source: SourceContext{Address: "10.0.0.8"},
 		Request: &HTTPRequest{
-			ID:          "req-123",
-			Method:      "POST",
-			Scheme:      "https",
-			Host:        "api.example.com",
-			Port:        443,
-			Path:        "/v1/run",
-			RawQuery:    "debug=true",
-			ContentType: "application/json",
-			Headers:     map[string]string{"x-tenant": "demo"},
-			Body:        stringPointer(`{"input":"hi"}`),
+			Method:    "POST",
+			Scheme:    "https",
+			Authority: "api.example.com:8443",
+			Path:      "/v1/run?debug=true",
+			Headers:   map[string][]string{"content-type": {"application/json"}, "x-request-id": {"req-123"}},
+			Body:      new(Body(`{"input":"hi"}`)),
 		},
 	}
 
 	got := marshalJSONObject(t, invocation)
 	want := unmarshalJSONObject(t, `{
-		"version":"0.1",
-		"phase":"request",
-		"source":{
-			"namespace":"default",
-			"pod":"agent-0",
-			"ip":"10.0.0.8",
-			"labels":{"app":"agent"}
+		"subject":{
+			"workload":{"namespace":"default","name":"agent-0","labels":{"app":"agent"}},
+			"sandbox":{"uid":"kruise:sbx"}
 		},
-		"policy":{"scope":"default/profile","rule":"inspect","ordinal":2},
+		"source":{"address":"10.0.0.8"},
 		"request":{
-			"id":"req-123",
 			"method":"POST",
 			"scheme":"https",
-			"host":"api.example.com",
-			"port":443,
-			"path":"/v1/run",
-			"rawQuery":"debug=true",
-			"contentType":"application/json",
-			"headers":{"x-tenant":"demo"},
-			"body":"{\"input\":\"hi\"}"
+			"authority":"api.example.com:8443",
+			"path":"/v1/run?debug=true",
+			"headers":{"content-type":["application/json"],"x-request-id":["req-123"]},
+			"bodyBase64":"eyJpbnB1dCI6ImhpIn0="
 		}
 	}`)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("marshaled invocation = %#v, want %#v", got, want)
 	}
-	if _, found := got["requestId"]; found {
-		t.Fatal("request ID remained duplicated at the invocation top level")
-	}
-
-	source := got["source"].(map[string]any)
-	if _, found := source["token"]; found {
-		t.Fatal("source context exposed a token field")
-	}
-	request := got["request"].(map[string]any)
-	if _, found := request["bodyBase64"]; found {
-		t.Fatal("request used the AWS-style bodyBase64 field")
-	}
-	if request["body"] != `{"input":"hi"}` {
-		t.Fatalf("request body = %#v, want ordinary UTF-8 JSON text", request["body"])
-	}
 }
 
-func TestInvocationOmitsHiddenRequestHeadersButKeepsContentType(t *testing.T) {
+func TestInvocationMarshalsRequestMetadataOnly(t *testing.T) {
 	got := marshalJSONObject(t, Invocation{
-		Version: ProtocolVersion,
-		Phase:   PhaseResponse,
-		Request: &HTTPRequest{
-			ContentType: "application/json; charset=utf-8",
-		},
-		Response: &HTTPResponse{
-			StatusCode:  200,
-			ContentType: "text/plain",
-			Headers:     map[string]string{"x-upstream": "demo"},
-			Body:        stringPointer("response"),
-		},
+		Request: &HTTPRequest{Method: "GET", Scheme: "https", Authority: "example.com", Path: "/"},
 	})
-	request := got["request"].(map[string]any)
-	if _, found := request["headers"]; found {
-		t.Fatal("nil request headers were disclosed instead of omitted")
-	}
-	if got := request["contentType"]; got != "application/json; charset=utf-8" {
-		t.Errorf("request contentType = %#v, want it preserved independently of headers", got)
-	}
-	// The two directions are independent: hiding request headers must not hide
-	// response headers the operator did ask for.
-	response := got["response"].(map[string]any)
-	if _, found := response["headers"]; !found {
-		t.Fatal("disclosed response headers were omitted")
+	want := unmarshalJSONObject(t, `{"method":"GET","scheme":"https","authority":"example.com","path":"/"}`)
+	if !reflect.DeepEqual(got["request"], want) {
+		t.Errorf("request = %#v, want %#v", got["request"], want)
 	}
 }
 
-// TestInvocationOmitsHiddenResponseHeadersButKeepsStatusAndContentType is the
-// wire bite for the response direction: under the default mode the header map is
-// absent from the document rather than present and empty, while the two fields a
-// scanner needs survive.
-func TestInvocationOmitsHiddenResponseHeadersButKeepsStatusAndContentType(t *testing.T) {
+func TestInvocationMarshalsResponseMetadataOnly(t *testing.T) {
 	got := marshalJSONObject(t, Invocation{
-		Version: ProtocolVersion,
-		Phase:   PhaseResponse,
-		Request: &HTTPRequest{},
-		Response: &HTTPResponse{
-			StatusCode:  503,
-			ContentType: "text/plain; charset=utf-8",
-			Body:        stringPointer("upstream down"),
-		},
+		Response: &HTTPResponse{StatusCode: 503},
 	})
-	response := got["response"].(map[string]any)
-	if _, found := response["headers"]; found {
-		t.Fatalf("hidden response headers were disclosed as %#v instead of omitted", response["headers"])
-	}
-	if response["contentType"] != "text/plain; charset=utf-8" {
-		t.Errorf("response contentType = %#v, want it preserved independently of headers", response["contentType"])
-	}
-	if response["statusCode"] != float64(503) {
-		t.Errorf("response statusCode = %#v, want 503 preserved independently of headers", response["statusCode"])
+	want := unmarshalJSONObject(t, `{"statusCode":503}`)
+	if !reflect.DeepEqual(got["response"], want) {
+		t.Errorf("response = %#v, want %#v", got["response"], want)
 	}
 }
 
-// TestInvocationRequestBodyPresenceIsExplicit pins the pointer contract: the
-// request phase always carries a body key, including for an empty body, while
-// the response phase omits it so the correlation view cannot be mistaken for a
-// request that happened to have no body.
-func TestInvocationRequestBodyPresenceIsExplicit(t *testing.T) {
-	empty := marshalJSONObject(t, Invocation{
-		Version: ProtocolVersion,
-		Phase:   PhaseRequest,
-		Request: &HTTPRequest{Body: stringPointer("")},
+func TestInvocationMarshalsResponseContract(t *testing.T) {
+	got := marshalJSONObject(t, Invocation{
+		Subject: SubjectContext{Sandbox: &SandboxContext{UID: "kruise:sbx"}},
+		Source:  SourceContext{Address: "10.0.0.8"},
+		Response: &HTTPResponse{
+			StatusCode: 200,
+			Headers:    map[string][]string{"content-type": {"text/plain"}},
+			Body:       new(Body("hello")),
+		},
 	})
-	body, found := empty["request"].(map[string]any)["body"]
-	if !found || body != "" {
-		t.Fatalf("request-phase empty body = (%#v, %v), want a present empty string", body, found)
-	}
-
-	correlation := marshalJSONObject(t, Invocation{
-		Version:  ProtocolVersion,
-		Phase:    PhaseResponse,
-		Request:  &HTTPRequest{},
-		Response: &HTTPResponse{StatusCode: 200, Headers: map[string]string{}},
-	})
-	if _, found := correlation["request"].(map[string]any)["body"]; found {
-		t.Fatal("response-phase request view carried a body key")
+	want := unmarshalJSONObject(t, `{
+		"subject":{"sandbox":{"uid":"kruise:sbx"}},"source":{"address":"10.0.0.8"},
+		"response":{"statusCode":200,"headers":{"content-type":["text/plain"]},"bodyBase64":"aGVsbG8="}
+	}`)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("marshaled invocation = %#v, want %#v", got, want)
 	}
 }
 
@@ -180,209 +108,108 @@ func TestInvocationRequestBodyPresenceIsExplicit(t *testing.T) {
 func TestInvocationBodyPresenceIsThreeStatedOnTheWire(t *testing.T) {
 	t.Run("request", func(t *testing.T) {
 		collected := marshalJSONObject(t, Invocation{
-			Version: ProtocolVersion,
-			Phase:   PhaseRequest,
-			Request: &HTTPRequest{Body: stringPointer("")},
+			Request: &HTTPRequest{Body: new(Body(""))},
 		})["request"].(map[string]any)
 		notCollected := marshalJSONObject(t, Invocation{
-			Version: ProtocolVersion,
-			Phase:   PhaseRequest,
 			Request: &HTTPRequest{},
 		})["request"].(map[string]any)
 
-		body, found := collected["body"]
+		body, found := collected["bodyBase64"]
 		if !found {
 			t.Error("a collected empty body was omitted from the document")
 		} else if body != "" {
 			t.Errorf("collected body = %#v, want a present empty string", body)
 		}
-		if _, found := notCollected["body"]; found {
-			t.Errorf("an uncollected body rendered as %#v, want the key absent", notCollected["body"])
+		if _, found := notCollected["bodyBase64"]; found {
+			t.Errorf("an uncollected body rendered as %#v, want the key absent", notCollected["bodyBase64"])
 		}
 	})
 
 	t.Run("response", func(t *testing.T) {
 		collected := marshalJSONObject(t, Invocation{
-			Version:  ProtocolVersion,
-			Phase:    PhaseResponse,
-			Request:  &HTTPRequest{},
-			Response: &HTTPResponse{StatusCode: 200, Body: stringPointer("")},
+			Response: &HTTPResponse{StatusCode: 200, Body: new(Body(""))},
 		})["response"].(map[string]any)
 		notCollected := marshalJSONObject(t, Invocation{
-			Version:  ProtocolVersion,
-			Phase:    PhaseResponse,
-			Request:  &HTTPRequest{},
 			Response: &HTTPResponse{StatusCode: 200},
 		})["response"].(map[string]any)
 
-		body, found := collected["body"]
+		body, found := collected["bodyBase64"]
 		if !found {
 			t.Error("a collected empty response body was omitted from the document")
 		} else if body != "" {
 			t.Errorf("collected response body = %#v, want a present empty string", body)
 		}
-		if _, found := notCollected["body"]; found {
-			t.Errorf("an uncollected response body rendered as %#v, want the key absent", notCollected["body"])
+		if _, found := notCollected["bodyBase64"]; found {
+			t.Errorf("an uncollected response body rendered as %#v, want the key absent", notCollected["bodyBase64"])
 		}
 	})
 }
 
-func TestInvocationValidateAcceptsPhaseShapes(t *testing.T) {
+func TestInvocationValidateAcceptsEitherDirection(t *testing.T) {
 	tests := []Invocation{
 		{
-			Version: ProtocolVersion,
-			Phase:   PhaseRequest,
-			Request: &HTTPRequest{Body: stringPointer("request")},
+			Request: &HTTPRequest{Body: new(Body("request"))},
 		},
 		{
 			// An empty request body is a present body, not an absent one.
-			Version: ProtocolVersion,
-			Phase:   PhaseRequest,
-			Request: &HTTPRequest{Body: stringPointer("")},
+			Request: &HTTPRequest{Body: new(Body(""))},
 		},
 		{
 			// No body at all is legal too, now that collection is opt-in per
 			// phase. Whether EPE should have attached one is the config's
 			// business, not this contract's.
-			Version: ProtocolVersion,
-			Phase:   PhaseRequest,
 			Request: &HTTPRequest{},
 		},
 		{
 			// The same third state on the response side.
-			Version:  ProtocolVersion,
-			Phase:    PhaseResponse,
-			Request:  &HTTPRequest{},
 			Response: &HTTPResponse{StatusCode: 200},
 		},
 		{
-			Version:  ProtocolVersion,
-			Phase:    PhaseResponse,
-			Request:  &HTTPRequest{},
-			Response: &HTTPResponse{StatusCode: 200, Headers: map[string]string{}, Body: stringPointer("response")},
+			Response: &HTTPResponse{StatusCode: 200, Headers: map[string][]string{}, Body: new(Body("response"))},
 		},
 		{
 			// Hidden response headers are the default, so a nil map is a valid
 			// invocation rather than an incomplete one.
-			Version:  ProtocolVersion,
-			Phase:    PhaseResponse,
-			Request:  &HTTPRequest{},
-			Response: &HTTPResponse{StatusCode: 200, Body: stringPointer("response")},
+			Response: &HTTPResponse{StatusCode: 200, Body: new(Body("response"))},
 		},
 	}
 	for _, invocation := range tests {
 		if err := invocation.Validate(); err != nil {
-			t.Errorf("Validate(%s): %v", invocation.Phase, err)
+			t.Errorf("Validate(%s): %v", invocation.Phase(), err)
 		}
 	}
 }
 
-// TestInvocationValidateEnforcesResponsePhaseRequestView pins the correlation
-// view: a response-phase invocation must not carry the request body or request
-// headers, so the response half never depends on EPE retaining them.
-func TestInvocationValidateEnforcesResponsePhaseRequestView(t *testing.T) {
-	base := func() Invocation {
-		return Invocation{
-			Version:  ProtocolVersion,
-			Phase:    PhaseResponse,
-			Request:  &HTTPRequest{ID: "req-1", Method: "POST"},
-			Response: &HTTPResponse{StatusCode: 200, Headers: map[string]string{}},
-		}
-	}
-	t.Run("body present", func(t *testing.T) {
-		inv := base()
-		inv.Request.Body = stringPointer("")
-		if err := inv.Validate(); err == nil || !strings.Contains(err.Error(), "body") {
-			t.Fatalf("Validate error = %v, want one naming the body", err)
-		}
-	})
-	t.Run("headers present", func(t *testing.T) {
-		inv := base()
-		inv.Request.Headers = map[string]string{"x-tenant": "demo"}
-		if err := inv.Validate(); err == nil || !strings.Contains(err.Error(), "header") {
-			t.Fatalf("Validate error = %v, want one naming the headers", err)
-		}
-	})
-}
-
-func TestInvocationValidateRejectsInvalidContract(t *testing.T) {
-	valid := Invocation{
-		Version: ProtocolVersion,
-		Phase:   PhaseRequest,
-		Request: &HTTPRequest{Body: stringPointer("request")},
-	}
-	tests := []struct {
-		name    string
-		mutate  func(*Invocation)
-		wantErr string
+func TestInvocationValidateRequiresOneMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		inv  Invocation
+		want string
 	}{
+		{"missing message", Invocation{}, "exactly one"},
+		{"both messages", Invocation{Request: &HTTPRequest{}, Response: &HTTPResponse{}}, "exactly one"},
 		{
-			name:    "wrong version",
-			mutate:  func(i *Invocation) { i.Version = "v2" },
-			wantErr: "version",
-		},
-		{
-			name:    "unknown phase",
-			mutate:  func(i *Invocation) { i.Phase = Phase("trailers") },
-			wantErr: "phase",
-		},
-		{
-			name:    "missing request",
-			mutate:  func(i *Invocation) { i.Request = nil },
-			wantErr: "request",
-		},
-		{
-			name: "response present in request phase",
-			mutate: func(i *Invocation) {
-				i.Response = &HTTPResponse{StatusCode: 200, Headers: map[string]string{}}
+			name: "missing sandbox UID",
+			inv: Invocation{
+				Request: &HTTPRequest{},
+				Subject: SubjectContext{Sandbox: &SandboxContext{}},
 			},
-			wantErr: "response",
+			want: "subject.sandbox.uid",
 		},
-		{
-			name: "response missing in response phase",
-			mutate: func(i *Invocation) {
-				i.Phase = PhaseResponse
-				i.Request.Body = nil
-			},
-			wantErr: "response",
-		},
-		{
-			name: "non utf8 request body",
-			mutate: func(i *Invocation) {
-				i.Request.Body = stringPointer(string([]byte{0xff}))
-			},
-			wantErr: "utf-8",
-		},
-		{
-			name: "non utf8 response body",
-			mutate: func(i *Invocation) {
-				i.Phase = PhaseResponse
-				i.Request.Body = nil
-				i.Response = &HTTPResponse{StatusCode: 200, Headers: map[string]string{}, Body: stringPointer(string([]byte{0xff}))}
-			},
-			wantErr: "utf-8",
-		},
-	}
-
-	for _, tc := range tests {
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			invocation := valid
-			request := *valid.Request
-			invocation.Request = &request
-			tc.mutate(&invocation)
-			if err := invocation.Validate(); err == nil || !strings.Contains(strings.ToLower(err.Error()), tc.wantErr) {
-				t.Fatalf("Validate error = %v, want one containing %q", err, tc.wantErr)
+			if err := tc.inv.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Validate() = %v, want an error containing %q", err, tc.want)
 			}
 		})
 	}
 }
 
 func TestDecisionMarshalsRequestContinueContract(t *testing.T) {
-	body := `{"input":"rewritten"}`
+	body := Body(`{"input":"rewritten"}`)
 	value := "true"
 	decision := Decision{
-		Version: ProtocolVersion,
-		Action:  actionPtr(ActionContinue),
+		Action: ActionContinue,
 		Request: &RequestMutation{
 			Headers: []HeaderMutation{{
 				Operation: HeaderSet,
@@ -395,13 +222,12 @@ func TestDecisionMarshalsRequestContinueContract(t *testing.T) {
 
 	got := marshalJSONObject(t, decision)
 	want := unmarshalJSONObject(t, `{
-		"version":"0.1",
 		"action":"continue",
 		"request":{
 			"headers":[
 				{"operation":"set","name":"x-reviewed","value":"true"}
 			],
-			"body":"{\"input\":\"rewritten\"}"
+			"bodyBase64":"eyJpbnB1dCI6InJld3JpdHRlbiJ9"
 		}
 	}`)
 	if !reflect.DeepEqual(got, want) {
@@ -412,10 +238,9 @@ func TestDecisionMarshalsRequestContinueContract(t *testing.T) {
 func TestDecisionMarshalsRequestRespondContract(t *testing.T) {
 	status := 403
 	contentType := "application/json"
-	body := `{"error":"denied"}`
+	body := Body(`{"error":"denied"}`)
 	got := marshalJSONObject(t, Decision{
-		Version: ProtocolVersion,
-		Action:  actionPtr(ActionRespond),
+		Action: ActionRespond,
 		Response: &ResponseMutation{
 			StatusCode: &status,
 			Headers: []HeaderMutation{{
@@ -427,14 +252,13 @@ func TestDecisionMarshalsRequestRespondContract(t *testing.T) {
 		},
 	})
 	want := unmarshalJSONObject(t, `{
-		"version":"0.1",
 		"action":"respond",
 		"response":{
 			"statusCode":403,
 			"headers":[
 				{"operation":"set","name":"content-type","value":"application/json"}
 			],
-			"body":"{\"error\":\"denied\"}"
+			"bodyBase64":"eyJlcnJvciI6ImRlbmllZCJ9"
 		}
 	}`)
 	if !reflect.DeepEqual(got, want) {
@@ -445,8 +269,7 @@ func TestDecisionMarshalsRequestRespondContract(t *testing.T) {
 func TestDecisionOmitsEmptyReason(t *testing.T) {
 	status := 403
 	withReason := marshalJSONObject(t, Decision{
-		Version:  ProtocolVersion,
-		Action:   actionPtr(ActionRespond),
+		Action:   ActionRespond,
 		Reason:   "secret detected",
 		Response: &ResponseMutation{StatusCode: &status},
 	})
@@ -455,8 +278,7 @@ func TestDecisionOmitsEmptyReason(t *testing.T) {
 	}
 
 	withoutReason := marshalJSONObject(t, Decision{
-		Version:  ProtocolVersion,
-		Action:   actionPtr(ActionRespond),
+		Action:   ActionRespond,
 		Response: &ResponseMutation{StatusCode: &status},
 	})
 	if _, found := withoutReason["reason"]; found {
@@ -466,101 +288,36 @@ func TestDecisionOmitsEmptyReason(t *testing.T) {
 
 func TestDecisionDistinguishesOmittedAndEmptyBody(t *testing.T) {
 	omitted := marshalJSONObject(t, Decision{
-		Version: ProtocolVersion,
-		Action:  actionPtr(ActionContinue),
+		Action:  ActionContinue,
 		Request: &RequestMutation{},
 	})
-	if _, found := omitted["request"].(map[string]any)["body"]; found {
+	if _, found := omitted["request"].(map[string]any)["bodyBase64"]; found {
 		t.Fatal("nil body was serialized instead of meaning unchanged")
 	}
 
-	empty := ""
+	empty := Body("")
 	cleared := marshalJSONObject(t, Decision{
-		Version: ProtocolVersion,
-		Action:  actionPtr(ActionContinue),
+		Action:  ActionContinue,
 		Request: &RequestMutation{Body: &empty},
 	})
-	body, found := cleared["request"].(map[string]any)["body"]
+	body, found := cleared["request"].(map[string]any)["bodyBase64"]
 	if !found || body != "" {
 		t.Fatalf("explicit empty body = (%#v, %v), want present empty string", body, found)
 	}
 }
 
-func stringPointer(value string) *string { return &value }
-
-// actionPtr spells out an action a decision could also have left absent. Tests
-// state it explicitly so the cases that deliberately omit it stand out.
-func actionPtr(a Action) *Action { return &a }
-
-// TestDecisionOmittedActionIsAContinue pins a deliberate leniency: the endpoint
-// is a third party, so an observing callout may answer without restating the only
-// action it ever takes. With the echo gone this is also the minimal-decision
-// test — version alone is the whole document, and it must mean continue in
-// either phase. The safety of that rests on omission reaching nothing but the
-// permissive outcome, so the last two cases matter as much as the first —
-// silence must not be able to carry a respond, a deny, or a response mutation
-// into a phase that forbids one.
-func TestDecisionOmittedActionIsAContinue(t *testing.T) {
-	bare := func() Decision {
-		return Decision{Version: ProtocolVersion}
-	}
-
+func TestDecisionRequiresAction(t *testing.T) {
 	for _, phase := range []Phase{PhaseRequest, PhaseResponse} {
-		t.Run(string(phase)+" phase", func(t *testing.T) {
-			decision := bare()
-			if err := decision.Validate(phase); err != nil {
-				t.Fatalf("Validate with no action = %v, want nil", err)
-			}
-			act, err := decisionAction(phase, decision)
-			if err != nil {
-				t.Fatalf("decisionAction with no action = %v, want nil", err)
-			}
-			if act.Kind() != filter.KindContinue {
-				t.Errorf("action kind = %v, want continue", act.Kind())
-			}
-		})
+		if err := (Decision{}).Validate(phase); err == nil {
+			t.Errorf("%s decision accepted without action", phase)
+		}
 	}
-
-	// The minimal decision is one key, so a version-only document is the whole
-	// contract an observing callout has to satisfy.
-	t.Run("version is the only key on the wire", func(t *testing.T) {
-		got := marshalJSONObject(t, bare())
-		want := unmarshalJSONObject(t, `{"version":"0.1"}`)
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("marshaled bare decision = %#v, want %#v", got, want)
-		}
-	})
-
-	t.Run("silence cannot carry a response mutation into the request phase", func(t *testing.T) {
-		status := 403
-		decision := bare()
-		decision.Response = &ResponseMutation{StatusCode: &status}
-		if err := decision.Validate(PhaseRequest); err == nil {
-			t.Fatal("an actionless decision carried a response mutation into the request phase")
-		}
-	})
-
-	t.Run("silence cannot carry a request mutation into the response phase", func(t *testing.T) {
-		decision := bare()
-		decision.Request = &RequestMutation{Body: stringPointer("rewritten")}
-		if err := decision.Validate(PhaseResponse); err == nil {
-			t.Fatal("an actionless decision carried a request mutation into the response phase")
-		}
-	})
-
-	t.Run("silence cannot carry a reason", func(t *testing.T) {
-		decision := bare()
-		decision.Reason = "denied"
-		if err := decision.Validate(PhaseRequest); err == nil {
-			t.Fatal("an actionless decision carried a reason, which is respond-only")
-		}
-	})
 }
 
 func TestDecisionValidateAcceptsPhaseContracts(t *testing.T) {
 	headerValue := "value"
 	status := 201
-	empty := ""
+	empty := Body("")
 	tests := []struct {
 		name     string
 		phase    Phase
@@ -570,20 +327,18 @@ func TestDecisionValidateAcceptsPhaseContracts(t *testing.T) {
 			name:  "request no-op",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
+				Action: ActionContinue,
 			},
 		},
 		{
 			name:  "request mutation",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
+				Action: ActionContinue,
 				Request: &RequestMutation{
 					Headers: []HeaderMutation{
 						{Operation: HeaderSet, Name: "x-a", Value: &headerValue},
-						{Operation: HeaderAppend, Name: "x-a", Value: &empty},
+						{Operation: HeaderAppend, Name: "x-a", Value: new("")},
 						{Operation: HeaderRemove, Name: "x-b"},
 					},
 					Body: &empty,
@@ -594,8 +349,7 @@ func TestDecisionValidateAcceptsPhaseContracts(t *testing.T) {
 			name:  "request mutation removing a framing header",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
+				Action: ActionContinue,
 				Request: &RequestMutation{Headers: []HeaderMutation{
 					{Operation: HeaderRemove, Name: "Content-Length"},
 					{Operation: HeaderRemove, Name: "transfer-encoding"},
@@ -606,8 +360,7 @@ func TestDecisionValidateAcceptsPhaseContracts(t *testing.T) {
 			name:  "response mutation setting set-cookie",
 			phase: PhaseResponse,
 			decision: Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
+				Action: ActionContinue,
 				Response: &ResponseMutation{Headers: []HeaderMutation{
 					{Operation: HeaderSet, Name: "Set-Cookie", Value: &headerValue},
 				}},
@@ -617,8 +370,7 @@ func TestDecisionValidateAcceptsPhaseContracts(t *testing.T) {
 			name:  "request respond",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version:  ProtocolVersion,
-				Action:   actionPtr(ActionRespond),
+				Action:   ActionRespond,
 				Response: &ResponseMutation{StatusCode: &status},
 			},
 		},
@@ -626,8 +378,7 @@ func TestDecisionValidateAcceptsPhaseContracts(t *testing.T) {
 			name:  "request respond with reason",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version:  ProtocolVersion,
-				Action:   actionPtr(ActionRespond),
+				Action:   ActionRespond,
 				Reason:   "secret detected in prompt",
 				Response: &ResponseMutation{StatusCode: &status},
 			},
@@ -636,8 +387,7 @@ func TestDecisionValidateAcceptsPhaseContracts(t *testing.T) {
 			name:  "response respond",
 			phase: PhaseResponse,
 			decision: Decision{
-				Version:  ProtocolVersion,
-				Action:   actionPtr(ActionRespond),
+				Action:   ActionRespond,
 				Response: &ResponseMutation{StatusCode: &status},
 			},
 		},
@@ -645,8 +395,7 @@ func TestDecisionValidateAcceptsPhaseContracts(t *testing.T) {
 			name:  "response respond with non-ascii reason",
 			phase: PhaseResponse,
 			decision: Decision{
-				Version:  ProtocolVersion,
-				Action:   actionPtr(ActionRespond),
+				Action:   ActionRespond,
 				Reason:   "检测到 泄露 secret",
 				Response: &ResponseMutation{StatusCode: &status},
 			},
@@ -655,8 +404,7 @@ func TestDecisionValidateAcceptsPhaseContracts(t *testing.T) {
 			name:  "reason at the byte cap",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version:  ProtocolVersion,
-				Action:   actionPtr(ActionRespond),
+				Action:   ActionRespond,
 				Reason:   strings.Repeat("a", 256),
 				Response: &ResponseMutation{StatusCode: &status},
 			},
@@ -665,8 +413,7 @@ func TestDecisionValidateAcceptsPhaseContracts(t *testing.T) {
 			name:  "response respond with empty reason",
 			phase: PhaseResponse,
 			decision: Decision{
-				Version:  ProtocolVersion,
-				Action:   actionPtr(ActionRespond),
+				Action:   ActionRespond,
 				Reason:   "",
 				Response: &ResponseMutation{StatusCode: &status},
 			},
@@ -675,16 +422,14 @@ func TestDecisionValidateAcceptsPhaseContracts(t *testing.T) {
 			name:  "response no-op",
 			phase: PhaseResponse,
 			decision: Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
+				Action: ActionContinue,
 			},
 		},
 		{
 			name:  "response mutation",
 			phase: PhaseResponse,
 			decision: Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
+				Action: ActionContinue,
 				Response: &ResponseMutation{
 					StatusCode: &status,
 					Headers:    []HeaderMutation{{Operation: HeaderSet, Name: "x-reviewed", Value: &headerValue}},
@@ -720,27 +465,20 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 		{
 			name:     "unknown phase",
 			phase:    Phase("trailers"),
-			decision: Decision{Version: ProtocolVersion, Action: actionPtr(ActionContinue)},
+			decision: Decision{Action: ActionContinue},
 			wantErr:  "phase",
-		},
-		{
-			name:     "wrong version",
-			phase:    PhaseRequest,
-			decision: Decision{Version: "v2", Action: actionPtr(ActionContinue)},
-			wantErr:  "version",
 		},
 		{
 			name:     "unknown action",
 			phase:    PhaseRequest,
-			decision: Decision{Version: ProtocolVersion, Action: actionPtr(Action("allow"))},
+			decision: Decision{Action: Action("allow")},
 			wantErr:  "action",
 		},
 		{
 			name:  "response object on request continue",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
+				Action: ActionContinue,
 				Response: &ResponseMutation{
 					StatusCode: &statusOK,
 				},
@@ -751,8 +489,7 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 			name:  "request object on response continue",
 			phase: PhaseResponse,
 			decision: Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
+				Action:  ActionContinue,
 				Request: &RequestMutation{},
 			},
 			wantErr: "request",
@@ -760,21 +497,20 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 		{
 			name:     "respond without response",
 			phase:    PhaseRequest,
-			decision: Decision{Version: ProtocolVersion, Action: actionPtr(ActionRespond)},
+			decision: Decision{Action: ActionRespond},
 			wantErr:  "response",
 		},
 		{
 			name:     "response-phase respond without response",
 			phase:    PhaseResponse,
-			decision: Decision{Version: ProtocolVersion, Action: actionPtr(ActionRespond)},
+			decision: Decision{Action: ActionRespond},
 			wantErr:  "response",
 		},
 		{
 			name:  "respond without status",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version:  ProtocolVersion,
-				Action:   actionPtr(ActionRespond),
+				Action:   ActionRespond,
 				Response: &ResponseMutation{},
 			},
 			wantErr: "status",
@@ -783,8 +519,7 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 			name:  "response-phase respond without status",
 			phase: PhaseResponse,
 			decision: Decision{
-				Version:  ProtocolVersion,
-				Action:   actionPtr(ActionRespond),
+				Action:   ActionRespond,
 				Response: &ResponseMutation{},
 			},
 			wantErr: "status",
@@ -793,8 +528,7 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 			name:  "respond with request mutation",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version:  ProtocolVersion,
-				Action:   actionPtr(ActionRespond),
+				Action:   ActionRespond,
 				Request:  &RequestMutation{},
 				Response: &ResponseMutation{StatusCode: &statusOK},
 			},
@@ -804,8 +538,7 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 			name:  "response-phase respond with request mutation",
 			phase: PhaseResponse,
 			decision: Decision{
-				Version:  ProtocolVersion,
-				Action:   actionPtr(ActionRespond),
+				Action:   ActionRespond,
 				Request:  &RequestMutation{},
 				Response: &ResponseMutation{StatusCode: &statusOK},
 			},
@@ -815,9 +548,8 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 			name:  "request-phase continue with reason",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
-				Reason:  "just so you know",
+				Action: ActionContinue,
+				Reason: "just so you know",
 			},
 			wantErr: "reason",
 		},
@@ -825,9 +557,8 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 			name:  "response-phase continue with reason",
 			phase: PhaseResponse,
 			decision: Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
-				Reason:  "just so you know",
+				Action: ActionContinue,
+				Reason: "just so you know",
 			},
 			wantErr: "reason",
 		},
@@ -835,8 +566,7 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 			name:  "reason over the byte cap",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version:  ProtocolVersion,
-				Action:   actionPtr(ActionRespond),
+				Action:   ActionRespond,
 				Reason:   strings.Repeat("a", 257),
 				Response: &ResponseMutation{StatusCode: &statusOK},
 			},
@@ -846,8 +576,7 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 			name:  "reason with a control byte",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version:  ProtocolVersion,
-				Action:   actionPtr(ActionRespond),
+				Action:   ActionRespond,
 				Reason:   "blocked\nby policy",
 				Response: &ResponseMutation{StatusCode: &statusOK},
 			},
@@ -857,8 +586,7 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 			name:  "reason with delete",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version:  ProtocolVersion,
-				Action:   actionPtr(ActionRespond),
+				Action:   ActionRespond,
 				Reason:   "blocked\x7fby policy",
 				Response: &ResponseMutation{StatusCode: &statusOK},
 			},
@@ -868,8 +596,7 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 			name:  "reason not valid utf8",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version:  ProtocolVersion,
-				Action:   actionPtr(ActionRespond),
+				Action:   ActionRespond,
 				Reason:   nonUTF8,
 				Response: &ResponseMutation{StatusCode: &statusOK},
 			},
@@ -879,8 +606,7 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 			name:  "status below final response range",
 			phase: PhaseResponse,
 			decision: Decision{
-				Version:  ProtocolVersion,
-				Action:   actionPtr(ActionContinue),
+				Action:   ActionContinue,
 				Response: &ResponseMutation{StatusCode: &statusLow},
 			},
 			wantErr: "status",
@@ -889,8 +615,7 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 			name:  "status above response range",
 			phase: PhaseResponse,
 			decision: Decision{
-				Version:  ProtocolVersion,
-				Action:   actionPtr(ActionContinue),
+				Action:   ActionContinue,
 				Response: &ResponseMutation{StatusCode: &statusHigh},
 			},
 			wantErr: "status",
@@ -899,8 +624,7 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 			name:  "invalid header name",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
+				Action: ActionContinue,
 				Request: &RequestMutation{Headers: []HeaderMutation{{
 					Operation: HeaderSet,
 					Name:      "bad header",
@@ -913,8 +637,7 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 			name:  "pseudo header",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
+				Action: ActionContinue,
 				Request: &RequestMutation{Headers: []HeaderMutation{{
 					Operation: HeaderSet,
 					Name:      ":path",
@@ -927,8 +650,7 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 			name:  "host header",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
+				Action: ActionContinue,
 				Request: &RequestMutation{Headers: []HeaderMutation{{
 					Operation: HeaderSet,
 					Name:      "Host",
@@ -941,8 +663,7 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 			name:  "unknown header operation",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
+				Action: ActionContinue,
 				Request: &RequestMutation{Headers: []HeaderMutation{{
 					Operation: HeaderOperation("replace"),
 					Name:      "x-a",
@@ -955,8 +676,7 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 			name:  "set without value",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
+				Action: ActionContinue,
 				Request: &RequestMutation{Headers: []HeaderMutation{{
 					Operation: HeaderSet,
 					Name:      "x-a",
@@ -968,8 +688,7 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 			name:  "remove with value",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
+				Action: ActionContinue,
 				Request: &RequestMutation{Headers: []HeaderMutation{{
 					Operation: HeaderRemove,
 					Name:      "x-a",
@@ -982,8 +701,7 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 			name:  "invalid header value",
 			phase: PhaseRequest,
 			decision: Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
+				Action: ActionContinue,
 				Request: &RequestMutation{Headers: []HeaderMutation{{
 					Operation: HeaderSet,
 					Name:      "x-a",
@@ -991,26 +709,6 @@ func TestDecisionValidateRejectsInvalidContract(t *testing.T) {
 				}}},
 			},
 			wantErr: "header value",
-		},
-		{
-			name:  "non utf8 request replacement",
-			phase: PhaseRequest,
-			decision: Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
-				Request: &RequestMutation{Body: &nonUTF8},
-			},
-			wantErr: "utf-8",
-		},
-		{
-			name:  "non utf8 response replacement",
-			phase: PhaseResponse,
-			decision: Decision{
-				Version:  ProtocolVersion,
-				Action:   actionPtr(ActionContinue),
-				Response: &ResponseMutation{Body: &nonUTF8},
-			},
-			wantErr: "utf-8",
 		},
 	}
 
@@ -1058,8 +756,7 @@ func TestDecisionValidateRejectsForbiddenHeaderNames(t *testing.T) {
 				mutation.Value = &value
 			}
 			decision := Decision{
-				Version: ProtocolVersion,
-				Action:  actionPtr(ActionContinue),
+				Action:  ActionContinue,
 				Request: &RequestMutation{Headers: []HeaderMutation{mutation}},
 			}
 			err := decision.Validate(PhaseRequest)
@@ -1095,8 +792,7 @@ func TestDecisionValidateRejectsRemovalsOnLocalResponses(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decision := Decision{
-				Version:  ProtocolVersion,
-				Action:   actionPtr(ActionRespond),
+				Action:   ActionRespond,
 				Response: &ResponseMutation{StatusCode: &status, Headers: []HeaderMutation{removal}},
 			}
 			err := decision.Validate(tc.phase)
@@ -1114,8 +810,7 @@ func TestDecisionValidateRejectsRemovalsOnLocalResponses(t *testing.T) {
 
 	t.Run("response-phase continue keeps removals", func(t *testing.T) {
 		decision := Decision{
-			Version:  ProtocolVersion,
-			Action:   actionPtr(ActionContinue),
+			Action:   ActionContinue,
 			Response: &ResponseMutation{Headers: []HeaderMutation{removal}},
 		}
 		if err := decision.Validate(PhaseResponse); err != nil {

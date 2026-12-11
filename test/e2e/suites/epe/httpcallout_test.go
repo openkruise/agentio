@@ -78,9 +78,9 @@ func TestHTTPCalloutFixture(t *testing.T) {
 	for _, phase := range []string{"request", "response"} {
 		for _, mode := range []string{"continue", "mutate", "respond", "status", "malformed", "oversize", "delay"} {
 			t.Run(phase+"/"+mode, func(t *testing.T) {
-				payload := `{"version":"0.1","phase":"request","request":{"method":"POST","body":"original"}}`
+				payload := `{"request":{"method":"POST","bodyBase64":"b3JpZ2luYWw="}}`
 				if phase == "response" {
-					payload = `{"version":"0.1","phase":"response","request":{"method":"POST"},"response":{"statusCode":200,"body":"original"}}`
+					payload = `{"response":{"statusCode":200,"bodyBase64":"b3JpZ2luYWw="}}`
 				}
 				path, status := "/"+mode, 200
 				if mode == "delay" {
@@ -107,15 +107,15 @@ func TestHTTPCalloutFixture(t *testing.T) {
 					}
 					return
 				}
-				want := `{"version":"0.1"}`
+				want := `{"action":"continue"}`
 				if mode == "mutate" {
 					want = fmt.Sprintf(
-						`{"version":"0.1",%q:{"headers":[{"operation":"set","name":"x-callout-verdict","value":"clean"}],"body":"changed by callout"}}`,
+						`{"action":"continue",%q:{"headers":[{"operation":"set","name":"x-callout-verdict","value":"clean"}],"bodyBase64":"Y2hhbmdlZCBieSBjYWxsb3V0"}}`,
 						phase,
 					)
 				}
 				if mode == "respond" {
-					want = `{"version":"0.1","action":"respond","response":{"statusCode":403,"body":"blocked by callout"}}`
+					want = `{"action":"respond","response":{"statusCode":403,"bodyBase64":"YmxvY2tlZCBieSBjYWxsb3V0"}}`
 				}
 				var actual, expected any
 				if err := json.Unmarshal([]byte(body), &actual); err != nil {

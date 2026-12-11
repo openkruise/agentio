@@ -16,11 +16,11 @@ The shared decoder warns about unknown fields and rejects invalid enum names, du
 
 Environment defaults use the ordinary name `agentio-default-credential-provider`, which ConfigMaps may redefine. Adding only HTTPCallout providers preserves this credential provider and its default selection. No environment provider is generated when `IDENTITY_PROVIDER_URL` is empty. Omitting `defaultProviders` inherits the lower layer's selection; `defaultProviders: {credentialProvider: ""}` (or `defaultProviders: {}`) clears it. A missing or wrong-type selected default fails at call time; there is no fallback to another provider. TLS material or call failures likewise do not change the selected provider.
 
-An `httpCallout` provider owns its URL, timeout, TLS settings, protocol selection and connection pool. The HTTPCallout client implements the Invocation/Decision protocol and enforces the process-wide `HTTP_CALLOUT_MAX_RESPONSE_BYTES` response limit (default 1 MiB). Configure audit webhooks in the SecurityProfile audit actions.
+An `httpCallout` provider owns its URL, timeout, TLS settings, protocol selection and connection pool. EPE posts one JSON `Invocation` per enabled direction and expects HTTP 200 with a JSON `Decision`. The process-wide `HTTP_CALLOUT_MAX_RESPONSE_BYTES` limit applies to each encoded decision (default 1 MiB). Configure audit webhooks in the SecurityProfile audit actions.
 
 ## HTTPCallout transport
 
-For a runnable server, wire examples and EPE integration, see [Develop an HTTPCallout server](../development/httpcallout-server.md).
+See the [HTTPCallout API reference](httpcallout-api.md) for the webhook messages and [Develop an HTTPCallout server](../development/httpcallout-server.md) for a runnable server and integration steps.
 
 Protocol selection is separate from HTTP/2 tuning:
 
@@ -339,7 +339,7 @@ Invalid TLS flag combinations, unreadable initial certificate/key files, or an i
 
 The cache environment variables configure every credential provider, whether registered by the environment defaults or AgentioConfig. Providers retain independent caches with the same limits. Cache settings are read at startup and require a restart to change; they are not part of AgentioConfig.
 
-`HTTP_CALLOUT_MAX_RESPONSE_BYTES` bounds the Decision response read by each HTTPCallout client. It defaults to `1048576` bytes (1 MiB); non-positive or invalid values use that default. The client reads the setting once at initialization, so changing it in a deployment requires restarting EPE. It does not affect credential lookups or the rule's `maxBodyBytes` disclosure limit. Each SecurityProfile callout uses this client limit.
+`HTTP_CALLOUT_MAX_RESPONSE_BYTES` bounds the Decision response read by each HTTPCallout client. It defaults to `1048576` bytes (1 MiB). Non-positive or invalid values use that default. The client reads the setting once at initialization, so changing it in a deployment requires restarting EPE. To limit the body sent to the webhook, use `request.body.maxBytes` or `response.body.maxBytes` in the [HTTPCallout action](security-profile.md#http-callouts).
 
 EPE shares `agentiod`'s Kubernetes client limits: `AGENTIO_KUBERNETES_API_QPS=80` and `AGENTIO_KUBERNETES_API_BURST=160`. These limits also apply to synchronous Sandbox metadata lookups. Ordinary workloads without a matching Sandbox still require an API lookup on each request; size these limits for that traffic. Workload SecurityProfile bindings do not remove the separate Sandbox metadata lookup.
 

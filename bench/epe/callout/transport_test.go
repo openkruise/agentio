@@ -191,7 +191,7 @@ func TestCalloutHTTPProtocols(t *testing.T) {
 			if *calloutHTTP2 {
 				wantProtocol = 2
 			}
-			payload := `{"version":"0.1","phase":"request","request":{"method":"POST"}}`
+			payload := `{"request":{"method":"POST"}}`
 			for _, path := range []string{"/continue", "/reset", "/continue"} {
 				resp, err := client.Post(endpoint.URL+path, "application/json", strings.NewReader(payload))
 				if path == "/reset" {

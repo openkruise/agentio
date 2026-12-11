@@ -145,7 +145,7 @@ func TestReadBody_Framing(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := readBody(nil, tc.body).status; got != tc.want {
+			if got := readBody("", tc.body).status; got != tc.want {
 				t.Errorf("readBody(%q).status = %v, want %v", tc.body, got, tc.want)
 			}
 		})

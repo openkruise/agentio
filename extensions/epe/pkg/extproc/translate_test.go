@@ -154,8 +154,7 @@ func TestTranslate_BlockedResponseBodyUsesReplyAndDiscardsMutations(t *testing.T
 }
 
 // Envoy applies ImmediateResponse.Headers as a HeaderMutation to the response
-// it synthesizes, so each op kind must survive the crossing intact — an
-// unset AppendAction would silently append where the filter asked to overwrite.
+// it synthesizes, so the append wrapper must survive translation for repeated values.
 func TestTranslate_ImmediateReplyRendersHeaderOpsInOrder(t *testing.T) {
 	response := immediateFromReply(filter.Reply{
 		Status: 403,
@@ -185,6 +184,9 @@ func TestTranslate_ImmediateReplyRendersHeaderOpsInOrder(t *testing.T) {
 		if got.GetHeader().GetKey() != want.name || string(got.GetHeader().GetRawValue()) != want.value {
 			t.Errorf("SetHeaders[%d] = %s: %q, want %s: %q", i,
 				got.GetHeader().GetKey(), got.GetHeader().GetRawValue(), want.name, want.value)
+		}
+		if got.GetAppend().GetValue() != (want.action == corev3.HeaderValueOption_APPEND_IF_EXISTS_OR_ADD) {
+			t.Errorf("SetHeaders[%d] append = %v", i, got.GetAppend())
 		}
 		if got.GetAppendAction() != want.action {
 			t.Errorf("SetHeaders[%d] AppendAction = %v, want %v", i, got.GetAppendAction(), want.action)
