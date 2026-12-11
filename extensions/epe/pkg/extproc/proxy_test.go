@@ -52,6 +52,10 @@ func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	secondProxy, err := regs[1].Parse(json.RawMessage(`{"url":"https://second.example:443"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, action := range []string{"allow", "deny"} {
 		t.Run(action, func(t *testing.T) {
 			before := calls.Load()
@@ -64,7 +68,7 @@ func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 				t.Fatal(err)
 			}
 			eng := engine.NewEngine(regs, 0)
-			units := []filter.Unit{{Cfgs: []any{nil, cfg}}, {Cfgs: []any{mcp, nil}}}
+			units := []filter.Unit{{Cfgs: []any{nil, cfg}}, {Cfgs: []any{mcp, secondProxy}}}
 			headers := makeRequestHeaders("203.0.113.10:80", "/tools", "POST")
 			headers.Headers.Headers = append(headers.Headers.Headers,
 				&corev3.HeaderValue{Key: ":scheme", RawValue: []byte("http")},
@@ -75,7 +79,7 @@ func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 			st := &filter.Stream{RequestContext: filter.RequestContext{Request: request}}
 			st.Caller.Subject.Workload.UID = "workload"
 			h, err := eng.EvalRequestHeaders(t.Context(), st, units)
-			if err != nil || !h.NeedsBody() {
+			if err != nil || !h.NeedsBody() || h.Route == nil || h.Route.Proxy == nil || h.Route.Proxy.Endpoint != cfg {
 				t.Fatalf("headers=%+v err=%v", h, err)
 			}
 			server := NewServer(ServerDeps{AuthorizeRequest: egressauthz.NewAggregate(dns.NewClient(nil, 0)).Authorize})
@@ -96,7 +100,7 @@ func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 			}
 			response = translateRequestBodyResult(b, st.Caller)[0]
 			if action == "deny" {
-				if response.GetImmediateResponse().GetStatus().GetCode() != 403 ||
+				if b.Route != nil || response.GetImmediateResponse().GetStatus().GetCode() != 403 ||
 					response.GetDynamicMetadata() != nil ||
 					calls.Load() != before {
 					t.Fatalf("body deny reached upstream: %v", response)
@@ -222,14 +226,26 @@ func TestFinalProxyVerdictUsesTheAuthorizedOriginAndSelectedEndpoint(t *testing.
 	}
 }
 
-func TestProxyVerdictRequiresWorkloadIdentity(t *testing.T) {
-	route := &filter.RouteMutation{Proxy: &filter.ProxySelection{
-		Endpoint:        upstreamproxy.Endpoint{Host: "proxy.example", Port: 80},
-		OriginAuthority: "origin.example:443",
-	}}
-	response := applyRouteMutation(defaultPassThrough[0], route, filter.CallerContext{})
-	if response.GetImmediateResponse().GetStatus().GetCode() != 503 || response.GetDynamicMetadata() != nil {
-		t.Fatalf("proxy verdict without a workload: %v", response)
+func TestProxyVerdictRequiresWorkloadIdentityAndOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		uid    string
+		origin string
+	}{
+		{"missing workload", "", "origin.example:443"},
+		{"missing origin", "workload", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			route := &filter.RouteMutation{Proxy: &filter.ProxySelection{
+				Endpoint:        upstreamproxy.Endpoint{Host: "proxy.example", Port: 80},
+				OriginAuthority: tc.origin,
+			}}
+			caller := filter.CallerContext{Subject: subject.Subject{Workload: subject.Workload{UID: tc.uid}}}
+			response := applyRouteMutation(defaultPassThrough[0], route, caller)
+			if response.GetImmediateResponse().GetStatus().GetCode() != 503 || response.GetDynamicMetadata() != nil {
+				t.Fatalf("unexpected proxy verdict: %v", response)
+			}
+		})
 	}
 }
 

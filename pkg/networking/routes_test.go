@@ -31,16 +31,19 @@ import (
 	"github.com/openkruise/agentio/pkg/model"
 )
 
-func TestForwardRoutesDoNotEmitRequestPolicyOverrides(t *testing.T) {
-	b := &resourceBuilder{}
-	for _, name := range []string{HTTPForwardProxy, TLSConnectOriginate} {
-		route := b.buildForwardRoute(name, &configv1.EgressGateway{})
-		for _, filter := range []string{"agentio.proxy.protocol", "agentio.request_policy", "agentio.request_policy_store"} {
-			if route.TypedPerFilterConfig[filter] != nil {
-				t.Fatalf("%s unexpectedly overrides %s", name, filter)
-			}
+// ordinaryRoutes returns the CONNECT and direct forwarding routes.
+func ordinaryRoutes(host *routev3.VirtualHost) []*routev3.Route {
+	result := make([]*routev3.Route, 0, len(host.Routes))
+	for _, r := range host.Routes {
+		switch r.GetRoute().GetCluster() {
+		case UpstreamProxyHTTP, UpstreamProxyHTTPS, UpstreamProxyTunnel:
+			continue
+		}
+		if r.GetName() != "invalid-proxy" {
+			result = append(result, r)
 		}
 	}
+	return result
 }
 
 func TestProxyRoutesPreserveHostAndFallbackTimeouts(t *testing.T) {

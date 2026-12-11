@@ -294,26 +294,6 @@ mod tests {
     };
 
     #[test]
-    fn http_json_is_not_parsed_by_porter() {
-        let profile = SecurityProfileView::compile(SecurityProfile {
-            name: "policy".into(),
-            uid: "uid".into(),
-            policy_json: b"not HTTP JSON".to_vec(),
-            tcp_policy: Some(Default::default()),
-            ..Default::default()
-        })
-        .unwrap();
-        assert_eq!(profile.uid, "uid");
-        assert!(profile.rules.is_empty());
-        let Some(Kind::StructValue(value)) = profile.project_connection().kind else {
-            panic!("expected object")
-        };
-        for field in ["proxyManaged", "proxySniMatches", "proxyOutlets"] {
-            assert!(!value.fields.contains_key(field));
-        }
-    }
-
-    #[test]
     fn sni_projection_preserves_action_order_and_ports() {
         let policy = SniTrafficPolicy {
             rules: vec![
@@ -341,6 +321,7 @@ mod tests {
         };
         let profile = SecurityProfileView::compile(SecurityProfile {
             uid: "uid".into(),
+            policy_json: b"not HTTP JSON".to_vec(),
             sni_policy: Some(policy),
             tcp_policy: Some(Default::default()),
             ..Default::default()

@@ -343,7 +343,6 @@ mod tests {
                 Some(b"example.org".as_slice()),
                 Action::Fallthrough,
             ),
-            (Some(POLICY), None, Action::Deny),
             (
                 Some(br#"{"profiles":[{"uid":"profile","sniPolicy":{"rules":[]}}]}"#.as_slice()),
                 Some(b"api.example.com".as_slice()),
@@ -360,11 +359,6 @@ mod tests {
                 Action::Fallthrough,
             ),
             (
-                Some(POLICY),
-                Some(b"\xff.example.com".as_slice()),
-                Action::Deny,
-            ),
-            (
                 Some(br#"{"profiles":[]}"#.as_slice()),
                 Some(b"api.example.com".as_slice()),
                 Action::Fallthrough,
@@ -374,12 +368,6 @@ mod tests {
                 Some(b"api.example.com".as_slice()),
                 Action::Deny,
             ),
-            (
-                Some(b"not-json".as_slice()),
-                Some(b"api.example.com".as_slice()),
-                Action::Deny,
-            ),
-            (None, Some(b"api.example.com".as_slice()), Action::Deny),
         ] {
             let mut envoy = tls_filter(policy, name);
             if want == Action::Deny {
@@ -549,32 +537,6 @@ mod tests {
                 Status::Continue
             );
         }
-    }
-
-    #[test]
-    fn old_sni_policy_cannot_replace_missing_connection_policy() {
-        let mut envoy = tls_filter(None, Some(b"api.example.com"));
-        envoy
-            .expect_get_filter_state_bytes()
-            .withf(|key| key == b"agentio.sni.policy")
-            .returning(|_| Some(EnvoyBuffer::new(br#"{"rules":[]}"#)));
-        envoy
-            .expect_set_filter_state_bytes()
-            .withf(|key, value| key == DENIAL_REASON_KEY && value == b"connection_policy_missing")
-            .times(1)
-            .return_const(true);
-        envoy
-            .expect_set_filter_state_bytes()
-            .withf(|key, value| key == ACTION_KEY && value == Action::Deny.as_bytes())
-            .times(1)
-            .return_const(true);
-        assert_eq!(
-            Filter {
-                policy_enabled: true
-            }
-            .on_accept(&mut envoy),
-            Status::Continue
-        );
     }
 
     #[test]

@@ -243,6 +243,9 @@ func TestSupportedGatewayRuntimeInvariants(t *testing.T) {
 		if got := httpFilterNames(manager); !equalStrings(got, want) {
 			t.Errorf("listener %s HTTP filter order = %v, want %v", listenerName, got, want)
 		}
+		if absolute := manager.GetHttpProtocolOptions().GetAllowAbsoluteUrl(); absolute != nil && !absolute.GetValue() {
+			t.Errorf("listener %s rejects absolute-form", listenerName)
+		}
 	}
 
 	connect := listeners[ConnectTerminate]
@@ -318,12 +321,12 @@ func TestSupportedGatewayRuntimeInvariants(t *testing.T) {
 	}{
 		{
 			"MainForward HTTP/1.1",
-			ordinaryHTTPAction(forwardApp.GetMatcherTree().GetExactMatchMap().GetMap()["'http/1.1'"]),
+			forwardApp.GetMatcherTree().GetExactMatchMap().GetMap()["'http/1.1'"].GetAction().GetName(),
 			forwardHTTPChain,
 		},
 		{
 			"MainForward h2c",
-			ordinaryHTTPAction(forwardApp.GetMatcherTree().GetExactMatchMap().GetMap()["'h2c'"]),
+			forwardApp.GetMatcherTree().GetExactMatchMap().GetMap()["'h2c'"].GetAction().GetName(),
 			forwardHTTPChain,
 		},
 		{"MainForward TCP fallback", forwardApp.GetOnNoMatch().GetAction().GetName(), forwardTCPChain},
@@ -372,7 +375,7 @@ func TestSupportedGatewayRuntimeInvariants(t *testing.T) {
 			want string
 		}{
 			"MainInternal HTTP/1.1",
-			ordinaryHTTPAction(internalApp.GetMatcherTree().GetExactMatchMap().GetMap()["'http/1.1'"]),
+			internalApp.GetMatcherTree().GetExactMatchMap().GetMap()["'http/1.1'"].GetAction().GetName(),
 			forwardHTTPChain,
 		},
 		struct {
@@ -381,7 +384,7 @@ func TestSupportedGatewayRuntimeInvariants(t *testing.T) {
 			want string
 		}{
 			"MainInternal h2c",
-			ordinaryHTTPAction(internalApp.GetMatcherTree().GetExactMatchMap().GetMap()["'h2c'"]),
+			internalApp.GetMatcherTree().GetExactMatchMap().GetMap()["'h2c'"].GetAction().GetName(),
 			forwardHTTPChain,
 		},
 		struct {

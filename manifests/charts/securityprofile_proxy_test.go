@@ -26,7 +26,6 @@ import (
 	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"sigs.k8s.io/yaml"
 
-	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/policy"
 )
 
@@ -35,9 +34,6 @@ import (
 // CEL evaluation here is not a live API Server installation/admission test.
 func TestSourceProxyAdmissionAndConsumerValidation(t *testing.T) {
 	directory := filepath.Join("agentio", "crds")
-	oldSNI := features.EnableSNITrafficPolicy
-	features.EnableSNITrafficPolicy = true
-	t.Cleanup(func() { features.EnableSNITrafficPolicy = oldSNI })
 	environment, err := cel.NewEnv(cel.Variable("self", cel.DynType))
 	if err != nil {
 		t.Fatal(err)

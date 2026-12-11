@@ -38,7 +38,7 @@ import (
 )
 
 // This tests Envoy's BUFFERED ext_proc ordering with the real EPE and the Envoy policy filter.
-func TestEnvoyProxyGateWaitsForBody(t *testing.T) {
+func TestEnvoyBufferedEPEForwarding(t *testing.T) {
 	binary := os.Getenv("AGENTIO_TEST_ENVOY_BINARY")
 	library := os.Getenv("AGENTIO_TEST_CONNECTION_POLICY_LIBRARY")
 	if binary == "" || library == "" {
@@ -119,7 +119,7 @@ func TestEnvoyProxyGateWaitsForBody(t *testing.T) {
 			}
 			manager := map[string]any{
 				"@type":       "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
-				"stat_prefix": "proxy-gate",
+				"stat_prefix": "buffered-epe",
 				"route_config": map[string]any{
 					"name": "gate",
 					"virtual_hosts": []any{
@@ -156,9 +156,6 @@ func TestEnvoyProxyGateWaitsForBody(t *testing.T) {
 								"filter_state['agentio.workload.namespace']",
 								"filter_state['agentio.workload.name']",
 								"filter_state['agentio.workload.uid']",
-							},
-							"metadata_options": map[string]any{
-								"receiving_namespaces": map[string]any{"untyped": []string{"agentio.proxy"}},
 							},
 							"processing_mode": map[string]any{
 								"request_header_mode":  "SEND",
@@ -276,7 +273,6 @@ func TestEnvoyProxyGateWaitsForBody(t *testing.T) {
 			}
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Mcp-Protocol-Version", "2025-06-18")
-			req.Header.Set("agentio.proxy.outcome", "direct")
 			response, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
 			if err != nil {
 				t.Fatal(err)

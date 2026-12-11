@@ -20,8 +20,6 @@ import (
 	"encoding/json"
 	"strings"
 
-	agents "github.com/openkruise/agents-api/agents/v1alpha1"
-
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
@@ -53,10 +51,12 @@ func Definition() filter.Definition {
 			return &Filter{endpoint: c.Cfg}
 		},
 	}, func(raw json.RawMessage) (upstreamproxy.Endpoint, error) {
-		var action agents.ProxyAction
-		if err := json.Unmarshal(raw, &action); err != nil {
+		var spec struct {
+			URL string `json:"url"`
+		}
+		if err := json.Unmarshal(raw, &spec); err != nil {
 			return upstreamproxy.Endpoint{}, err
 		}
-		return upstreamproxy.Parse(action.URL)
+		return upstreamproxy.Parse(spec.URL)
 	})
 }

@@ -28,6 +28,10 @@ const (
 )
 
 func (b *resourceBuilder) tcpPolicyFilter(mode tcpDestinationMode) *listenerv3.Filter {
+	if filter := b.tcpPolicyFilters[mode]; filter != nil {
+		return filter
+	}
+
 	denied := make([]any, 0)
 	for _, cidr := range b.egressAuthorization.EffectiveDeniedCIDRs() {
 		denied = append(denied, cidr)
@@ -39,7 +43,7 @@ func (b *resourceBuilder) tcpPolicyFilter(mode tcpDestinationMode) *listenerv3.F
 	if mode != tcpOriginalDst {
 		settings["dns"] = b.rustDNSSettings()
 	}
-	return networkFilter("agentio.tcp_policy", b.pack(&udpatypev1.TypedStruct{
+	filter := networkFilter("agentio.tcp_policy", b.pack(&udpatypev1.TypedStruct{
 		TypeUrl: "type.googleapis.com/envoy.extensions.filters.network.dynamic_modules.v3.DynamicModuleNetworkFilter",
 		Value: b.structure(map[string]any{
 			"dynamic_module_config": egressModuleConfig(),
@@ -50,4 +54,9 @@ func (b *resourceBuilder) tcpPolicyFilter(mode tcpDestinationMode) *listenerv3.F
 			},
 		}),
 	}))
+	if b.tcpPolicyFilters == nil {
+		b.tcpPolicyFilters = make(map[tcpDestinationMode]*listenerv3.Filter)
+	}
+	b.tcpPolicyFilters[mode] = filter
+	return filter
 }

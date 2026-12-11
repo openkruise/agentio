@@ -323,7 +323,6 @@ mod tests {
                     .expect_get_most_specific_route_config()
                     .returning_st(move || Some(config.clone()));
                 envoy.expect_get_filter_state_bytes().returning(|_| None);
-                envoy.expect_get_metadata_string().returning(|_, _, _| None);
                 envoy
                     .expect_get_request_header_value()
                     .returning(move |key| {

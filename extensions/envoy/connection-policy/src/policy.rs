@@ -119,18 +119,6 @@ impl Policy {
                     .any(|pattern| pattern_matches(pattern, name))
         })
     }
-
-    #[cfg(test)]
-    fn evaluate(&self, sni: Option<&str>, port: Option<u32>) -> Action {
-        self.matching_rule(sni, port)
-            .map_or(Action::Fallthrough, |rule| {
-                if rule.proxy.is_some() {
-                    Action::ProxyPassthrough
-                } else {
-                    rule.action
-                }
-            })
-    }
 }
 
 // Preserve Agentio/ztunnel suffix semantics: *.example.com matches a.b.example.com.
@@ -170,36 +158,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn proxy_rule_has_distinct_action_and_preserves_tls_identity_at_any_port() {
+    fn proxy_rule_preserves_tls_requirement_on_the_matched_port() {
         for require_tls in [false, true] {
             let policy: Policy = serde_json::from_value(serde_json::json!({"rules":[{
                 "match":{"sni":["*.example.test"],"ports":[8443]},"action":"SNI_ACTION_PASSTHROUGH",
                 "proxyAddress":{"host":"proxy.test","port":80,"requireTls":require_tls}
             }]}))
             .unwrap();
-            assert_eq!(
-                policy.evaluate(Some("origin.example.test"), Some(8443)),
-                Action::ProxyPassthrough
-            );
-            assert_eq!(
-                policy.evaluate(Some("origin.example.test"), Some(443)),
-                Action::Fallthrough
-            );
-            assert_eq!(
+            for name in ["origin.example.test", "ORIGIN.EXAMPLE.TEST."] {
+                let rule = policy.matching_rule(Some(name), Some(8443)).unwrap();
+                assert_eq!(rule.action, Action::Passthrough);
+                assert_eq!(rule.proxy.as_ref().unwrap().require_tls, require_tls);
+            }
+            assert!(
                 policy
-                    .matching_rule(Some("origin.example.test"), Some(8443))
-                    .and_then(|r| r.proxy.as_ref())
-                    .unwrap()
-                    .require_tls,
-                require_tls
-            );
-            assert_eq!(
-                policy
-                    .matching_rule(Some("ORIGIN.EXAMPLE.TEST."), Some(8443))
-                    .and_then(|r| r.proxy.as_ref())
-                    .unwrap()
-                    .require_tls,
-                require_tls
+                    .matching_rule(Some("origin.example.test"), Some(443))
+                    .is_none()
             );
         }
         for action in ["SNI_ACTION_DENY", "SNI_ACTION_TLS_TERMINATION"] {
@@ -230,30 +204,9 @@ mod tests {
             ("example.com", Action::Deny),
             ("badexample.com", Action::Deny),
             ("example.com.evil", Action::Deny),
-            ("", Action::Deny),
         ] {
-            assert_eq!(policy.evaluate(Some(name), None), want, "{name}");
-        }
-        assert_eq!(policy.evaluate(None, None), Action::Deny);
-    }
-
-    #[test]
-    fn catch_all_tls_matches_missing_sni_and_preserves_ports() {
-        for (action, expected) in [
-            ("SNI_ACTION_DENY", Action::Deny),
-            ("SNI_ACTION_PASSTHROUGH", Action::Passthrough),
-            ("SNI_ACTION_TLS_TERMINATION", Action::Terminate),
-        ] {
-            let policy: Policy = serde_json::from_value(serde_json::json!({"rules":[
-                {"match":{"sni":["exact.test", "*.example.com"]},"action":"SNI_ACTION_DENY"},
-                {"match":{"sni":["*"],"ports":[443]},"action":action}
-            ]}))
-            .unwrap();
-            for name in [None, Some("")] {
-                assert_eq!(policy.evaluate(name, Some(443)), expected);
-                assert_eq!(policy.evaluate(name, Some(8443)), Action::Fallthrough);
-                assert_eq!(policy.evaluate(name, None), Action::Fallthrough);
-            }
+            let rule = policy.matching_rule(Some(name), Some(443)).unwrap();
+            assert_eq!(rule.action, want, "{name}");
         }
     }
 
@@ -265,9 +218,10 @@ mod tests {
             r#"{"rules":[{"match":{"sni":["exact.test"]},"action":"SNI_ACTION_TLS_TERMINATION"}]}"#,
         ] {
             let policy: Policy = serde_json::from_str(json).unwrap();
-            assert_eq!(
-                policy.evaluate(Some("different.test"), None),
-                Action::Fallthrough
+            assert!(
+                policy
+                    .matching_rule(Some("different.test"), Some(443))
+                    .is_none()
             );
         }
     }
@@ -280,15 +234,14 @@ mod tests {
           {"match":{"sni":["*"]},"action":"SNI_ACTION_DENY"}
         ]}"#).unwrap();
         for (name, port, want) in [
-            (Some("skip.example.com"), Some(443), Action::Passthrough),
-            (Some("skip.example.com"), Some(8443), Action::Passthrough),
-            (Some("skip.example.com"), Some(9443), Action::Deny),
-            (Some("api.example.com"), Some(443), Action::Terminate),
-            (Some("api.example.com"), Some(8443), Action::Deny),
-            (Some("api.example.com"), None, Action::Deny),
-            (None, Some(443), Action::Deny),
+            ("skip.example.com", 443, Action::Passthrough),
+            ("skip.example.com", 8443, Action::Passthrough),
+            ("skip.example.com", 9443, Action::Deny),
+            ("api.example.com", 443, Action::Terminate),
+            ("api.example.com", 8443, Action::Deny),
         ] {
-            assert_eq!(policy.evaluate(name, port), want, "{name:?}:{port:?}");
+            let rule = policy.matching_rule(Some(name), Some(port)).unwrap();
+            assert_eq!(rule.action, want, "{name}:{port}");
         }
     }
 

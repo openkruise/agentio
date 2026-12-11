@@ -587,12 +587,9 @@ func (w *requestWalk) streamView() (*filter.Stream, error) {
 	w.viewed = len(w.pending)
 	if w.view == nil || route != w.route {
 		w.view = w.st
-		if route != nil && (route.Upstream != nil || route.Proxy != nil) {
+		if route != nil && route.Upstream != nil {
 			view := *w.st
-			if route.Upstream != nil {
-				view.Upstream = route.Upstream
-			}
-			view.Proxy = route.Proxy
+			view.Upstream = route.Upstream
 			w.view = &view
 		}
 		w.route = route
@@ -664,9 +661,6 @@ func (e *Engine) EvalRequestBody(
 	view := *st
 	if prior.Route != nil && prior.Route.Upstream != nil {
 		view.Upstream = prior.Route.Upstream
-	}
-	if prior.Route != nil {
-		view.Proxy = prior.Route.Proxy
 	}
 	var err error
 	for _, invocation := range prior.bodyFilters {

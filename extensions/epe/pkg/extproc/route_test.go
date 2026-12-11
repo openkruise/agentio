@@ -16,11 +16,9 @@ package extproc
 
 import (
 	"context"
-	"encoding/json"
 	"net/netip"
 	"testing"
 
-	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"github.com/go-logr/logr"
 	"google.golang.org/grpc/metadata"
@@ -29,81 +27,13 @@ import (
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
-	"github.com/openkruise/agentio/extensions/epe/pkg/extproc/attributes"
-	"github.com/openkruise/agentio/extensions/epe/pkg/filters/mcpacl"
-	proxyfilter "github.com/openkruise/agentio/extensions/epe/pkg/filters/proxy"
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
-	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
 func upstreamRoute(address string, clear bool) *filter.RouteMutation {
 	a := netip.MustParseAddrPort(address)
 	return &filter.RouteMutation{Upstream: &filter.UpstreamTarget{Address: &a}, ClearCache: clear}
-}
-
-func TestProxyWaitsForRealMCPBodyVerdict(t *testing.T) {
-	regs, err := filter.Build(mcpacl.Definition(), proxyfilter.Definition())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, action := range []string{"allow", "deny"} {
-		t.Run(action, func(t *testing.T) {
-			proxyCfg, err := regs[1].Parse(json.RawMessage(`{"url":"http://first.example:80"}`))
-			if err != nil {
-				t.Fatal(err)
-			}
-			secondCfg, err := regs[1].Parse(json.RawMessage(`{"url":"https://second.example:443"}`))
-			if err != nil {
-				t.Fatal(err)
-			}
-			mcpCfg, err := regs[0].Parse(json.RawMessage(`{"defaultAction":"` + action + `"}`))
-			if err != nil {
-				t.Fatal(err)
-			}
-			eng := engine.NewEngine(regs, 0)
-			units := []filter.Unit{
-				{ID: filter.UnitID{Name: "first"}, Cfgs: []any{nil, proxyCfg}},
-				{ID: filter.UnitID{Name: "later-mcp"}, Cfgs: []any{mcpCfg, secondCfg}},
-			}
-			headers := makeRequestHeaders("", "", "POST")
-			headers.Headers.Headers = append(headers.Headers.Headers,
-				&corev3.HeaderValue{Key: "mcp-protocol-version", RawValue: []byte("2025-06-18")},
-				&corev3.HeaderValue{Key: "content-type", RawValue: []byte("application/json")},
-			)
-			_, request := attributes.Extract(t.Context(), headers, nil)
-			st := &filter.Stream{RequestContext: filter.RequestContext{Request: request}}
-			h, err := eng.EvalRequestHeaders(context.Background(), st, units)
-			first := upstreamproxy.Endpoint{Host: "first.example", Port: 80}
-			if err != nil || !h.NeedsBody() || h.Route == nil || h.Route.Proxy == nil ||
-				h.Route.Proxy.Endpoint != first {
-				t.Fatalf("headers=%+v err=%v", h, err)
-			}
-			translated := translateRequestHeadersResult(h, logr.Discard(), filter.CallerContext{})
-			if translated[0].GetImmediateResponse() != nil || translated[0].GetDynamicMetadata() != nil {
-				t.Fatalf("pending selection released/rejected before body: %v", translated)
-			}
-			b, err := eng.EvalRequestBody(
-				context.Background(),
-				st,
-				h,
-				filter.Body{
-					Complete: true,
-					Bytes:    []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec"}}`),
-				},
-			)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := translateRequestBodyResult(b, st.Caller)[0].GetImmediateResponse().GetStatus().GetCode()
-			if action == "deny" && (got != 403 || b.Route != nil) {
-				t.Fatalf("MCP deny lost: %v", b)
-			}
-			if action == "allow" && got != 503 {
-				t.Fatalf("proxy without an authorized origin was allowed: %v", b)
-			}
-		})
-	}
 }
 
 func TestRouteTranslation(t *testing.T) {

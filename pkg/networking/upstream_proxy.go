@@ -29,7 +29,6 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/durationpb"
 
-	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/pkg/features"
 )
 
@@ -40,6 +39,8 @@ const (
 )
 
 const proxyUpstreamStateFilterName = "agentio.proxy.upstream_state"
+
+var proxyUpstreamStateFilter = httpFilter(proxyUpstreamStateFilterName, mustPack(&state.Config{}))
 
 var proxyTunnelState = [...]struct {
 	source  string
@@ -57,55 +58,55 @@ var proxyTunnelState = [...]struct {
 	{"agentio.proxy.sni", upstreamServerNameKey, "%DYNAMIC_METADATA(agentio.proxy:sni)%"},
 }
 
-func (b *resourceBuilder) proxyRequestState(clusterName string) *anypb.Any {
+var proxyTunnelRequestState = func() *anypb.Any {
 	cfg := &state.Config{}
-	switch clusterName {
-	case UpstreamProxyTunnel:
-		var keyFields []string
-		for _, field := range proxyTunnelState {
-			keyFields = append(keyFields, field.format)
-			factory := ""
-			if field.relayTo != "" {
-				factory = "envoy.string"
-			}
-			cfg.OnRequestHeaders = append(cfg.OnRequestHeaders, &common.FilterStateValue{
-				Key:                &common.FilterStateValue_ObjectKey{ObjectKey: field.source},
-				FactoryKey:         factory,
-				SkipIfEmpty:        true,
-				SharedWithUpstream: common.FilterStateValue_ONCE,
-				Value:              &common.FilterStateValue_FormatString{FormatString: formatString(field.format)},
-			})
+	keyFields := make([]string, 0, len(proxyTunnelState))
+	for _, field := range proxyTunnelState {
+		keyFields = append(keyFields, field.format)
+		factory := ""
+		if field.relayTo != "" {
+			factory = "envoy.string"
 		}
-		// Envoy hashes shared objects in map iteration order. One ordered key
-		// lets requests with the same CONNECT parameters reuse their tunnel.
 		cfg.OnRequestHeaders = append(cfg.OnRequestHeaders, &common.FilterStateValue{
-			Key:                &common.FilterStateValue_ObjectKey{ObjectKey: "agentio.proxy.tunnel_key"},
-			FactoryKey:         "envoy.hashable_string",
+			Key:                &common.FilterStateValue_ObjectKey{ObjectKey: field.source},
+			FactoryKey:         factory,
+			SkipIfEmpty:        true,
 			SharedWithUpstream: common.FilterStateValue_ONCE,
-			Value: &common.FilterStateValue_FormatString{
-				FormatString: formatString(strings.Join(keyFields, "\n")),
-			},
+			Value:              &common.FilterStateValue_FormatString{FormatString: formatString(field.format)},
 		})
-	case UpstreamProxyHTTPS:
-		// The origin is plaintext. The TLS peer on this route is the proxy.
-		for _, field := range proxyTunnelState[3:] {
-			cfg.OnRequestHeaders = append(cfg.OnRequestHeaders, &common.FilterStateValue{
-				Key:   &common.FilterStateValue_ObjectKey{ObjectKey: field.relayTo},
-				Value: &common.FilterStateValue_FormatString{FormatString: formatString(field.format)},
-			})
-		}
 	}
-	return b.pack(cfg)
-}
+	// Envoy hashes shared objects in map iteration order. One ordered key
+	// lets requests with the same CONNECT parameters reuse their tunnel.
+	cfg.OnRequestHeaders = append(cfg.OnRequestHeaders, &common.FilterStateValue{
+		Key:                &common.FilterStateValue_ObjectKey{ObjectKey: "agentio.proxy.tunnel_key"},
+		FactoryKey:         "envoy.hashable_string",
+		SharedWithUpstream: common.FilterStateValue_ONCE,
+		Value: &common.FilterStateValue_FormatString{
+			FormatString: formatString(strings.Join(keyFields, "\n")),
+		},
+	})
+	return mustPack(cfg)
+}()
 
-func (b *resourceBuilder) proxyTunnelCluster(settings *configv1.UpstreamTlsSettings) *cluster.Cluster {
+// The origin is plaintext. The TLS peer on this route is the proxy.
+var proxyHTTPSRequestState = func() *anypb.Any {
+	cfg := &state.Config{}
+	for _, field := range proxyTunnelState[3:] {
+		cfg.OnRequestHeaders = append(cfg.OnRequestHeaders, &common.FilterStateValue{
+			Key:   &common.FilterStateValue_ObjectKey{ObjectKey: field.relayTo},
+			Value: &common.FilterStateValue_FormatString{FormatString: formatString(field.format)},
+		})
+	}
+	return mustPack(cfg)
+}()
+
+func (b *resourceBuilder) proxyTunnelCluster(originSocket *core.TransportSocket) *cluster.Cluster {
 	c := b.buildInternalCluster(UpstreamProxyTunnel)
 	c.ConnectTimeout = durationpb.New(features.GatewayConnectTimeout)
-	socket := b.tlsOriginateSocket(settings, b.upstreamTrustBundle)
 	c.TransportSocket = &core.TransportSocket{
 		Name: "envoy.transport_sockets.internal_upstream",
 		ConfigType: &core.TransportSocket_TypedConfig{
-			TypedConfig: b.pack(&internal.InternalUpstreamTransport{TransportSocket: socket}),
+			TypedConfig: b.pack(&internal.InternalUpstreamTransport{TransportSocket: originSocket}),
 		},
 	}
 	c.TypedExtensionProtocolOptions = map[string]*anypb.Any{

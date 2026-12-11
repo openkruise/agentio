@@ -392,7 +392,7 @@ mod tests {
     }
 
     #[test]
-    fn mode_is_explicit_and_legacy_settings_are_rejected() {
+    fn mode_is_explicit_and_config_is_validated() {
         for mode in ["ORIGINAL_DST", "DYNAMIC_FORWARD"] {
             let config: Settings = serde_json::from_value(
                 serde_json::json!({"mode":mode,"denied_cidrs":["10.0.0.0/8"]}),
@@ -403,8 +403,7 @@ mod tests {
         for json in [
             r#"{}"#,
             r#"{"mode":"AUTO"}"#,
-            r#"{"mode":"ORIGINAL_DST","resolveSni":false}"#,
-            r#"{"mode":"ORIGINAL_DST","skipMatchedProfile":true}"#,
+            r#"{"mode":"ORIGINAL_DST","unknown_option":true}"#,
             r#"{"mode":"ORIGINAL_DST","denied_cidrs":["invalid"]}"#,
         ] {
             assert!(serde_json::from_str::<Settings>(json).is_err(), "{json}");
@@ -444,7 +443,6 @@ mod tests {
                 .expect_get_filter_state_bytes()
                 .withf(|k| k == connection::TCP_END_BEFORE_KEY || k == UPSTREAM_KEY)
                 .returning(|_| None);
-            envoy.expect_get_requested_server_name().returning(|| None);
             envoy
                 .expect_get_local_address()
                 .return_const((ip.to_owned(), 443));

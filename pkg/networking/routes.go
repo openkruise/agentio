@@ -208,7 +208,7 @@ func (b *resourceBuilder) buildRoutes(gateway *configv1.EgressGateway) ([]*route
 		for _, config := range []*routev3.RouteConfiguration{http, tls} {
 			for _, host := range config.VirtualHosts {
 				forward := host.Routes[len(host.Routes)-1].GetRoute()
-				host.Routes = append(b.proxyRoutes(forward, config == tls), host.Routes...)
+				host.Routes = append(proxyRoutes(forward, config == tls), host.Routes...)
 			}
 		}
 	}
@@ -222,7 +222,7 @@ func (b *resourceBuilder) buildRoutes(gateway *configv1.EgressGateway) ([]*route
 
 // Forward routes inherit the host's timeouts. They have no retries because a
 // retry must not establish a second tunnel for the same request.
-func (b *resourceBuilder) proxyRoutes(fallback *routev3.RouteAction, terminatedTLS bool) []*routev3.Route {
+func proxyRoutes(fallback *routev3.RouteAction, terminatedTLS bool) []*routev3.Route {
 	exact := func(value string) *matcherv3.StringMatcher {
 		return &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: value}}
 	}
@@ -233,14 +233,15 @@ func (b *resourceBuilder) proxyRoutes(fallback *routev3.RouteAction, terminatedT
 	}}
 	var routes []*routev3.Route
 	for _, hop := range []struct {
-		origin  string
-		proxy   string
-		cluster string
+		origin       string
+		proxy        string
+		cluster      string
+		requestState *anypb.Any
 	}{
-		{"https", "http", UpstreamProxyTunnel},
-		{"https", "https", UpstreamProxyTunnel},
-		{"http", "http", UpstreamProxyHTTP},
-		{"http", "https", UpstreamProxyHTTPS},
+		{"https", "http", UpstreamProxyTunnel, proxyTunnelRequestState},
+		{"https", "https", UpstreamProxyTunnel, proxyTunnelRequestState},
+		{"http", "http", UpstreamProxyHTTP, nil},
+		{"http", "https", UpstreamProxyHTTPS, proxyHTTPSRequestState},
 	} {
 		if (hop.origin == "https") != terminatedTLS {
 			continue
@@ -279,9 +280,9 @@ func (b *resourceBuilder) proxyRoutes(fallback *routev3.RouteAction, terminatedT
 			Action:                 &routev3.Route_Route{Route: action},
 			RequestHeadersToRemove: []string{"proxy-authorization", "proxy-connection"},
 		}
-		if hop.cluster != UpstreamProxyHTTP {
+		if hop.requestState != nil {
 			r.TypedPerFilterConfig = map[string]*anypb.Any{
-				proxyUpstreamStateFilterName: b.proxyRequestState(hop.cluster),
+				proxyUpstreamStateFilterName: hop.requestState,
 			}
 		}
 		routes = append(routes, r)

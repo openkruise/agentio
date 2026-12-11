@@ -54,7 +54,7 @@ type Stream struct {
 
 // StreamRuntime contains observations and data populated or changed during execution.
 type StreamRuntime struct {
-	// Proxy is the first pending outlet selection seen by later policy checks.
+	// Proxy is the first outlet selection supplied to destination authorization.
 	Proxy *ProxySelection
 	// Upstream changes while routing, then authorization pins the final destination.
 	Upstream *UpstreamTarget

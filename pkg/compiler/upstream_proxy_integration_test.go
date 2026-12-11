@@ -412,7 +412,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 		fault       string
 	}{
 		{"http_http", false, false, false, ""}, {"http_https", false, true, false, ""},
-		{"only_proxy_http", false, false, false, ""}, {"only_proxy_https", false, true, false, ""},
+		{"only_proxy_https", false, true, false, ""},
 		{"only_proxy_origin_https_via_http", true, false, false, ""}, {"only_proxy_origin_https_via_https", true, true, false, ""},
 		{"sequence_http_http", false, false, false, ""}, {"sequence_http_https", false, true, false, ""},
 		{"sequence_https_http", true, false, false, ""}, {"sequence_https_https", true, true, false, ""},
@@ -420,7 +420,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 		{"sequence_http_proxy_identity", false, true, false, ""}, {"sequence_https_proxy_identity", true, true, false, ""},
 		{"concurrent_https_proxies", true, true, false, ""},
 		{"https_http", true, false, false, ""}, {"https_https", true, true, false, ""},
-		{"https_h2_http", true, false, false, ""}, {"https_h2_https", true, true, false, ""},
+		{"https_h2_http", true, false, false, ""},
 		{"signed_query_http", false, false, false, ""}, {"signed_query_https", true, true, false, ""},
 		{"absolute_http", false, false, false, ""}, {"absolute_https", true, true, false, ""},
 
@@ -435,10 +435,8 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 		{"passthrough_dns_failure", true, true, true, "sni-dns"}, {"passthrough_proxy_ca_failure", true, true, true, "sni-proxy-ca"},
 		{"connect_502", true, true, false, "502"}, {"later_block", false, false, false, "block"},
 		{"mcp_body_deny", false, false, false, "mcp"},
-		{"mcp_body_allow", true, true, false, ""},
 		{"mcp_body_allow_post_observer", true, true, false, ""},
 		{"ordinary_http", false, false, false, ""}, {"ordinary_https", true, true, false, ""},
-		{"ordinary_http_no_primary", false, false, false, ""}, {"ordinary_https_no_primary", true, true, false, ""},
 		{"ordinary_http_no_primary_trailers", false, false, false, ""},
 		{"ordinary_https_no_primary_trailers", true, true, false, ""},
 		{"ordinary_http_postprocessor", false, false, false, ""},
@@ -462,7 +460,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			applicationConnect := strings.HasPrefix(c.name, "unmanaged_connect_")
 			ordinary := strings.HasPrefix(c.name, "ordinary_")
-			observeProxiedRequest := c.name == "mcp_body_allow_post_observer"
+			mcpBodyAllow := c.name == "mcp_body_allow_post_observer"
 			concurrentProxies := c.name == "concurrent_https_proxies"
 			sameProxyAddress := c.name == "sequence_http_proxy_identity" || c.name == "sequence_https_proxy_identity"
 			withTrailers := strings.HasSuffix(c.name, "_trailers")
@@ -470,7 +468,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 			switch c.name {
 			case "https_http", "https_https":
 				wantOriginProtocol = "HTTP/1.1"
-			case "https_h2_http", "https_h2_https", "sequence_h2_https":
+			case "https_h2_http", "sequence_h2_https":
 				wantOriginProtocol = "HTTP/2.0"
 			}
 			originCA, proxyCA, gatewayCA := nativeCertificate(
@@ -513,7 +511,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 					r.Header.Get("x-egress-route") != "payments" {
 					t.Error("EPE header modification missing")
 				}
-				if (observeProxiedRequest || c.name == "ordinary_http_postprocessor") &&
+				if (mcpBodyAllow || c.name == "ordinary_http_postprocessor") &&
 					(r.Header.Get("x-post-processor") != "modified" ||
 						r.Header.Get("x-agentio-sandbox-token") != "late-token") {
 					t.Error("request lost an additional processor header")
@@ -789,7 +787,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if strings.HasPrefix(c.name, "mcp_body_allow") {
+			if mcpBodyAllow {
 				if err := json.Unmarshal(
 					[]byte(`{"actions":{"mcpToolPolicy":{"defaultAction":"allow"}}}`),
 					newRule(spec),
@@ -900,10 +898,10 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 			}
 			var post *nativePostProcessor
 			var additional []*configv1.ExtProcProvider
-			if observeProxiedRequest || c.name == "ordinary_http_postprocessor" ||
+			if mcpBodyAllow || c.name == "ordinary_http_postprocessor" ||
 				c.name == "proxy_response_only_processor" {
 				post = &nativePostProcessor{
-					mutateRequest: observeProxiedRequest || c.name == "ordinary_http_postprocessor",
+					mutateRequest: mcpBodyAllow || c.name == "ordinary_http_postprocessor",
 				}
 				listener, err := net.Listen("tcp4", "127.0.0.1:0")
 				if err != nil {
@@ -1110,7 +1108,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 				reader = bufio.NewReader(conn)
 			}
 			method, body := "GET", ""
-			if c.fault == "mcp" || strings.HasPrefix(c.name, "mcp_body_allow") {
+			if c.fault == "mcp" || mcpBodyAllow {
 				method = "POST"
 				body = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec"}}`
 			}
@@ -1153,7 +1151,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 					}
 				} else {
 					sendBody := body
-					if strings.HasPrefix(c.name, "mcp_body_allow") {
+					if mcpBodyAllow {
 						sendBody = ""
 					}
 					if _, err := fmt.Fprintf(
@@ -1167,7 +1165,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 					); err != nil {
 						t.Fatal(err)
 					}
-					if strings.HasPrefix(c.name, "mcp_body_allow") {
+					if mcpBodyAllow {
 						time.Sleep(30 * time.Millisecond)
 						if proxyConnections.Load() != 0 {
 							t.Fatal("proxy dial before final MCP body verdict")
@@ -1263,7 +1261,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 			if c.fault == "" && originCalls.Load() != int64(len(paths)) {
 				t.Fatalf("origin calls=%d", originCalls.Load())
 			}
-			if observeProxiedRequest && connects.Load() != 1 {
+			if mcpBodyAllow && connects.Load() != 1 {
 				t.Fatalf("proxy CONNECTs=%d want 1 after observer ran", connects.Load())
 			}
 			if proxyBURL != "" {

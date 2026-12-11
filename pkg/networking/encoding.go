@@ -38,6 +38,7 @@ type resourceBuilder struct {
 	upstreamTrustBundle string
 	egressAuthorization *configv1.EgressAuthorization
 	dnsCacheSettings    *configv1.DnsCacheSettings
+	tcpPolicyFilters    map[tcpDestinationMode]*listenerv3.Filter
 	extensions          []*corev3.TypedExtensionConfig
 	err                 error
 }

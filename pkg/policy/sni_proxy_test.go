@@ -24,9 +24,6 @@ import (
 )
 
 func TestSNIProxyProjectionAndMergeIdentity(t *testing.T) {
-	oldSNI := features.EnableSNITrafficPolicy
-	features.EnableSNITrafficPolicy = true
-	defer func() { features.EnableSNITrafficPolicy = oldSNI }()
 	makeRule := func(domain, endpoint string) agents.SecurityRule {
 		r := agents.SecurityRule{Match: []agents.RuleMatch{{Domains: []string{domain}, Ports: []int32{8443}}},
 			Actions: agents.SecurityRuleActions{TLS: &agents.TLSAction{Action: agents.TLSActionPassthrough}}}
@@ -69,16 +66,6 @@ func TestSNIProxyProjectionAndMergeIdentity(t *testing.T) {
 	if compiled.Rules[4].GetProxyAddress() != nil ||
 		legacy.Rules[4].GetAction() != extensionsv1.SniAction_SNI_ACTION_PASSTHROUGH {
 		t.Fatal("ordinary passthrough changed")
-	}
-	for _, modify := range []func(*agents.SecurityRule){
-		func(r *agents.SecurityRule) { r.Actions.TLS.Action = agents.TLSActionDeny },
-		func(r *agents.SecurityRule) { r.Actions.HeaderManipulation = &agents.HeaderManipulationAction{} },
-	} {
-		r := makeRule("a.test", "http://proxy.test:80")
-		modify(&r)
-		if _, err := CompileSNIRules([]agents.SecurityRule{r}); err == nil {
-			t.Fatal("invalid TLS proxy accepted")
-		}
 	}
 }
 

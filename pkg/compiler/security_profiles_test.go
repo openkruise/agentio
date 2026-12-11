@@ -88,34 +88,6 @@ func TestSecurityProfileJSONPreservesSpecAndSourceIdentity(t *testing.T) {
 	}, "HTTP rule changes update the body even without SNI changes")
 }
 
-func TestProxySurvivesNewControlPlaneHTTPProjection(t *testing.T) {
-	spec := &agentsv1alpha1.SecurityProfileSpec{Rules: []agentsv1alpha1.SecurityRule{
-		{
-			Name: "proxy",
-			Match: []agentsv1alpha1.RuleMatch{
-				{Domains: []string{"*.inspect.test"}, Ports: []int32{8443}, Schemes: []string{"http", "https"}},
-				{Domains: []string{"other.test"}, Methods: []string{"POST"}},
-				{Domains: []string{"http.test"}, Schemes: []string{"http"}},
-			},
-			Actions: agentsv1alpha1.SecurityRuleActions{
-				Proxy: &agentsv1alpha1.ProxyAction{URL: "https://proxy.example:443"},
-			},
-		},
-	}}
-	wire, err := securityProfilePayload(&securityv1.SecurityProfile{Name: "profile", Namespace: "ns", Uid: "uid"}, spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	regs, err := wiring.BuildValidationFilters()
-	if err != nil {
-		t.Fatal(err)
-	}
-	compiled, err := securityprofile.FromXDS(wire, "", regs)
-	if err != nil || len(compiled.Rules) != 1 || compiled.Rules[0].Actions.Proxy.URL != "https://proxy.example:443" {
-		t.Fatalf("proxy lost in policy JSON: %+v %v", compiled, err)
-	}
-}
-
 func TestSecurityProfilePublishesOnlyHTTPView(t *testing.T) {
 	f := newIncrementalFixture(t)
 	source := model.SecurityProfile{UID: "source-uid", Name: "mixed", Namespace: "ns"}
@@ -126,7 +98,8 @@ func TestSecurityProfilePublishesOnlyHTTPView(t *testing.T) {
 		"audit":[{"name":"default","webhook":{"url":"https://audit.example.com"}}],
 		"rules":[
 			{"name":"tls","match":[{"domains":["tls.example.com"],"ports":[443]}],"actions":{"tls":{"action":"Deny"}}},
-			{"name":"http","match":[{"domains":["http.example.com"]}],"actions":{"block":{},"audit":[{"name":"rule","webhook":{"url":"https://rule-audit.example.com"}}]}}
+			{"name":"http","match":[{"domains":["http.example.com"]}],"actions":{"block":{},"audit":[{"name":"rule","webhook":{"url":"https://rule-audit.example.com"}}]}},
+			{"name":"proxy","match":[{"domains":["*.inspect.test"],"ports":[8443],"schemes":["http","https"]}],"actions":{"proxy":{"url":"https://proxy.example:443"}}}
 		]
 	}`), &source.Spec); err != nil {
 		t.Fatal(err)
@@ -154,12 +127,16 @@ func TestSecurityProfilePublishesOnlyHTTPView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(profile.Rules) != 1 || profile.Rules[0].Name != "http" || len(profile.Audits) != 1 ||
+	if len(profile.Rules) != 2 || profile.Rules[0].Name != "http" || len(profile.Audits) != 1 ||
 		len(profile.Rules[0].Audits) != 1 ||
 		profile.Meta.Name != source.Name ||
 		profile.Meta.Namespace != source.Namespace ||
 		profile.Meta.SourceIdentity.UID != source.UID {
 		t.Fatalf("HTTP rules, audit or source identity lost: %+v", profile)
+	}
+	if proxy := profile.Rules[1].Actions.Proxy; profile.Rules[1].Name != "proxy" ||
+		proxy == nil || proxy.URL != "https://proxy.example:443" {
+		t.Fatalf("proxy lost in policy JSON: %+v", profile.Rules[1])
 	}
 	if !reflect.DeepEqual(profile.Spec.Inputs, source.Spec.Inputs) || profile.Inputs != nil {
 		t.Fatal("HTTP policy lost inputs or resolved inputs on the control plane")
@@ -173,7 +150,7 @@ func TestSecurityProfilePublishesOnlyHTTPView(t *testing.T) {
 			t.Fatalf("non-HTTP field %q was sent to EPE", key)
 		}
 	}
-	if len(profile.Spec.Rules) != 1 || profile.Spec.Rules[0].Actions.TLS != nil || len(source.Spec.Rules) != 2 {
+	if len(profile.Spec.Rules) != 2 || profile.Spec.Rules[0].Actions.TLS != nil || len(source.Spec.Rules) != 3 {
 		t.Fatal("HTTP view retained TLS rules or mutated the source")
 	}
 }

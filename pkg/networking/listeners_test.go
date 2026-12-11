@@ -81,9 +81,8 @@ func TestGatewayHTTP10(t *testing.T) {
 					if name == MainInternal {
 						matcher = matcher.GetOnNoMatch().GetMatcher()
 					}
-					if chain := ordinaryHTTPAction(
-						matcher.GetMatcherTree().GetExactMatchMap().GetMap()["'http/1.0'"],
-					); chain != forwardHTTPChain {
+					http10 := matcher.GetMatcherTree().GetExactMatchMap().GetMap()["'http/1.0'"]
+					if chain := http10.GetAction().GetName(); chain != forwardHTTPChain {
 						t.Errorf(
 							"legacy=%v listener=%s: HTTP/1.0 routes to %q, want HTTP enforcement",
 							legacy,

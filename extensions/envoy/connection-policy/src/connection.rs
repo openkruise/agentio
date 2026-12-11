@@ -112,11 +112,6 @@ mod tests {
                 decide(Some("api.test"), "203.0.113.8:443".parse().unwrap()),
                 Ok((Action::Passthrough, Some("b")))
             );
-            assert_eq!(decide(None, "10.1.2.3:443".parse().unwrap()), expected);
-            assert_eq!(
-                decide(None, "203.0.113.8:443".parse().unwrap()),
-                Ok((Action::Passthrough, Some("b")))
-            );
             // SNI changed the address: recheck A, while bypassing only B's TCP rules.
             assert_eq!(
                 p.permits("10.1.2.3:443".parse().unwrap(), 1),

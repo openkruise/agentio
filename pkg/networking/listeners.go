@@ -520,8 +520,7 @@ func (b *resourceBuilder) buildForwardRoutingFilters(
 		if terminatedTLS {
 			filters = append(filters, connectProxyTLSIdentityHTTPFilter)
 		}
-		filters = append(filters, b.egressAuthorizationFilter(),
-			httpFilter(proxyUpstreamStateFilterName, b.pack(&setstatehttpv3.Config{})))
+		filters = append(filters, b.egressAuthorizationFilter(), proxyUpstreamStateFilter)
 		return filters
 	}
 	filters = append(filters, httpFilter("envoy.filters.http.dynamic_forward_proxy", b.pack(&dfphttpv3.FilterConfig{
