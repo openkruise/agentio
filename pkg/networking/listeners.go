@@ -489,7 +489,7 @@ func (b *resourceBuilder) buildForwardHCM(
 		filters = append(filters, filter)
 	}
 	for _, provider := range config.additionalExtProcs {
-		name := additionalExtProcName(provider)
+		name := AdditionalExtProcName(provider)
 		filter, err := b.extProcFilter(config, provider, name, name)
 		if err != nil {
 			return nil, err
@@ -745,7 +745,10 @@ func (b *resourceBuilder) extProcFilter(
 	return httpFilter(name, b.pack(&extprocv3.ExternalProcessor{
 		GrpcService: &corev3.GrpcService{
 			TargetSpecifier: &corev3.GrpcService_EnvoyGrpc_{
-				EnvoyGrpc: &corev3.GrpcService_EnvoyGrpc{ClusterName: cluster},
+				EnvoyGrpc: &corev3.GrpcService_EnvoyGrpc{
+					ClusterName: cluster,
+					Authority:   provider.GetTls().GetServerName(),
+				},
 			},
 		},
 		FailureModeAllow:   provider.GetFailureModeAllow(),

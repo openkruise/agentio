@@ -16,40 +16,130 @@ package model
 
 import (
 	"fmt"
+	"sort"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 )
 
+// ExtProcUsesCertificateRefs selects Kubernetes credentials for the processor.
+func ExtProcUsesCertificateRefs(settings *configv1.ExtProcTLSSettings) bool {
+	return settings.GetClientCertificateSecretRef() != nil || settings.GetCaSource() != nil ||
+		len(settings.GetGatewayClientCertificateSecretRefs()) > 0
+}
+
 // ValidateExtProcTLS checks the processor's transport and exact peer identities.
 func ValidateExtProcTLS(settings *configv1.ExtProcTLSSettings) error {
-	if settings == nil {
-		return nil
-	}
+	references := ExtProcUsesCertificateRefs(settings)
+	serverIdentity := settings.GetServerName() != "" || len(settings.GetServerSpiffeIds()) > 0
+	peerIDs := settings.GetPeerSpiffeIds()
 	switch settings.GetMode() {
 	case configv1.ExtProcTLSSettings_DISABLE:
-		if len(settings.GetPeerSpiffeIds()) != 0 {
-			return fmt.Errorf("extProc.tls.peerSpiffeIDs requires MUTUAL mode")
+		if references || serverIdentity || len(peerIDs) > 0 {
+			return fmt.Errorf("extProc.tls certificate references and peer identities require MUTUAL mode")
 		}
 	case configv1.ExtProcTLSSettings_MUTUAL:
-		if len(settings.GetPeerSpiffeIds()) == 0 {
-			return fmt.Errorf("extProc.tls.peerSpiffeIDs must not be empty in MUTUAL mode")
+		if references {
+			return validateExtProcCertificateRefs(settings)
 		}
-		for i, id := range settings.GetPeerSpiffeIds() {
-			uri, err := ParseSPIFFEID(id)
-			if err != nil {
-				return fmt.Errorf("extProc.tls.peerSpiffeIDs[%d]: %w", i, err)
-			}
-			if uri.String() != id {
-				return fmt.Errorf(
-					"extProc.tls.peerSpiffeIDs[%d]: SPIFFE ID %q must use canonical form %q",
-					i,
-					id,
-					uri.String(),
-				)
-			}
+		if serverIdentity {
+			return fmt.Errorf("extProc.tls.serverName and serverSpiffeIDs require Kubernetes certificate references")
+		}
+		if len(peerIDs) == 0 {
+			return fmt.Errorf("extProc.tls.peerSpiffeIDs must not be empty in MUTUAL mode")
 		}
 	default:
 		return fmt.Errorf("extProc.tls.mode must be DISABLE or MUTUAL")
+	}
+	return validateExtProcSpiffeIDs("peerSpiffeIDs", peerIDs)
+}
+
+func validateExtProcSpiffeIDs(field string, ids []string) error {
+	for i, id := range ids {
+		uri, err := ParseSPIFFEID(id)
+		if err != nil {
+			return fmt.Errorf("extProc.tls.%s[%d]: %w", field, i, err)
+		}
+		if uri.String() != id {
+			return fmt.Errorf(
+				"extProc.tls.%s[%d]: SPIFFE ID %q must use canonical form %q",
+				field,
+				i,
+				id,
+				uri.String(),
+			)
+		}
+	}
+	return nil
+}
+
+func validateExtProcCertificateRefs(settings *configv1.ExtProcTLSSettings) error {
+	if len(settings.GetPeerSpiffeIds()) != 0 {
+		return fmt.Errorf("extProc.tls.peerSpiffeIDs is reserved for workload credentials")
+	}
+	name := settings.GetServerName()
+	if (name == "") == (len(settings.GetServerSpiffeIds()) == 0) {
+		return fmt.Errorf("extProc.tls certificate references require exactly one of serverName or serverSpiffeIDs")
+	}
+	if name != "" {
+		if problem := validateExactFQDN(name); problem != "" {
+			return fmt.Errorf("extProc.tls.serverName: %s", problem)
+		}
+	}
+	if settings.GetCaSource() == nil {
+		return fmt.Errorf("extProc.tls Kubernetes client identity requires caSecretRef or caConfigMapRef")
+	}
+	for _, ref := range []struct {
+		field string
+		ref   *configv1.TargetReference
+	}{
+		{"caSecretRef", settings.GetCaSecretRef()},
+		{"caConfigMapRef", settings.GetCaConfigMapRef()},
+		{"clientCertificateSecretRef", settings.GetClientCertificateSecretRef()},
+	} {
+		if ref.ref != nil {
+			if err := validateExtProcReference(ref.field, ref.ref); err != nil {
+				return err
+			}
+		}
+	}
+	overrides := settings.GetGatewayClientCertificateSecretRefs()
+	if settings.GetClientCertificateSecretRef() == nil && len(overrides) == 0 {
+		return fmt.Errorf(
+			"extProc.tls CA reference requires clientCertificateSecretRef or gatewayClientCertificateSecretRefs",
+		)
+	}
+	names := make([]string, 0, len(overrides))
+	for gateway := range overrides {
+		names = append(names, gateway)
+	}
+	sort.Strings(names)
+	for _, gateway := range names {
+		ns, sa, found := strings.Cut(gateway, "/")
+		if !found || len(validation.IsDNS1123Label(ns)) > 0 || len(validation.IsDNS1123Subdomain(sa)) > 0 {
+			return fmt.Errorf(
+				"extProc.tls.gatewayClientCertificateSecretRefs[%q] must use a namespace/ServiceAccount key",
+				gateway,
+			)
+		}
+		field := fmt.Sprintf("gatewayClientCertificateSecretRefs[%q]", gateway)
+		if err := validateExtProcReference(field, overrides[gateway]); err != nil {
+			return err
+		}
+	}
+	return validateExtProcSpiffeIDs("serverSpiffeIDs", settings.GetServerSpiffeIds())
+}
+
+func validateExtProcReference(field string, ref *configv1.TargetReference) error {
+	if errs := validation.IsDNS1123Subdomain(ref.GetName()); len(errs) > 0 {
+		return fmt.Errorf("extProc.tls.%s.name: %s", field, strings.Join(errs, "; "))
+	}
+	if namespace := ref.GetNamespace(); namespace != "" {
+		if errs := validation.IsDNS1123Label(namespace); len(errs) > 0 {
+			return fmt.Errorf("extProc.tls.%s.namespace: %s", field, strings.Join(errs, "; "))
+		}
 	}
 	return nil
 }

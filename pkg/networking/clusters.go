@@ -80,7 +80,7 @@ func (b *resourceBuilder) buildClusters(config effectiveConfig) ([]*clusterv3.Cl
 		result = append(result, b.buildExtProcCluster(config.extProc, ExtProcCluster))
 	}
 	for _, provider := range config.additionalExtProcs {
-		result = append(result, b.buildExtProcCluster(provider, additionalExtProcName(provider)))
+		result = append(result, b.buildExtProcCluster(provider, AdditionalExtProcName(provider)))
 	}
 	if config.telemetry != nil {
 		names := sets.NewWithLength[string](len(result) + len(config.telemetry.Clusters))
@@ -321,18 +321,39 @@ func (b *resourceBuilder) buildExtProcCluster(provider *configv1.ExtProcProvider
 			},
 		}
 	}
-	if provider.GetTls().GetMode() == configv1.ExtProcTLSSettings_MUTUAL {
-		secret := func(name string) *tlsv3.SdsSecretConfig {
-			return &tlsv3.SdsSecretConfig{Name: name, SdsConfig: workloadSDSConfigSource()}
+	settings := provider.GetTls()
+	if settings.GetMode() == configv1.ExtProcTLSSettings_MUTUAL {
+		cert := &tlsv3.SdsSecretConfig{Name: model.GatewayIdentitySecret, SdsConfig: workloadSDSConfigSource()}
+		trust := &tlsv3.SdsSecretConfig{Name: model.GatewayRootSecret, SdsConfig: workloadSDSConfigSource()}
+		peerIDs := settings.GetPeerSpiffeIds()
+		if model.ExtProcUsesCertificateRefs(settings) {
+			secrets, ready := b.extProcTLSSecrets[name]
+			if !ready {
+				// Removing SDS resources alone can leave a cluster using stale credentials.
+				cluster.ClusterDiscoveryType = &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC}
+				cluster.LoadAssignment = &endpointv3.ClusterLoadAssignment{ClusterName: name}
+				cluster.EdsClusterConfig = nil
+				return cluster
+			}
+			cert = &tlsv3.SdsSecretConfig{Name: secrets.Certificate, SdsConfig: adsConfigSource()}
+			trust = &tlsv3.SdsSecretConfig{Name: secrets.ValidationContext, SdsConfig: adsConfigSource()}
+			peerIDs = settings.GetServerSpiffeIds()
 		}
 		var peers []*tlsv3.SubjectAltNameMatcher
-		for _, id := range provider.GetTls().GetPeerSpiffeIds() {
+		for _, id := range peerIDs {
 			peers = append(peers, &tlsv3.SubjectAltNameMatcher{
 				SanType: tlsv3.SubjectAltNameMatcher_URI,
 				Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: id}},
 			})
 		}
+		if host := settings.GetServerName(); host != "" {
+			peers = append(peers, &tlsv3.SubjectAltNameMatcher{
+				SanType: tlsv3.SubjectAltNameMatcher_DNS,
+				Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: host}},
+			})
+		}
 		tlsConfig := b.pack(&tlsv3.UpstreamTlsContext{
+			Sni: settings.GetServerName(),
 			// Do not reuse authenticated sessions across trust-bundle rotations.
 			MaxSessionKeys: wrapperspb.UInt32(0),
 			CommonTlsContext: &tlsv3.CommonTlsContext{
@@ -341,13 +362,13 @@ func (b *resourceBuilder) buildExtProcCluster(provider *configv1.ExtProcProvider
 					TlsMaximumProtocolVersion: tlsv3.TlsParameters_TLSv1_3,
 				},
 				AlpnProtocols:                  []string{"h2"},
-				TlsCertificateSdsSecretConfigs: []*tlsv3.SdsSecretConfig{secret(model.GatewayIdentitySecret)},
+				TlsCertificateSdsSecretConfigs: []*tlsv3.SdsSecretConfig{cert},
 				ValidationContextType: &tlsv3.CommonTlsContext_CombinedValidationContext{
 					CombinedValidationContext: &tlsv3.CommonTlsContext_CombinedCertificateValidationContext{
 						DefaultValidationContext: &tlsv3.CertificateValidationContext{
 							MatchTypedSubjectAltNames: peers,
 						},
-						ValidationContextSdsSecretConfig: secret(model.GatewayRootSecret),
+						ValidationContextSdsSecretConfig: trust,
 					},
 				},
 			},

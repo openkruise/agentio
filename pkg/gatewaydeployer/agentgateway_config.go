@@ -586,10 +586,8 @@ func agentgatewayExtProc(provider *configv1.ExtProcProvider) (map[string]any, er
 			return nil, fmt.Errorf("invalid extProc header mode %d", mode.GetHeaderMode())
 		}
 	}
-	if provider.GetTls().GetMode() == configv1.ExtProcTLSSettings_MUTUAL {
-		return nil, fmt.Errorf(
-			"extProc MUTUAL requires a fail-closed native Agentiod CA backend TLS policy, which is unavailable",
-		)
+	if mode := provider.GetTls().GetMode(); mode != configv1.ExtProcTLSSettings_DISABLE {
+		return nil, fmt.Errorf("agentgateway cannot translate extProc.tls mode %s", mode)
 	}
 	http := provider.GetClusterSettings().GetHttp()
 	if http.GetMaxConcurrentStreams() != 0 || http.GetMaxRequestsPerConnection() != 0 {

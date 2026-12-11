@@ -230,6 +230,7 @@ An `ExtProcProvider` can be set globally at `sandboxExtProc`, in `additionalExtP
 | `response.attributes` | `string[]` | Empty | Envoy attributes included with response processing messages. |
 | `failureModeAllow` | Boolean | `false` | Continue traffic when the processor is unavailable or returns an error. When `false`, processor failures fail closed. |
 | `messageTimeout` | String | `200ms` | Timeout for each processing message, expressed as a Go duration string. |
+| `tls.mode` | Enum | `DISABLE` | `DISABLE` uses plaintext. `MUTUAL` uses Kubernetes certificate references when configured and the gateway workload identity and trust bundle otherwise. |
 | `clusterSettings.http.maxConcurrentStreams` | Integer | `1024` (Envoy default) | Maximum concurrent HTTP/2 streams per upstream connection. Agentio leaves the field unset when configured as `0`. |
 | `clusterSettings.http.maxRequestsPerConnection` | Integer | `0` | Maximum requests before closing an upstream connection. `0` means unlimited. |
 
@@ -253,6 +254,35 @@ The chart generates `sandboxExtProc` automatically when `epe.mode` is `managed` 
 Managed mode generates both `service` and `serviceRef`, using the actual EPE Service name and release namespace. External mode defaults to DNS; set `agentiod.config.values.sandboxExtProc.serviceRef` to reference an external processor's Kubernetes Service. To force DNS in managed mode, explicitly set `agentiod.config.values.sandboxExtProc.serviceRef: null`; changing `service` alone does not override a generated reference.
 
 See [EPE configuration](epe-configuration.md) for the deployed EPE service, listeners, Helm values, and process settings.
+
+### Use a dedicated client certificate
+
+For an external processor that expects a dedicated TLS client identity, set `tls.mode: MUTUAL` with Kubernetes certificate references in AgentioConfig. Put the client certificate chain and key in a Secret under `tls.crt` and `tls.key`. Put the processor's CA bundle under `ca.crt` and select it with either `caConfigMapRef` or `caSecretRef`.
+
+Each reference accepts a `namespace`. Omission uses agentiod's root namespace, normally `agentio-system`. To reference a Secret in another namespace, set `AGENTIO_SCOPED_SECRETS=false` and grant the agentiod ServiceAccount cluster-wide Secret list/watch access. See [Shared Secret informer](agentiod-environment-variables.md#shared-secret-informer).
+
+Set the following in ConfigMap `data.config` or under Helm `agentiod.config.values`. Additional processors require an active primary processor. To use the chart-managed EPE as the primary processor, set `epe.mode: managed` in Helm values.
+
+```yaml
+additionalExtProcs:
+- name: external-policy
+  service: processor.example.com
+  port: 443
+  tls:
+    mode: MUTUAL
+    serverName: processor.example.com
+    clientCertificateSecretRef:
+      name: processor-client
+    caConfigMapRef:
+      name: processor-ca
+      namespace: security-system
+```
+
+`serverName` sets the DNS identity to verify, TLS SNI, and gRPC authority. For a processor with a SPIFFE certificate, use `serverSpiffeIDs` in place of `serverName`. Mutual TLS using the gateway workload identity still uses `peerSpiffeIDs`. The processor must trust the CA that issued the gateway's client certificate. Mutual TLS uses TLS 1.3 with HTTP/2.
+
+When gateways need separate identities, set `tls.gatewayClientCertificateSecretRefs`. Each key is the gateway's verified `namespace/ServiceAccount` and each value accepts a `name` and optional `namespace`, for example `demo/egress: {name: demo-egress-client, namespace: security-system}`. Matching entries take precedence over `clientCertificateSecretRef`. Omit the default reference to require an explicit identity for every gateway using this processor.
+
+Agentiod watches the referenced objects and sends updates through SDS to the matching Envoy gateways. New handshakes use the updated material. If the selected client Secret or CA bundle is missing or invalid, the processor becomes unavailable on the affected gateway and `failureModeAllow` controls request handling. Configure these references in the central AgentioConfig, including for gateways created through the Gateway API.
 
 ## Additional external processors
 

@@ -149,9 +149,10 @@ func (UpstreamTlsSettings_ProtocolVersion) EnumDescriptor() ([]byte, []int) {
 type ExtProcTLSSettings_Mode int32
 
 const (
-	// Use plaintext. No peer SPIFFE IDs may be configured.
+	// Use plaintext. Certificate and peer identity settings must be omitted.
 	ExtProcTLSSettings_DISABLE ExtProcTLSSettings_Mode = 0
-	// Use the gateway's workload certificate and trust bundle from local SDS.
+	// Use mutual TLS. Certificate references select Kubernetes credentials;
+	// omission uses the gateway's workload certificate and trust bundle.
 	ExtProcTLSSettings_MUTUAL ExtProcTLSSettings_Mode = 1
 )
 
@@ -1772,10 +1773,32 @@ type ExtProcTLSSettings struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Defaults to DISABLE when mode is omitted, including an empty tls object.
 	Mode ExtProcTLSSettings_Mode `protobuf:"varint,1,opt,name=mode,proto3,enum=agentio.config.v1.ExtProcTLSSettings_Mode" json:"mode,omitempty"`
-	// Required for MUTUAL: exact SPIFFE URI SANs accepted on the processor.
+	// Exact SPIFFE URI SANs accepted when using the gateway workload certificate.
 	PeerSpiffeIds []string `protobuf:"bytes,2,rep,name=peer_spiffe_ids,json=peerSpiffeIDs,proto3" json:"peer_spiffe_ids,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Default Kubernetes client identity, read from tls.crt and tls.key.
+	// Namespaces on all certificate references default to agentiod's root namespace.
+	ClientCertificateSecretRef *TargetReference `protobuf:"bytes,3,opt,name=client_certificate_secret_ref,json=clientCertificateSecretRef,proto3" json:"client_certificate_secret_ref,omitempty"`
+	// A Kubernetes client identity requires a CA bundle from the referenced object's ca.crt key.
+	//
+	// Types that are valid to be assigned to CaSource:
+	//
+	//	*ExtProcTLSSettings_CaSecretRef
+	//	*ExtProcTLSSettings_CaConfigMapRef
+	CaSource isExtProcTLSSettings_CaSource `protobuf_oneof:"ca_source"`
+	// DNS name used for SNI and server certificate verification with Kubernetes credentials.
+	// Mutually exclusive with server_spiffe_ids.
+	ServerName string `protobuf:"bytes,6,opt,name=server_name,json=serverName,proto3" json:"server_name,omitempty"`
+	// Per-gateway Kubernetes client identities, keyed by the
+	// gateway's verified namespace/ServiceAccount. An unmatched gateway uses
+	// client_certificate_secret_ref. Without a matching or default reference,
+	// that gateway cannot connect to the processor.
+	GatewayClientCertificateSecretRefs map[string]*TargetReference `protobuf:"bytes,7,rep,name=gateway_client_certificate_secret_refs,json=gatewayClientCertificateSecretRefs,proto3" json:"gateway_client_certificate_secret_refs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Exact SPIFFE URI SANs accepted with Kubernetes credentials, in place of server_name.
+	// This is separate from peer_spiffe_ids so older controllers reject the configuration
+	// instead of ignoring the references and falling back to workload credentials.
+	ServerSpiffeIds []string `protobuf:"bytes,8,rep,name=server_spiffe_ids,json=serverSpiffeIDs,proto3" json:"server_spiffe_ids,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ExtProcTLSSettings) Reset() {
@@ -1821,6 +1844,75 @@ func (x *ExtProcTLSSettings) GetPeerSpiffeIds() []string {
 	}
 	return nil
 }
+
+func (x *ExtProcTLSSettings) GetClientCertificateSecretRef() *TargetReference {
+	if x != nil {
+		return x.ClientCertificateSecretRef
+	}
+	return nil
+}
+
+func (x *ExtProcTLSSettings) GetCaSource() isExtProcTLSSettings_CaSource {
+	if x != nil {
+		return x.CaSource
+	}
+	return nil
+}
+
+func (x *ExtProcTLSSettings) GetCaSecretRef() *TargetReference {
+	if x != nil {
+		if x, ok := x.CaSource.(*ExtProcTLSSettings_CaSecretRef); ok {
+			return x.CaSecretRef
+		}
+	}
+	return nil
+}
+
+func (x *ExtProcTLSSettings) GetCaConfigMapRef() *TargetReference {
+	if x != nil {
+		if x, ok := x.CaSource.(*ExtProcTLSSettings_CaConfigMapRef); ok {
+			return x.CaConfigMapRef
+		}
+	}
+	return nil
+}
+
+func (x *ExtProcTLSSettings) GetServerName() string {
+	if x != nil {
+		return x.ServerName
+	}
+	return ""
+}
+
+func (x *ExtProcTLSSettings) GetGatewayClientCertificateSecretRefs() map[string]*TargetReference {
+	if x != nil {
+		return x.GatewayClientCertificateSecretRefs
+	}
+	return nil
+}
+
+func (x *ExtProcTLSSettings) GetServerSpiffeIds() []string {
+	if x != nil {
+		return x.ServerSpiffeIds
+	}
+	return nil
+}
+
+type isExtProcTLSSettings_CaSource interface {
+	isExtProcTLSSettings_CaSource()
+}
+
+type ExtProcTLSSettings_CaSecretRef struct {
+	CaSecretRef *TargetReference `protobuf:"bytes,4,opt,name=ca_secret_ref,json=caSecretRef,proto3,oneof"`
+}
+
+type ExtProcTLSSettings_CaConfigMapRef struct {
+	CaConfigMapRef *TargetReference `protobuf:"bytes,5,opt,name=ca_config_map_ref,json=caConfigMapRef,proto3,oneof"`
+}
+
+func (*ExtProcTLSSettings_CaSecretRef) isExtProcTLSSettings_CaSource() {}
+
+func (*ExtProcTLSSettings_CaConfigMapRef) isExtProcTLSSettings_CaSource() {}
 
 // ClusterSettings configures upstream cluster behavior.
 type ClusterSettings struct {
@@ -2880,14 +2972,25 @@ const file_api_config_v1_agentioconfig_proto_rawDesc = "" +
 	"serviceRef\"D\n" +
 	"\x10ServiceReference\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\"\x9d\x01\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"\x98\x06\n" +
 	"\x12ExtProcTLSSettings\x12>\n" +
 	"\x04mode\x18\x01 \x01(\x0e2*.agentio.config.v1.ExtProcTLSSettings.ModeR\x04mode\x12&\n" +
-	"\x0fpeer_spiffe_ids\x18\x02 \x03(\tR\rpeerSpiffeIDs\"\x1f\n" +
+	"\x0fpeer_spiffe_ids\x18\x02 \x03(\tR\rpeerSpiffeIDs\x12e\n" +
+	"\x1dclient_certificate_secret_ref\x18\x03 \x01(\v2\".agentio.config.v1.TargetReferenceR\x1aclientCertificateSecretRef\x12H\n" +
+	"\rca_secret_ref\x18\x04 \x01(\v2\".agentio.config.v1.TargetReferenceH\x00R\vcaSecretRef\x12O\n" +
+	"\x11ca_config_map_ref\x18\x05 \x01(\v2\".agentio.config.v1.TargetReferenceH\x00R\x0ecaConfigMapRef\x12\x1f\n" +
+	"\vserver_name\x18\x06 \x01(\tR\n" +
+	"serverName\x12\xa1\x01\n" +
+	"&gateway_client_certificate_secret_refs\x18\a \x03(\v2M.agentio.config.v1.ExtProcTLSSettings.GatewayClientCertificateSecretRefsEntryR\"gatewayClientCertificateSecretRefs\x12*\n" +
+	"\x11server_spiffe_ids\x18\b \x03(\tR\x0fserverSpiffeIDs\x1ay\n" +
+	"'GatewayClientCertificateSecretRefsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x128\n" +
+	"\x05value\x18\x02 \x01(\v2\".agentio.config.v1.TargetReferenceR\x05value:\x028\x01\"\x1f\n" +
 	"\x04Mode\x12\v\n" +
 	"\aDISABLE\x10\x00\x12\n" +
 	"\n" +
-	"\x06MUTUAL\x10\x01\"F\n" +
+	"\x06MUTUAL\x10\x01B\v\n" +
+	"\tca_source\"F\n" +
 	"\x0fClusterSettings\x123\n" +
 	"\x04http\x18\x01 \x01(\v2\x1f.agentio.config.v1.HttpSettingsR\x04http\"\x83\x01\n" +
 	"\fHttpSettings\x124\n" +
@@ -2965,7 +3068,7 @@ func file_api_config_v1_agentioconfig_proto_rawDescGZIP() []byte {
 }
 
 var file_api_config_v1_agentioconfig_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_api_config_v1_agentioconfig_proto_msgTypes = make([]protoimpl.MessageInfo, 39)
+var file_api_config_v1_agentioconfig_proto_msgTypes = make([]protoimpl.MessageInfo, 40)
 var file_api_config_v1_agentioconfig_proto_goTypes = []any{
 	(HeaderSendMode)(0),                      // 0: agentio.config.v1.HeaderSendMode
 	(UpstreamTlsSettings_ProtocolVersion)(0), // 1: agentio.config.v1.UpstreamTlsSettings.ProtocolVersion
@@ -3009,21 +3112,23 @@ var file_api_config_v1_agentioconfig_proto_goTypes = []any{
 	(*TcpPassthroughMatch)(nil),              // 39: agentio.config.v1.TcpPassthroughMatch
 	(*DnsCacheSettings)(nil),                 // 40: agentio.config.v1.DnsCacheSettings
 	(*EgressAuthorization)(nil),              // 41: agentio.config.v1.EgressAuthorization
-	(*v1.EgressPolicy)(nil),                  // 42: agentio.extensions.EgressPolicy
-	(*ExtensionProvider)(nil),                // 43: agentio.config.v1.ExtensionProvider
-	(*DefaultExtensionProviders)(nil),        // 44: agentio.config.v1.DefaultExtensionProviders
-	(*_struct.Struct)(nil),                   // 45: google.protobuf.Struct
-	(*duration.Duration)(nil),                // 46: google.protobuf.Duration
-	(*v1alpha3.HTTPRetry)(nil),               // 47: istio.networking.v1alpha3.HTTPRetry
+	nil,                                      // 42: agentio.config.v1.ExtProcTLSSettings.GatewayClientCertificateSecretRefsEntry
+	(*v1.EgressPolicy)(nil),                  // 43: agentio.extensions.EgressPolicy
+	(*ExtensionProvider)(nil),                // 44: agentio.config.v1.ExtensionProvider
+	(*DefaultExtensionProviders)(nil),        // 45: agentio.config.v1.DefaultExtensionProviders
+	(*_struct.Struct)(nil),                   // 46: google.protobuf.Struct
+	(*TargetReference)(nil),                  // 47: agentio.config.v1.TargetReference
+	(*duration.Duration)(nil),                // 48: google.protobuf.Duration
+	(*v1alpha3.HTTPRetry)(nil),               // 49: istio.networking.v1alpha3.HTTPRetry
 }
 var file_api_config_v1_agentioconfig_proto_depIdxs = []int32{
 	23, // 0: agentio.config.v1.AgentioConfig.sandbox_ext_proc:type_name -> agentio.config.v1.ExtProcProvider
-	42, // 1: agentio.config.v1.AgentioConfig.egress_policies:type_name -> agentio.extensions.EgressPolicy
+	43, // 1: agentio.config.v1.AgentioConfig.egress_policies:type_name -> agentio.extensions.EgressPolicy
 	4,  // 2: agentio.config.v1.AgentioConfig.egress_gateways:type_name -> agentio.config.v1.EgressGateway
 	23, // 3: agentio.config.v1.AgentioConfig.additional_ext_procs:type_name -> agentio.config.v1.ExtProcProvider
 	41, // 4: agentio.config.v1.AgentioConfig.egress_authorization:type_name -> agentio.config.v1.EgressAuthorization
-	43, // 5: agentio.config.v1.AgentioConfig.extension_providers:type_name -> agentio.config.v1.ExtensionProvider
-	44, // 6: agentio.config.v1.AgentioConfig.default_providers:type_name -> agentio.config.v1.DefaultExtensionProviders
+	44, // 5: agentio.config.v1.AgentioConfig.extension_providers:type_name -> agentio.config.v1.ExtensionProvider
+	45, // 6: agentio.config.v1.AgentioConfig.default_providers:type_name -> agentio.config.v1.DefaultExtensionProviders
 	22, // 7: agentio.config.v1.EgressGateway.tls_termination:type_name -> agentio.config.v1.TlsTerminationConfig
 	23, // 8: agentio.config.v1.EgressGateway.ext_proc:type_name -> agentio.config.v1.ExtProcProvider
 	33, // 9: agentio.config.v1.EgressGateway.connect_rate_limit:type_name -> agentio.config.v1.LocalRateLimitSettings
@@ -3050,7 +3155,7 @@ var file_api_config_v1_agentioconfig_proto_depIdxs = []int32{
 	14, // 30: agentio.config.v1.NetworkLimitAction.generic_key:type_name -> agentio.config.v1.NetworkLimitGenericKeyAction
 	16, // 31: agentio.config.v1.BandwidthDescriptor.entries:type_name -> agentio.config.v1.NetworkLimitDescriptorEntry
 	17, // 32: agentio.config.v1.BandwidthDescriptor.bandwidth_limit:type_name -> agentio.config.v1.BandwidthRates
-	45, // 33: agentio.config.v1.AccessLogFormat.json:type_name -> google.protobuf.Struct
+	46, // 33: agentio.config.v1.AccessLogFormat.json:type_name -> google.protobuf.Struct
 	1,  // 34: agentio.config.v1.UpstreamTlsSettings.min_protocol_version:type_name -> agentio.config.v1.UpstreamTlsSettings.ProtocolVersion
 	1,  // 35: agentio.config.v1.UpstreamTlsSettings.max_protocol_version:type_name -> agentio.config.v1.UpstreamTlsSettings.ProtocolVersion
 	21, // 36: agentio.config.v1.EgressServiceEntry.endpoints:type_name -> agentio.config.v1.EgressServiceEntryEndpoint
@@ -3060,29 +3165,34 @@ var file_api_config_v1_agentioconfig_proto_depIdxs = []int32{
 	25, // 40: agentio.config.v1.ExtProcProvider.tls:type_name -> agentio.config.v1.ExtProcTLSSettings
 	24, // 41: agentio.config.v1.ExtProcProvider.service_ref:type_name -> agentio.config.v1.ServiceReference
 	2,  // 42: agentio.config.v1.ExtProcTLSSettings.mode:type_name -> agentio.config.v1.ExtProcTLSSettings.Mode
-	27, // 43: agentio.config.v1.ClusterSettings.http:type_name -> agentio.config.v1.HttpSettings
-	0,  // 44: agentio.config.v1.ProcessingModeOptions.header_mode:type_name -> agentio.config.v1.HeaderSendMode
-	46, // 45: agentio.config.v1.TcpSettings.idle_timeout:type_name -> google.protobuf.Duration
-	46, // 46: agentio.config.v1.TcpSettings.max_connection_duration:type_name -> google.protobuf.Duration
-	32, // 47: agentio.config.v1.HttpRoutingSettings.fallback:type_name -> agentio.config.v1.HttpRouteSettings
-	31, // 48: agentio.config.v1.HttpRoutingSettings.host_overrides:type_name -> agentio.config.v1.HttpRouteOverride
-	32, // 49: agentio.config.v1.HttpRouteOverride.settings:type_name -> agentio.config.v1.HttpRouteSettings
-	46, // 50: agentio.config.v1.HttpRouteSettings.timeout:type_name -> google.protobuf.Duration
-	47, // 51: agentio.config.v1.HttpRouteSettings.retries:type_name -> istio.networking.v1alpha3.HTTPRetry
-	34, // 52: agentio.config.v1.LocalRateLimitSettings.token_bucket:type_name -> agentio.config.v1.TokenBucket
-	35, // 53: agentio.config.v1.LocalRateLimitSettings.descriptors:type_name -> agentio.config.v1.RateLimitDescriptor
-	11, // 54: agentio.config.v1.LocalRateLimitSettings.rate_limits:type_name -> agentio.config.v1.NetworkLimitRule
-	46, // 55: agentio.config.v1.TokenBucket.fill_interval:type_name -> google.protobuf.Duration
-	36, // 56: agentio.config.v1.RateLimitDescriptor.entries:type_name -> agentio.config.v1.RateLimitEntry
-	34, // 57: agentio.config.v1.RateLimitDescriptor.token_bucket:type_name -> agentio.config.v1.TokenBucket
-	46, // 58: agentio.config.v1.GatewayHttpSettings.stream_idle_timeout:type_name -> google.protobuf.Duration
-	30, // 59: agentio.config.v1.GatewayHttpSettings.routing:type_name -> agentio.config.v1.HttpRoutingSettings
-	19, // 60: agentio.config.v1.GatewayTlsSettings.origination:type_name -> agentio.config.v1.UpstreamTlsSettings
-	61, // [61:61] is the sub-list for method output_type
-	61, // [61:61] is the sub-list for method input_type
-	61, // [61:61] is the sub-list for extension type_name
-	61, // [61:61] is the sub-list for extension extendee
-	0,  // [0:61] is the sub-list for field type_name
+	47, // 43: agentio.config.v1.ExtProcTLSSettings.client_certificate_secret_ref:type_name -> agentio.config.v1.TargetReference
+	47, // 44: agentio.config.v1.ExtProcTLSSettings.ca_secret_ref:type_name -> agentio.config.v1.TargetReference
+	47, // 45: agentio.config.v1.ExtProcTLSSettings.ca_config_map_ref:type_name -> agentio.config.v1.TargetReference
+	42, // 46: agentio.config.v1.ExtProcTLSSettings.gateway_client_certificate_secret_refs:type_name -> agentio.config.v1.ExtProcTLSSettings.GatewayClientCertificateSecretRefsEntry
+	27, // 47: agentio.config.v1.ClusterSettings.http:type_name -> agentio.config.v1.HttpSettings
+	0,  // 48: agentio.config.v1.ProcessingModeOptions.header_mode:type_name -> agentio.config.v1.HeaderSendMode
+	48, // 49: agentio.config.v1.TcpSettings.idle_timeout:type_name -> google.protobuf.Duration
+	48, // 50: agentio.config.v1.TcpSettings.max_connection_duration:type_name -> google.protobuf.Duration
+	32, // 51: agentio.config.v1.HttpRoutingSettings.fallback:type_name -> agentio.config.v1.HttpRouteSettings
+	31, // 52: agentio.config.v1.HttpRoutingSettings.host_overrides:type_name -> agentio.config.v1.HttpRouteOverride
+	32, // 53: agentio.config.v1.HttpRouteOverride.settings:type_name -> agentio.config.v1.HttpRouteSettings
+	48, // 54: agentio.config.v1.HttpRouteSettings.timeout:type_name -> google.protobuf.Duration
+	49, // 55: agentio.config.v1.HttpRouteSettings.retries:type_name -> istio.networking.v1alpha3.HTTPRetry
+	34, // 56: agentio.config.v1.LocalRateLimitSettings.token_bucket:type_name -> agentio.config.v1.TokenBucket
+	35, // 57: agentio.config.v1.LocalRateLimitSettings.descriptors:type_name -> agentio.config.v1.RateLimitDescriptor
+	11, // 58: agentio.config.v1.LocalRateLimitSettings.rate_limits:type_name -> agentio.config.v1.NetworkLimitRule
+	48, // 59: agentio.config.v1.TokenBucket.fill_interval:type_name -> google.protobuf.Duration
+	36, // 60: agentio.config.v1.RateLimitDescriptor.entries:type_name -> agentio.config.v1.RateLimitEntry
+	34, // 61: agentio.config.v1.RateLimitDescriptor.token_bucket:type_name -> agentio.config.v1.TokenBucket
+	48, // 62: agentio.config.v1.GatewayHttpSettings.stream_idle_timeout:type_name -> google.protobuf.Duration
+	30, // 63: agentio.config.v1.GatewayHttpSettings.routing:type_name -> agentio.config.v1.HttpRoutingSettings
+	19, // 64: agentio.config.v1.GatewayTlsSettings.origination:type_name -> agentio.config.v1.UpstreamTlsSettings
+	47, // 65: agentio.config.v1.ExtProcTLSSettings.GatewayClientCertificateSecretRefsEntry.value:type_name -> agentio.config.v1.TargetReference
+	66, // [66:66] is the sub-list for method output_type
+	66, // [66:66] is the sub-list for method input_type
+	66, // [66:66] is the sub-list for extension type_name
+	66, // [66:66] is the sub-list for extension extendee
+	0,  // [0:66] is the sub-list for field type_name
 }
 
 func init() { file_api_config_v1_agentioconfig_proto_init() }
@@ -3099,6 +3209,10 @@ func file_api_config_v1_agentioconfig_proto_init() {
 	file_api_config_v1_agentioconfig_proto_msgTypes[7].OneofWrappers = []any{}
 	file_api_config_v1_agentioconfig_proto_msgTypes[14].OneofWrappers = []any{}
 	file_api_config_v1_agentioconfig_proto_msgTypes[15].OneofWrappers = []any{}
+	file_api_config_v1_agentioconfig_proto_msgTypes[22].OneofWrappers = []any{
+		(*ExtProcTLSSettings_CaSecretRef)(nil),
+		(*ExtProcTLSSettings_CaConfigMapRef)(nil),
+	}
 	file_api_config_v1_agentioconfig_proto_msgTypes[34].OneofWrappers = []any{}
 	file_api_config_v1_agentioconfig_proto_msgTypes[37].OneofWrappers = []any{}
 	type x struct{}
@@ -3107,7 +3221,7 @@ func file_api_config_v1_agentioconfig_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_config_v1_agentioconfig_proto_rawDesc), len(file_api_config_v1_agentioconfig_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   39,
+			NumMessages:   40,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
