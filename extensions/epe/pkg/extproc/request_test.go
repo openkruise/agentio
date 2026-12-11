@@ -637,7 +637,7 @@ func TestHandleResponseHeaders_FinalizedStreamAcknowledgesFirstStaticMessageWith
 	state.awaitResponseHeaders = false
 	// An ImmediateResponse already went out, which is what makes the committed
 	// entry "blocked".
-	state.effect = effectBlocked
+	state.effect = messageEffect{blockReason: "policy_blocked"}
 	s.finishStream(context.Background(), state, nil)
 	headers := &extProcPb.HttpHeaders{Headers: &corev3.HeaderMap{Headers: []*corev3.HeaderValue{
 		{Key: ":status", RawValue: []byte("204")},

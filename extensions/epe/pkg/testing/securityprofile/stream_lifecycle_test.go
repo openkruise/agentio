@@ -18,14 +18,16 @@ package securityprofile
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 
 	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 
-	"github.com/openkruise/agentio/extensions/epe/pkg/testing/enginetest"
 	v1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
+
+	"github.com/openkruise/agentio/extensions/epe/pkg/testing/enginetest"
 )
 
 const blockingRuleYAML = `  - name: deny
@@ -70,6 +72,9 @@ func TestScenario_AbnormalTerminationStillLogged(t *testing.T) {
 	if got.Error == "" {
 		t.Error("Error is empty; the teardown reason must be recorded")
 	}
+	if !slices.Equal(got.Reasons, []string{"ext_proc_receive_failed"}) {
+		t.Errorf("Reasons = %v, want [ext_proc_receive_failed]", got.Reasons)
+	}
 }
 
 func TestScenario_CommittedBlockIsNotOverwrittenByRecvFailure(t *testing.T) {
@@ -86,6 +91,9 @@ func TestScenario_CommittedBlockIsNotOverwrittenByRecvFailure(t *testing.T) {
 	if len(entries) != 1 || entries[0].Outcome != "blocked" {
 		t.Fatalf("entries = %+v, want one blocked entry", entries)
 	}
+	if got := entries[0].Reasons; !slices.Equal(got, []string{"policy_blocked"}) {
+		t.Errorf("Reasons = %v, want [policy_blocked]", got)
+	}
 }
 
 func TestScenario_UnsentBlockIsAuditedAsError(t *testing.T) {
@@ -100,6 +108,29 @@ func TestScenario_UnsentBlockIsAuditedAsError(t *testing.T) {
 	entries := h.AccessLog.Entries()
 	if len(entries) != 1 || entries[0].Outcome != "error" {
 		t.Fatalf("entries = %+v, want one error entry", entries)
+	}
+	if got := entries[0].Reasons; !slices.Equal(got, []string{"ext_proc_send_failed"}) {
+		t.Errorf("Reasons = %v, want [ext_proc_send_failed]", got)
+	}
+}
+
+func TestScenario_UnexpectedRequestBodyAuditsProcessingFailure(t *testing.T) {
+	h := New(t, Options{})
+	msgs := blockedPeerRequest("GET", "api.example.com", "/x").Build()
+	msgs = append(msgs, &extProcPb.ProcessingRequest{
+		Request: &extProcPb.ProcessingRequest_RequestBody{
+			RequestBody: &extProcPb.HttpBody{EndOfStream: true},
+		},
+	})
+	verdict := h.RunMessages(t, msgs)
+	if verdict.Err == nil {
+		t.Fatal("want Process to reject the unexpected request body")
+	}
+	if len(verdict.AccessLog) != 1 || verdict.AccessLog[0].Outcome != "error" {
+		t.Fatalf("accesslog = %+v, want one error entry", verdict.AccessLog)
+	}
+	if got := verdict.AccessLog[0].Reasons; !slices.Equal(got, []string{"processing_failed"}) {
+		t.Errorf("Reasons = %v, want [processing_failed]", got)
 	}
 }
 
@@ -160,6 +191,9 @@ func TestScenario_StaticResponseHeadersAfterHeadersBypassAreAcknowledgedOnce(t *
 	}
 	if len(verdict.AccessLog) != 1 || verdict.AccessLog[0].Outcome != "bypassed" {
 		t.Fatalf("accesslog = %+v, want exactly one bypassed entry", verdict.AccessLog)
+	}
+	if got := verdict.AccessLog[0].Reasons; !slices.Equal(got, []string{"explicit_bypass"}) {
+		t.Errorf("Reasons = %v, want [explicit_bypass]", got)
 	}
 }
 

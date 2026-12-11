@@ -177,19 +177,19 @@ func TestFinishStream_OutcomeIsDerivedFromSentResponses(t *testing.T) {
 		},
 		{
 			name:    "a mutation was sent",
-			effect:  effectMutated,
+			effect:  messageEffect{mutationReasons: []string{"request_headers_modified"}},
 			matched: []filter.UnitRecord{{ID: filter.UnitID{Name: "r1"}}},
 			want:    "mutated",
 		},
 		{
 			name:    "an immediate response was sent",
-			effect:  effectBlocked,
+			effect:  messageEffect{blockReason: "policy_blocked"},
 			matched: []filter.UnitRecord{{ID: filter.UnitID{Name: "r1"}}},
 			want:    "blocked",
 		},
 		{
 			name:    "an error outranks a block",
-			effect:  effectBlocked,
+			effect:  messageEffect{blockReason: "policy_blocked"},
 			matched: []filter.UnitRecord{{ID: filter.UnitID{Name: "r1"}}},
 			err:     errors.New("send failed"),
 			want:    "error",
@@ -220,7 +220,7 @@ func TestFinishStream_OutcomeIsDerivedFromSentResponses(t *testing.T) {
 func TestFinishStream_StreamErrorDoesNotEraseTheFilterReason(t *testing.T) {
 	state := newStreamState()
 	state.lifecycle = lifecycleActive
-	state.effect = effectBlocked
+	state.effect = messageEffect{blockReason: "epe_request_headers_failed_closed"}
 	state.stream.Info.Matched = []filter.UnitRecord{{ID: filter.UnitID{Name: "r1"}}}
 	state.stream.Info.Error = "authz: upstream unreachable"
 
@@ -230,10 +230,12 @@ func TestFinishStream_StreamErrorDoesNotEraseTheFilterReason(t *testing.T) {
 	if got := state.stream.Info.Error; got != "authz: upstream unreachable" {
 		t.Errorf("Info.Error = %q, want the filter's reason preserved", got)
 	}
-	// The stream still ended in an error, so the outcome reports that — only the
-	// explanation is the filter's.
+	// The outcome and its reason still describe the stream failure.
 	if got := state.stream.Info.Outcome.String(); got != "error" {
 		t.Errorf("Outcome = %q, want error", got)
+	}
+	if got := state.stream.Info.OutcomeReasons; len(got) != 1 || got[0] != "stream_interrupted" {
+		t.Errorf("OutcomeReasons = %v, want [stream_interrupted]", got)
 	}
 }
 

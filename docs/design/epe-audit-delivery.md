@@ -37,7 +37,9 @@ Either choice adds one external-processing message for every forwarded request a
 
 ## Delivery and backpressure
 
-EPE writes a separate structured access log for every successfully handled request-header stream. The log includes `requestID`, `pod`, HTTP method, host, path, matched unit count, final outcome, actions, skipped filters, and an error when present. It uses one worker and a non-blocking queue of 4,096 entries by default; a full queue drops the log entry and increments `epe_audit_log_dropped_total`.
+EPE writes a separate structured access log for every successfully handled request-header stream. The log includes `requestID`, `pod`, HTTP method, host, path, matched unit count, final `outcome`, its `reasons`, actions, skipped filters, and an error when present. It uses one worker and a non-blocking queue of 4,096 entries by default; a full queue drops the log entry and increments `epe_audit_log_dropped_total`.
+
+The `reasons` array explains the final `outcome`. For example, if EPE sends both a request header change and a path rewrite, it logs `outcome="mutated"` with `reasons=["request_headers_modified","request_path_rewritten"]`. If a later local reply ends the request, `reasons` contains the reply's response-code detail or `policy_blocked`.
 
 Webhook events are rendered after the final rule outcome, then placed on a non-blocking bounded queue. The defaults are 8,192 entries and 96 workers; the `--audit-webhook-buffer-size` and `--audit-webhook-workers` flags change them. A full queue drops the event rather than delaying the request. On EPE shutdown, accepted work gets up to five seconds to drain; remaining work and late events are dropped. Track `epe_audit_webhook_dropped_total` for `buffer_full`, `draining`, `stopped`, or `shutdown_timeout`.
 

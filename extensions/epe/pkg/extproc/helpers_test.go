@@ -103,7 +103,7 @@ func pendingBodyState(t *testing.T, regs []filter.Registration, auditLogger *cap
 //
 // The two are fused deliberately. The audit outcome is derived from what was
 // sent, so a test that drives the handler directly and forgets the observation
-// audits as inert — and still passes, because effectNone makes the derivation
+// audits as inert — and still passes, because an empty effect makes the derivation
 // report passthrough rather than fail. A green test asserting an outcome the
 // product never produced is exactly the false enforcement claim the derived
 // outcome exists to prevent, so the observation is not left to the caller.

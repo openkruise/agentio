@@ -41,8 +41,7 @@ const DefaultBufferSize = 4096
 //
 // Outcome takes one of: "passthrough", "mutated", "blocked", "bypassed",
 // "error", and is derived from what EPE actually sent Envoy — see
-// extproc/outcome.go. An explicit bypass is visible only in Actions, never in
-// Outcome.
+// extproc/outcome.go. Reasons explains the final Outcome.
 //
 // Actions and Skipped share the element format
 // "<filter>:<kind>:<ns>/<profile>/<rule>#<ordinal>", and the kind decides which
@@ -65,6 +64,7 @@ type Entry struct {
 	Path          string
 	Units         int
 	Outcome       string
+	Reasons       []string
 	Actions       []string
 	Skipped       []string
 	Error         string
@@ -145,6 +145,9 @@ func (l *BufferedLogger) emit(e Entry) {
 	}
 	if e.Units > 0 {
 		kvs = append(kvs, "units", e.Units)
+	}
+	if len(e.Reasons) > 0 {
+		kvs = append(kvs, "reasons", e.Reasons)
 	}
 	if len(e.Actions) > 0 {
 		kvs = append(kvs, "actions", e.Actions)
