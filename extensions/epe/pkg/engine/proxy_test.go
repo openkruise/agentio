@@ -18,18 +18,20 @@ import (
 	"testing"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
+	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
 func TestProxyFirstExecutedAndLaterDeny(t *testing.T) {
-	selection := func(url string) filter.Mutation {
-		return filter.Mutation{Route: &filter.RouteMutation{Proxy: &filter.ProxySelection{URL: url}}}
+	first := upstreamproxy.Endpoint{Host: "first", Port: 80}
+	selection := func(endpoint upstreamproxy.Endpoint) filter.Mutation {
+		return filter.Mutation{Route: &filter.RouteMutation{Proxy: &filter.ProxySelection{Endpoint: endpoint}}}
 	}
 	for _, tc := range []struct {
 		name    string
 		last    filter.Action
 		blocked bool
 	}{
-		{"second proxy", filter.Continue(selection("https://second:443")), false},
+		{"second proxy", filter.Continue(selection(upstreamproxy.Endpoint{Host: "second", Port: 443, RequireTLS: true})), false},
 		{"later block", filter.Stop(filter.Reply{Status: 403}), true},
 		{"later bypass", filter.Bypass(), false},
 	} {
@@ -37,7 +39,7 @@ func TestProxyFirstExecutedAndLaterDeny(t *testing.T) {
 			e, units := routeTestEngine(
 				t,
 				&routeTestFilter{headers: filter.Continue()},
-				&routeTestFilter{headers: filter.Continue(selection("http://first:80"))},
+				&routeTestFilter{headers: filter.Continue(selection(first))},
 				&routeTestFilter{headers: tc.last},
 			)
 			r, err := e.EvalRequestHeaders(context.Background(), &filter.Stream{}, units)
@@ -50,7 +52,7 @@ func TestProxyFirstExecutedAndLaterDeny(t *testing.T) {
 				}
 				return
 			}
-			if r.Route == nil || r.Route.Proxy == nil || r.Route.Proxy.URL != "http://first:80" {
+			if r.Route == nil || r.Route.Proxy == nil || r.Route.Proxy.Endpoint != first {
 				t.Fatalf("first selection lost: %+v", r.Route)
 			}
 		})
@@ -58,7 +60,11 @@ func TestProxyFirstExecutedAndLaterDeny(t *testing.T) {
 }
 
 func TestProxyPendingBodyDeny(t *testing.T) {
-	m := filter.Mutation{Route: &filter.RouteMutation{Proxy: &filter.ProxySelection{URL: "http://first:80"}}}
+	m := filter.Mutation{
+		Route: &filter.RouteMutation{
+			Proxy: &filter.ProxySelection{Endpoint: upstreamproxy.Endpoint{Host: "first", Port: 80}},
+		},
+	}
 	e, units := routeTestEngine(
 		t,
 		&routeTestFilter{headers: filter.NeedBody(), body: filter.Stop(filter.Reply{Status: 403})},

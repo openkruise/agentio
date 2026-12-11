@@ -92,8 +92,9 @@ business paths, queries, and fragments are forbidden; a root slash is accepted.
 
 For HTTP and terminated HTTPS, EPE resolves the current request policy from its
 configured source. For allowed requests that select a proxy, EPE sends the
-proxy URL and resolved address in dynamic metadata. Envoy checks the endpoint
-and derives the origin from the request. Policy changes can take effect on
+proxy scheme, host and port, and the authorized origin authority in dynamic
+metadata. Envoy resolves, checks and pins the proxy's dial address for
+forwarding. Policy changes can take effect on
 later requests over the same connection.
 
 Porter supplies the connection-level SNI and TCP policy. TLS traffic reaches
@@ -137,8 +138,8 @@ which can allow direct connections to origins.
 The gateway's Rust module evaluates that rule at connection level and Envoy
 tunnels the client TLS stream through the authorized proxy without HTTP policy
 processing. For request-level proxy rules, EPE must be able to resolve the
-origin and proxy hostnames. Envoy must be able to reach the selected proxy
-address. Proxy failures reject the request or close the connection.
+origin hostname for destination authorization. Envoy must be able to resolve
+and reach the selected proxy. Proxy failures reject the request or close the connection.
 
 ### Allow one database endpoint for one Sandbox
 

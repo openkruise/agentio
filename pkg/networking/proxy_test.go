@@ -31,7 +31,11 @@ import (
 func ordinaryRoutes(host *route.VirtualHost) []*route.Route {
 	result := make([]*route.Route, 0, len(host.Routes))
 	for _, r := range host.Routes {
-		if r.Name != UpstreamProxyHTTP && r.Name != UpstreamProxyHTTPS && r.Name != UpstreamProxyTunnel {
+		switch r.GetRoute().GetCluster() {
+		case UpstreamProxyHTTP, UpstreamProxyHTTPS, UpstreamProxyTunnel:
+			continue
+		}
+		if r.GetName() != "invalid-proxy" {
 			result = append(result, r)
 		}
 	}
@@ -45,7 +49,7 @@ func ordinaryHTTPAction(match *matcher.Matcher_OnMatch) string {
 	return match.GetAction().GetName()
 }
 
-func TestHTTPForwardingInstallsProxyTunnelState(t *testing.T) {
+func TestHTTPForwardingInstallsProxyUpstreamState(t *testing.T) {
 	observer := &configv1.ExtProcProvider{Name: "observer", Service: "observer", Port: 9003}
 	resources, err := Build(
 		Inputs{
@@ -71,7 +75,8 @@ func TestHTTPForwardingInstallsProxyTunnelState(t *testing.T) {
 		if err := chain.Filters[0].GetTypedConfig().UnmarshalTo(manager); err != nil {
 			t.Fatal(err)
 		}
-		if allowAbsoluteURL := manager.GetHttpProtocolOptions().GetAllowAbsoluteUrl(); allowAbsoluteURL != nil && !allowAbsoluteURL.GetValue() {
+		allowAbsoluteURL := manager.GetHttpProtocolOptions().GetAllowAbsoluteUrl()
+		if allowAbsoluteURL != nil && !allowAbsoluteURL.GetValue() {
 			t.Fatalf("listener %s rejects absolute-form", name)
 		}
 		filters := httpFilterNames(manager)
@@ -82,8 +87,8 @@ func TestHTTPForwardingInstallsProxyTunnelState(t *testing.T) {
 		if len(filters) < len(want) || !slices.Equal(filters[:len(want)], want) {
 			t.Fatalf("listener %s must run %v first, got %v", name, want, filters)
 		}
-		if !slices.Contains(filters, proxyAuthorizedState) {
-			t.Fatalf("listener %s missing authorized proxy tunnel state", name)
+		if !slices.Contains(filters, proxyUpstreamStateFilterName) {
+			t.Fatalf("listener %s missing proxy upstream state", name)
 		}
 	}
 }
@@ -117,8 +122,8 @@ func TestServiceEntryUsesEPEProxyFilters(t *testing.T) {
 			t.Fatal(err)
 		}
 		names := httpFilterNames(manager)
-		if !slices.Contains(names, proxyAuthorizedState) {
-			t.Fatalf("%s missing authorized proxy tunnel state: %v", listenerName, names)
+		if !slices.Contains(names, proxyUpstreamStateFilterName) {
+			t.Fatalf("%s missing proxy upstream state: %v", listenerName, names)
 		}
 	}
 }

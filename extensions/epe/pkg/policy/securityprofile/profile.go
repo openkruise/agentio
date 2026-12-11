@@ -325,10 +325,7 @@ func (cr *Rule) MatchingIndex(req *httpreq.HTTPRequest) int {
 func compileRules(rules []v1alpha1.SecurityRule) ([]Rule, error) {
 	compiled := make([]Rule, 0, len(rules))
 	for _, rule := range rules {
-		if err := policy.ValidateProxyRule(rule); err != nil {
-			return nil, fmt.Errorf("rule %q: %w", rule.Name, err)
-		}
-		if err := policy.ValidateTLSRule(rule); err != nil {
+		if _, err := policy.ValidateTLSAndProxyRule(rule); err != nil {
 			return nil, fmt.Errorf("rule %q: %w", rule.Name, err)
 		}
 		if rule.Actions.TLS != nil {
@@ -405,6 +402,7 @@ func (m MatchMode) String() string {
 // GlobalSecurityProfile with its label selector, rule regexps, and audit
 // entries compiled once at write time.
 type Profile struct {
+	SNIPolicy *securityv1.SNIPolicy `json:"-"`
 	TCPPolicy *securityv1.TCPPolicy `json:"-"`
 	Meta      Meta
 	Selector  labels.Selector
@@ -485,6 +483,10 @@ func NewProfile(obj metav1.Object, spec *v1alpha1.SecurityProfileSpec) (*Profile
 		Version:           obj.GetResourceVersion(),
 	}
 	profile, err := newProfile(meta, spec)
+	if err != nil {
+		return nil, err
+	}
+	profile.SNIPolicy, err = policy.CompileSNIRules(spec.Rules)
 	if err != nil {
 		return nil, err
 	}

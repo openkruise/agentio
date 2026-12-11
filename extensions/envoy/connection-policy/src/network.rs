@@ -1,7 +1,12 @@
 // Copyright 2026 The Kruise Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{connection, dns, store, tcp::Prefix};
+use crate::{
+    connection,
+    destination::{self, PIN_KEY, Target, UPSTREAM_KEY},
+    dns, store,
+    tcp::Prefix,
+};
 use envoy_proxy_dynamic_modules_rust_sdk::{
     EnvoyNetworkFilter, EnvoyNetworkFilterConfig, EnvoyNetworkFilterScheduler, NetworkFilter,
     NetworkFilterConfig, abi::envoy_dynamic_module_type_network_connection_close_type as CloseType,
@@ -11,7 +16,6 @@ use serde::Deserialize;
 use std::{net::SocketAddr, sync::Arc};
 
 const FILTER_NAME: &str = "envoy_agentio_tcp_policy";
-use crate::destination::{PIN_KEY, UPSTREAM_KEY};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,11 +27,12 @@ struct Settings {
     denied_cidrs: Vec<Prefix>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 enum Mode {
     OriginalDst,
     DynamicForward,
+    ProxyEndpoint,
 }
 
 struct Config {
@@ -40,15 +45,12 @@ pub fn new_config<C: EnvoyNetworkFilterConfig, N: EnvoyNetworkFilter>(
     name: &str,
     bytes: &[u8],
 ) -> Option<Box<dyn NetworkFilterConfig<N>>> {
-    if name == crate::proxy_tunnel::FILTER_NAME {
-        return crate::proxy_tunnel::new_config(bytes);
-    }
     if name != FILTER_NAME {
         return None;
     }
     let result = (|| -> Result<Config, String> {
         let settings: Settings = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-        let dns = if matches!(settings.mode, Mode::DynamicForward) {
+        let dns = if !matches!(settings.mode, Mode::OriginalDst) {
             Some(dns::Resolver::shared(&settings.dns)?)
         } else {
             None
@@ -65,6 +67,7 @@ pub fn new_config<C: EnvoyNetworkFilterConfig, N: EnvoyNetworkFilter>(
 }
 
 struct Filter {
+    mode: Mode,
     dns: Option<Arc<dns::Resolver>>,
     denied_cidrs: Vec<Prefix>,
     policy: Option<store::TcpPolicyView>,
@@ -76,6 +79,7 @@ struct Filter {
 impl<N: EnvoyNetworkFilter> NetworkFilterConfig<N> for Config {
     fn new_network_filter(&self, _: &mut N) -> Box<dyn NetworkFilter<N>> {
         Box::new(Filter {
+            mode: self.settings.mode,
             dns: self.dns.clone(),
             denied_cidrs: self.settings.denied_cidrs.clone(),
             policy: None,
@@ -97,21 +101,21 @@ impl Filter {
         envoy: &mut impl EnvoyNetworkFilter,
         candidates: Vec<SocketAddr>,
     ) -> Status {
-        let policy = self
-            .policy
-            .as_ref()
-            .expect("policy installed before authorization");
-        let original = self
-            .original
-            .expect("target installed before authorization");
-        let candidates = if candidates.contains(&original) {
-            vec![original]
-        } else {
-            candidates
+        let selected = match self.mode {
+            Mode::ProxyEndpoint => destination::select(candidates, &self.denied_cidrs, |_| true),
+            _ => {
+                let policy = self.policy.as_ref().expect("origin policy installed");
+                let original = self.original.expect("origin address installed");
+                let candidates = if candidates.contains(&original) {
+                    vec![original]
+                } else {
+                    candidates
+                };
+                destination::select(candidates, &self.denied_cidrs, |target| {
+                    policy.permits(target)
+                })
+            }
         };
-        let selected = crate::destination::select(candidates, &self.denied_cidrs, |target| {
-            policy.permits(target)
-        });
         let Some(selected) = selected else {
             return deny(envoy, "agentio_tcp_policy_denied");
         };
@@ -121,22 +125,28 @@ impl Filter {
         self.permitted = true;
         Status::Continue
     }
-}
 
-impl<N: EnvoyNetworkFilter> NetworkFilter<N> for Filter {
-    fn on_new_connection(&mut self, envoy: &mut N) -> Status {
+    fn target(&mut self, envoy: &impl EnvoyNetworkFilter) -> Result<Target, &'static str> {
+        if matches!(self.mode, Mode::ProxyEndpoint) {
+            let endpoint = envoy
+                .get_filter_state_bytes(crate::PROXY_ENDPOINT_KEY)
+                .ok_or("agentio_proxy_endpoint_missing")?;
+            let endpoint = std::str::from_utf8(endpoint.as_slice())
+                .map_err(|_| "agentio_proxy_endpoint_invalid")?;
+            return destination::target(endpoint, 0);
+        }
         let Some(bytes) = envoy.get_filter_state_bytes(store::HASH_KEY) else {
-            return deny(envoy, "agentio_tcp_policy_missing");
+            return Err("agentio_tcp_policy_missing");
         };
         let Some(shared) = store::SharedPolicy::lookup(bytes.as_slice()) else {
-            return deny(envoy, "agentio_tcp_policy_unavailable");
+            return Err("agentio_tcp_policy_unavailable");
         };
         let end_before = envoy.get_filter_state_bytes(connection::TCP_END_BEFORE_KEY);
         self.policy = match shared.tcp_view(end_before.as_ref().map(|b| b.as_slice())) {
             Ok(policy) => Some(policy),
             Err(error) => {
                 envoy_log_error!("invalid TCP policy: {}", error);
-                return deny(envoy, "agentio_tcp_policy_invalid");
+                return Err("agentio_tcp_policy_invalid");
             }
         };
         if let Some(value) = envoy.get_filter_state_bytes(UPSTREAM_KEY) {
@@ -145,10 +155,10 @@ impl<N: EnvoyNetworkFilter> NetworkFilter<N> for Filter {
                 .and_then(|value| value.parse::<SocketAddr>().ok())
                 .filter(|target| target.port() > 0);
             let Some(target) = target else {
-                return deny(envoy, "agentio_tcp_destination_invalid");
+                return Err("agentio_tcp_destination_invalid");
             };
             self.original = Some(target);
-            return self.authorize(envoy, vec![target]);
+            return Ok(Target::Address(target));
         }
         let (ip, port) = envoy.get_local_address();
         let target = match ip
@@ -157,12 +167,12 @@ impl<N: EnvoyNetworkFilter> NetworkFilter<N> for Filter {
             .zip(u16::try_from(port).ok())
         {
             Some((ip, port)) if port > 0 => SocketAddr::new(ip.to_canonical(), port),
-            _ => return deny(envoy, "agentio_tcp_destination_invalid"),
+            _ => return Err("agentio_tcp_destination_invalid"),
         };
         self.original = Some(target);
-        let Some(dns) = &self.dns else {
-            return self.authorize(envoy, vec![target]);
-        };
+        if self.dns.is_none() {
+            return Ok(Target::Address(target));
+        }
         let name = envoy
             .get_filter_state_bytes(b"agentio.tls.outer_sni")
             .or_else(|| envoy.get_requested_server_name());
@@ -172,13 +182,25 @@ impl<N: EnvoyNetworkFilter> NetworkFilter<N> for Filter {
             .transpose()
         {
             Ok(Some(name)) if !name.is_empty() => name.to_owned(),
-            Ok(_) => return self.authorize(envoy, vec![target]),
-            Err(_) => return deny(envoy, "agentio_tcp_sni_invalid"),
+            Ok(_) => return Ok(Target::Address(target)),
+            Err(_) => return Err("agentio_tcp_sni_invalid"),
         };
         if let Ok(ip) = name.parse::<std::net::IpAddr>() {
-            return self.authorize(envoy, vec![SocketAddr::new(ip, target.port())]);
+            return Ok(Target::Address(SocketAddr::new(ip, target.port())));
         }
-        match dns.resolve(name, target.port(), || {
+        Ok(Target::Hostname(name, target.port()))
+    }
+}
+
+impl<N: EnvoyNetworkFilter> NetworkFilter<N> for Filter {
+    fn on_new_connection(&mut self, envoy: &mut N) -> Status {
+        let (name, port) = match self.target(envoy) {
+            Ok(Target::Address(address)) => return self.authorize(envoy, vec![address]),
+            Ok(Target::Hostname(name, port)) => (name, port),
+            Err(reason) => return deny(envoy, reason),
+        };
+        let dns = self.dns.as_ref().expect("hostname requires a resolver");
+        match dns.resolve(name, port, || {
             let scheduler = envoy.new_scheduler();
             move || scheduler.commit(0)
         }) {
@@ -229,6 +251,7 @@ mod tests {
 
     fn filter() -> Filter {
         Filter {
+            mode: Mode::DynamicForward,
             dns: None,
             denied_cidrs: Vec::new(),
             policy: None,
@@ -236,6 +259,45 @@ mod tests {
             resolution: None,
             permitted: false,
         }
+    }
+
+    #[test]
+    fn proxy_candidates_use_only_the_gateway_denied_cidrs() {
+        let mut filter = filter();
+        filter.mode = Mode::ProxyEndpoint;
+        filter.denied_cidrs = serde_json::from_str(r#"["192.0.2.20/32"]"#).unwrap();
+        let mut envoy = MockEnvoyNetworkFilter::new();
+        envoy
+            .expect_get_filter_state_bytes()
+            .withf(|key| key == crate::PROXY_ENDPOINT_KEY)
+            .once()
+            .returning(|_| Some(EnvoyBuffer::new(b"proxy.example:8443")));
+        assert_eq!(
+            filter.target(&envoy),
+            Ok(Target::Hostname("proxy.example".into(), 8443))
+        );
+        envoy
+            .expect_close_with_details()
+            .withf(|_, reason| reason == "agentio_tcp_policy_denied")
+            .once()
+            .return_const(());
+        let blocked = "192.0.2.20:8443".parse().unwrap();
+        assert_eq!(
+            filter.authorize(&mut envoy, vec![blocked]),
+            Status::StopIteration
+        );
+        envoy
+            .expect_set_filter_state_typed()
+            .withf(|key, value| key == PIN_KEY && value == b"192.0.2.21:8443")
+            .once()
+            .return_const(true);
+        assert_eq!(
+            filter.authorize(
+                &mut envoy,
+                vec![blocked, "192.0.2.21:8443".parse().unwrap()]
+            ),
+            Status::Continue
+        );
     }
 
     #[test]

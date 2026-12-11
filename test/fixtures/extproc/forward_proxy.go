@@ -15,6 +15,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -59,13 +60,18 @@ func forwardProxyTunnel(w http.ResponseWriter, target string) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	defer upstream.Close()
+	closeConn := func(conn net.Conn) {
+		if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			forwardProxyLog.Warn("close CONNECT connection failed", "error", err)
+		}
+	}
+	defer closeConn(upstream)
 	client, buffer, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		forwardProxyLog.Warn("hijack CONNECT failed", "error", err)
 		return
 	}
-	defer client.Close()
+	defer closeConn(client)
 	if _, err := fmt.Fprint(buffer, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		forwardProxyLog.Warn("write CONNECT response failed", "error", err)
 		return
@@ -75,7 +81,7 @@ func forwardProxyTunnel(w http.ResponseWriter, target string) {
 		return
 	}
 	go func() {
-		defer upstream.Close()
+		defer closeConn(upstream)
 		if _, err := io.Copy(upstream, buffer); err != nil {
 			forwardProxyLog.Warn("copy CONNECT request failed", "error", err)
 		}

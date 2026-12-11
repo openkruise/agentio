@@ -65,7 +65,7 @@ func (s *Server) HandleRequestBody(
 	// can only narrow dispatch through ResponseScope.
 	state.responseScope = reqBodyRes.ResponseScope
 
-	responses := translateProxyBody(state.stream, reqBodyRes)
+	responses := translateRequestBodyResult(reqBodyRes, state.stream.Caller)
 	if len(responses) == 1 && responses[0].GetImmediateResponse() != nil {
 		reqBodyRes.Disposition = engine.DispositionBlocked
 	}

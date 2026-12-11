@@ -32,14 +32,6 @@ type Endpoint struct {
 	RequireTLS bool
 }
 
-func (e Endpoint) String() string {
-	scheme := "http"
-	if e.RequireTLS {
-		scheme = "https"
-	}
-	return scheme + "://" + net.JoinHostPort(e.Host, strconv.Itoa(int(e.Port)))
-}
-
 // Parse validates the unauthenticated proxy endpoint. An explicit port is required.
 func Parse(raw string) (Endpoint, error) {
 	if len(raw) > 2048 {
@@ -54,10 +46,8 @@ func Parse(raw string) (Endpoint, error) {
 	if scheme != "http" && scheme != "https" {
 		return Endpoint{}, fmt.Errorf("unsupported upstream proxy scheme %q: only http and https are supported", scheme)
 	}
-	if u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
-		strings.Contains(raw, "#") ||
-		(u.Path != "" && u.Path != "/") ||
-		u.RawPath != "" {
+	// RequestURI normalizes an empty path to "/" and preserves escapes and queries.
+	if u.User != nil || u.Opaque != "" || u.RequestURI() != "/" || strings.Contains(raw, "#") {
 		return Endpoint{}, fmt.Errorf("proxy URL cannot contain userinfo, path, query or fragment")
 	}
 	host, port, err := net.SplitHostPort(u.Host)

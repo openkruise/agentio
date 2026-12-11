@@ -356,7 +356,7 @@ func TestBuildWithoutSNITrafficPolicyUsesProtocolMatcher(t *testing.T) {
 		forwardTCPChain,
 		forwardTLSChain,
 		sniDenyChain,
-		ProxySNIChain,
+		ProxyTLSChain,
 	}; !equalStrings(
 		gotChains,
 		want,

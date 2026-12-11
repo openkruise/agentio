@@ -17,6 +17,8 @@ package filter
 import (
 	"fmt"
 	"net/netip"
+
+	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
 // RouteMutation describes request routing changes. It and all nested values
@@ -34,9 +36,9 @@ type RouteMutation struct {
 
 // ProxySelection records the selected proxy endpoint.
 type ProxySelection struct {
-	URL string
-	// Address is filled by final request authorization.
-	Address netip.AddrPort
+	Endpoint upstreamproxy.Endpoint
+	// OriginAuthority is the final authorized business host and port.
+	OriginAuthority string
 }
 
 // UpstreamTarget identifies the actual connection destination without rewriting
@@ -49,9 +51,6 @@ type UpstreamTarget struct {
 // Validate checks the routing data contract. A nil or empty RouteMutation is a
 // no-op; a non-nil Upstream must contain a valid destination.
 func (r *RouteMutation) Validate() error {
-	if r != nil && r.Proxy != nil && r.Proxy.URL == "" {
-		return fmt.Errorf("proxy URL is required")
-	}
 	if r == nil || r.Upstream == nil {
 		return nil
 	}

@@ -106,6 +106,7 @@ func (s *nativePostProcessor) Process(stream extservice.ExternalProcessor_Proces
 				response.HeaderMutation = &extservice.HeaderMutation{
 					SetHeaders: []*corev3.HeaderValueOption{
 						{Header: &corev3.HeaderValue{Key: "x-post-processor", RawValue: []byte("modified")}},
+						{Header: &corev3.HeaderValue{Key: "x-agentio-sandbox-token", RawValue: []byte("late-token")}},
 					},
 				}
 			}
@@ -153,7 +154,7 @@ func (s nativeQuerySigner) OnRequestHeaders(ctx context.Context, st *filter.Stre
 type nativeADS struct {
 	discoveryservice.UnimplementedAggregatedDiscoveryServiceServer
 	workload *anypb.Any
-	profile  *anypb.Any
+	profiles map[string]*anypb.Any
 	requests atomic.Int64
 }
 
@@ -192,10 +193,15 @@ func (s *nativeADS) DeltaAggregatedResources(
 				}
 				response.Resources = append(response.Resources, resource)
 			case model.SecurityProfileType:
-				response.Resources = append(
-					response.Resources,
-					&discoveryservice.Resource{Name: name, Version: "1", Resource: s.profile},
-				)
+				for resourceName, resource := range s.profiles {
+					if name == "*" || name == resourceName {
+						response.Resources = append(response.Resources, &discoveryservice.Resource{
+							Name:     resourceName,
+							Version:  "1",
+							Resource: resource,
+						})
+					}
+				}
 			default:
 				response.RemovedResources = append(response.RemovedResources, name)
 			}
@@ -221,22 +227,15 @@ func (s nativeVerdictServer) Process(stream extservice.ExternalProcessor_Process
 func (s nativeVerdictStream) Send(response *extservice.ProcessingResponse) error {
 	metadata := response.GetDynamicMetadata().GetFields()["agentio.proxy"].GetStructValue()
 	if metadata != nil {
-		if text := metadata.Fields["decision"].GetStringValue(); text != "" {
-			var decision map[string]any
-			if err := json.Unmarshal([]byte(text), &decision); err != nil {
-				return err
-			}
-			switch s.fault {
-			case "proxy-port":
-				decision["proxyURL"] = "http://proxy.test:1"
-			case "missing-pin":
-				delete(decision, "proxyAddress")
-			}
-			data, err := json.Marshal(decision)
-			if err != nil {
-				return err
-			}
-			metadata.Fields["decision"] = structpb.NewStringValue(string(data))
+		switch s.fault {
+		case "invalid-scheme":
+			metadata.Fields["scheme"] = structpb.NewStringValue("tcp")
+		case "empty-pin":
+			metadata.Fields["address"] = structpb.NewStringValue("")
+		case "missing-proxy-name":
+			delete(metadata.Fields, "server_name")
+		case "missing-pin":
+			delete(metadata.Fields, "address")
 		}
 	}
 	return s.ExternalProcessor_ProcessServer.Send(response)
@@ -331,7 +330,7 @@ func nativeHBONECertificates(t *testing.T) nativeHBONE {
 	return nativeHBONE{root: string(root), chain: chain, key: key, client: client, roots: roots}
 }
 
-func nativeCertificate(t *testing.T, name string) nativeCert {
+func nativeCertificate(t *testing.T, name string, ips ...net.IP) nativeCert {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -345,6 +344,7 @@ func nativeCertificate(t *testing.T, name string) nativeCert {
 		SerialNumber:          serial,
 		Subject:               pkix.Name{CommonName: name},
 		DNSNames:              []string{name},
+		IPAddresses:           ips,
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(time.Hour),
 		IsCA:                  true,
@@ -416,18 +416,23 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 		{"only_proxy_origin_https_via_http", true, false, false, ""}, {"only_proxy_origin_https_via_https", true, true, false, ""},
 		{"sequence_http_http", false, false, false, ""}, {"sequence_http_https", false, true, false, ""},
 		{"sequence_https_http", true, false, false, ""}, {"sequence_https_https", true, true, false, ""},
+		{"sequence_h2_https", true, true, false, ""},
+		{"sequence_http_proxy_identity", false, true, false, ""}, {"sequence_https_proxy_identity", true, true, false, ""},
 		{"concurrent_https_proxies", true, true, false, ""},
 		{"https_http", true, false, false, ""}, {"https_https", true, true, false, ""},
 		{"https_h2_http", true, false, false, ""}, {"https_h2_https", true, true, false, ""},
 		{"signed_query_http", false, false, false, ""}, {"signed_query_https", true, true, false, ""},
-		{"absolute_http_denied", false, false, false, "absolute"}, {"absolute_https_denied", true, true, false, "absolute"},
+		{"absolute_http", false, false, false, ""}, {"absolute_https", true, true, false, ""},
 
 		{"passthrough_http", true, false, true, ""}, {"passthrough_https", true, true, true, ""},
 		{"wrong_proxy_ca", true, true, false, "proxy-ca"}, {"wrong_origin_ca", true, true, false, "origin-ca"},
 		{"wrong_proxy_san", true, true, false, "proxy-san"}, {"wrong_origin_san", true, true, false, "origin-san"},
 
+		{"passthrough_wrong_proxy_san", true, true, true, "sni-proxy-san"},
+		{"passthrough_origin_denied", true, true, true, "sni-origin-deny"},
+		{"passthrough_proxy_ip_denied", true, false, true, "sni-proxy-deny"},
+		{"passthrough_proxy_ip_as_origin_denied", true, false, true, ""},
 		{"passthrough_dns_failure", true, true, true, "sni-dns"}, {"passthrough_proxy_ca_failure", true, true, true, "sni-proxy-ca"},
-		{"dns_pin", true, true, false, ""},
 		{"connect_502", true, true, false, "502"}, {"later_block", false, false, false, "block"},
 		{"mcp_body_deny", false, false, false, "mcp"},
 		{"mcp_body_allow", true, true, false, ""},
@@ -442,8 +447,10 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 
 		{"only_proxy_http_no_ca", false, false, false, ""},
 		{"proxy_response_only_processor", true, true, false, ""},
-		{"tampered_proxy_port", false, false, false, "proxy-port"},
+		{"invalid_proxy_scheme", false, false, false, "invalid-scheme"},
 		{"missing_pin", false, false, false, "missing-pin"},
+		{"empty_endpoint", false, false, false, "empty-pin"},
+		{"missing_https_proxy_identity", true, true, false, "missing-proxy-name"},
 		{"proxy_ip_acl", false, false, false, "acl"},
 		{"unmanaged_connect_native", false, false, false, ""},
 		{"managed_connect_denied", false, false, false, ""},
@@ -457,12 +464,13 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 			ordinary := strings.HasPrefix(c.name, "ordinary_")
 			observeProxiedRequest := c.name == "mcp_body_allow_post_observer"
 			concurrentProxies := c.name == "concurrent_https_proxies"
+			sameProxyAddress := c.name == "sequence_http_proxy_identity" || c.name == "sequence_https_proxy_identity"
 			withTrailers := strings.HasSuffix(c.name, "_trailers")
 			var wantOriginProtocol string
 			switch c.name {
 			case "https_http", "https_https":
 				wantOriginProtocol = "HTTP/1.1"
-			case "https_h2_http", "https_h2_https":
+			case "https_h2_http", "https_h2_https", "sequence_h2_https":
 				wantOriginProtocol = "HTTP/2.0"
 			}
 			originCA, proxyCA, gatewayCA := nativeCertificate(
@@ -471,18 +479,16 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 			), nativeCertificate(
 				t,
 				"proxy.test",
+				net.ParseIP(proxyIP),
 			), nativeCertificate(
 				t,
 				"origin.test",
 			)
-			if c.fault == "proxy-san" {
+			if c.fault == "proxy-san" || c.fault == "sni-proxy-san" {
 				proxyCA = nativeCertificate(t, "wrong.proxy.test")
 			}
 			if c.fault == "origin-san" {
 				originCA = nativeCertificate(t, "wrong.origin.test")
-			}
-			if c.name == "dns_pin" {
-				proxyCA = nativeCertificate(t, "does-not-resolve.test")
 			}
 			var originCalls, proxyConnections, connects atomic.Int64
 			release, canceled := make(chan struct{}), make(chan struct{})
@@ -507,14 +513,17 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 					r.Header.Get("x-egress-route") != "payments" {
 					t.Error("EPE header modification missing")
 				}
-				if c.name == "ordinary_http_postprocessor" && r.Header.Get("x-post-processor") != "modified" {
-					t.Error("ordinary request lost additional processor")
+				if (observeProxiedRequest || c.name == "ordinary_http_postprocessor") &&
+					(r.Header.Get("x-post-processor") != "modified" ||
+						r.Header.Get("x-agentio-sandbox-token") != "late-token") {
+					t.Error("request lost an additional processor header")
 				}
-				if !c.passthrough && !ordinary && r.Header.Get("x-agentio-proxy-permit") != "" {
-					t.Error("client internal header leaked")
+				if !c.passthrough && !ordinary && r.Header.Get("proxy-authorization") != "" {
+					t.Error("client proxy-authorization reached the origin")
 				}
-				if !c.passthrough && r.Header.Get("x-agentio-business-id") != "kept" {
-					t.Error("business header removed")
+				if !c.passthrough && (r.Header.Get("x-agentio-proxy-trace") != "kept" ||
+					r.Header.Get("x-agentio-sandbox-id") != "business-id") {
+					t.Error("request lost a business header")
 				}
 				count, err := io.Copy(io.Discard, r.Body)
 				if err != nil {
@@ -553,6 +562,9 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 					_, writeErr := io.WriteString(w, "short")
 					discardTestErr(writeErr)
 					return
+				}
+				if strings.HasPrefix(c.name, "sequence") && c.originTLS {
+					w.Header().Set("X-Origin-Peer", r.RemoteAddr)
 				}
 				w.Header().Set("Trailer", "X-End")
 				if concurrentProxies && r.URL.Path == "/a" {
@@ -684,7 +696,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 			}
 			defer proxy.Close()
 			proxyURL := scheme + "://proxy.test:" + strconv.Itoa(proxy.Listener.Addr().(*net.TCPAddr).Port)
-			if c.name == "dns_pin" || c.fault == "sni-dns" {
+			if c.fault == "sni-dns" || c.fault == "dns" {
 				proxyURL = strings.Replace(proxyURL, "proxy.test", "does-not-resolve.test", 1)
 			}
 			var outlets []string
@@ -692,15 +704,21 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 			baseHandler := proxy.Config.Handler
 			wrap := func(label string) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					outlet := label
+					if sameProxyAddress && r.TLS.ServerName == "" {
+						outlet = "B" // IP SAN on the same socket address as proxy.test.
+					}
 					outletsMu.Lock()
-					outlets = append(outlets, label)
+					outlets = append(outlets, outlet)
 					outletsMu.Unlock()
 					baseHandler.ServeHTTP(w, r)
 				})
 			}
 			proxy.Config.Handler = wrap("A")
 			var proxyBURL string
-			if strings.HasPrefix(c.name, "sequence") || concurrentProxies {
+			if sameProxyAddress {
+				proxyBURL = strings.Replace(proxyURL, "proxy.test", proxyIP, 1)
+			} else if strings.HasPrefix(c.name, "sequence") || concurrentProxies {
 				b := httptest.NewUnstartedServer(wrap("B"))
 				if err := b.Listener.Close(); err != nil {
 					t.Fatal(err)
@@ -797,7 +815,25 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 				t.Fatal(err)
 			}
 			directory := t.TempDir()
-			porterPort, ads, stopPorter := nativeLivePorter(t, projector, directory, wire)
+			profiles := []*securityv1.SecurityProfile{wire}
+			if c.fault == "sni-origin-deny" || c.name == "passthrough_proxy_ip_as_origin_denied" {
+				cidr := "192.0.2.10/32"
+				if c.name == "passthrough_proxy_ip_as_origin_denied" {
+					cidr = proxyIP + "/32"
+				}
+				prior := &securityv1.SecurityProfile{
+					Name:      "prior",
+					Uid:       "prior",
+					Namespace: "ns",
+					TcpPolicy: &securityv1.TCPPolicy{Rules: []*securityv1.TCPRule{{
+						Name:   "deny-origin",
+						Match:  []*securityv1.TCPMatch{{Cidrs: []string{cidr}}},
+						Action: securityv1.TCPAction_TCP_ACTION_DENY,
+					}}},
+				}
+				profiles = []*securityv1.SecurityProfile{prior, wire}
+			}
+			porterPort, ads, stopPorter := nativeLivePorter(t, projector, directory, profiles...)
 			edge := nativeHBONECertificates(t)
 			regs, err := wiring.BuildValidationFilters()
 			if err != nil {
@@ -828,13 +864,6 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 						switch host {
 						case "origin.test":
 							// The proxy fixture dials the separate origin listener.
-						case "proxy.test", "does-not-resolve.test":
-							if c.fault == "dns" {
-								return dnsclient.LookupResult{}, fmt.Errorf("fixture DNS unavailable")
-							}
-							if c.fault == "acl" {
-								ip = netip.MustParseAddr("127.0.0.1")
-							}
 						default:
 							return dnsclient.LookupResult{}, fmt.Errorf("unexpected fixture DNS name %q", host)
 						}
@@ -873,7 +902,9 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 			var additional []*configv1.ExtProcProvider
 			if observeProxiedRequest || c.name == "ordinary_http_postprocessor" ||
 				c.name == "proxy_response_only_processor" {
-				post = &nativePostProcessor{mutateRequest: c.name == "ordinary_http_postprocessor"}
+				post = &nativePostProcessor{
+					mutateRequest: observeProxiedRequest || c.name == "ordinary_http_postprocessor",
+				}
 				listener, err := net.Listen("tcp4", "127.0.0.1:0")
 				if err != nil {
 					t.Fatal(err)
@@ -890,7 +921,12 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 					additional[0].Response = &configv1.ProcessingModeOptions{HeaderMode: configv1.HeaderSendMode_SEND}
 				}
 			}
+			var gatewayACL *configv1.EgressAuthorization
+			if c.fault == "sni-proxy-deny" || c.fault == "acl" {
+				gatewayACL = &configv1.EgressAuthorization{DeniedCidrs: []string{proxyIP + "/32"}}
+			}
 			resources, err := networking.Build(networking.Inputs{
+				EgressAuthorization: gatewayACL,
 				Gateway:             model.Gateway{Namespace: "ns", Name: "egress", Config: gatewayConfig},
 				AdditionalExtProcs:  additional,
 				DiscoveryAddress:    "unused:15012",
@@ -1000,10 +1036,14 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 				secure := tls.Client(conn, tlsConfig)
 				conn = secure
 				if err = secure.Handshake(); err != nil {
-					if c.fault == "sni-dns" || c.fault == "sni-proxy-ca" {
+					if strings.HasPrefix(c.fault, "sni-") {
 						var timeout net.Error
 						if errors.As(err, &timeout) && timeout.Timeout() {
 							t.Fatal("proxy failure did not close promptly")
+						}
+						if (c.fault == "sni-origin-deny" || c.fault == "sni-proxy-deny") &&
+							proxyConnections.Load() != 0 {
+							t.Fatalf("gateway denial opened %d proxy sockets", proxyConnections.Load())
 						}
 						if originCalls.Load() != 0 || connects.Load() != 0 {
 							t.Fatal("proxy failure reached origin")
@@ -1026,11 +1066,17 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 					defer func() { discardTestErr(client.Close()) }()
 					get := func(path string) io.ReadCloser {
 						t.Helper()
-						req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+originAuthority+path, nil)
+						req, err := http.NewRequestWithContext(
+							t.Context(),
+							http.MethodGet,
+							"https://"+originAuthority+path,
+							nil,
+						)
 						if err != nil {
 							t.Fatal(err)
 						}
-						req.Header.Set("X-Agentio-Business-Id", "kept")
+						req.Header.Set("X-Agentio-Proxy-Trace", "kept")
+						req.Header.Set("X-Agentio-Sandbox-Id", "business-id")
 						resp, err := client.RoundTrip(req)
 						if err != nil {
 							t.Fatal(err)
@@ -1074,8 +1120,12 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 					"/?AccessKeyId=old&Action=DescribeRegions&Signature=old&SignatureMethod=HMAC-SHA1&SignatureVersion=1.0",
 				}
 			}
-			if c.fault == "absolute" {
-				paths = []string{"http://" + originAuthority + "/v1?q=1"}
+			if strings.HasPrefix(c.name, "absolute_") {
+				originScheme := "http"
+				if c.originTLS {
+					originScheme = "https"
+				}
+				paths = []string{originScheme + "://" + originAuthority + "/v1?q=1"}
 			}
 			if c.name == "large_upload" {
 				method = "POST"
@@ -1089,12 +1139,13 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 				// The observed destination supplies the port even when Host omits it.
 				requestHost = "origin.test"
 			}
+			var originPeers []string
 			for _, path := range paths {
 				if withTrailers {
 					method = "POST"
 					if _, err := fmt.Fprintf(
 						conn,
-						"POST %s HTTP/1.1\r\nHost: %s\r\nx-agentio-business-id: kept\r\nTransfer-Encoding: chunked\r\nTrailer: X-Sent\r\n\r\n5\r\nhello\r\n0\r\nX-Sent: done\r\n\r\n",
+						"POST %s HTTP/1.1\r\nHost: %s\r\nx-agentio-proxy-trace: kept\r\nx-agentio-sandbox-id: business-id\r\nTransfer-Encoding: chunked\r\nTrailer: X-Sent\r\n\r\n5\r\nhello\r\n0\r\nX-Sent: done\r\n\r\n",
 						path,
 						originAuthority,
 					); err != nil {
@@ -1107,7 +1158,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 					}
 					if _, err := fmt.Fprintf(
 						conn,
-						"%s %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2025-06-18\r\nContent-Length: %d\r\nx-agentio-business-id: kept\r\nx-agentio-proxy-permit: forged\r\nx-agentio-proxy-url: http://attacker.invalid:80\r\nx-envoy-original-dst-host: 127.0.0.1:1\r\n\r\n%s",
+						"%s %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nMcp-Protocol-Version: 2025-06-18\r\nContent-Length: %d\r\nx-agentio-proxy-trace: kept\r\nx-agentio-sandbox-id: business-id\r\nproxy-authorization: fixture\r\nx-envoy-original-dst-host: 127.0.0.1:1\r\n\r\n%s",
 						method,
 						path,
 						requestHost,
@@ -1129,6 +1180,9 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 				response, err = http.ReadResponse(reader, &http.Request{Method: method})
 				if err != nil {
 					t.Fatal(err)
+				}
+				if proxyBURL != "" && c.originTLS {
+					originPeers = append(originPeers, response.Header.Get("X-Origin-Peer"))
 				}
 				if c.name == "cancel" {
 					if closeErr := conn.Close(); closeErr != nil {
@@ -1167,15 +1221,6 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 				want := 200
 				if c.fault == "block" || c.fault == "mcp" || c.fault == "acl" {
 					want = 403
-				} else if c.fault == "absolute" {
-					// Pinned Envoy returns 404 for the codec's absolute_path_rejected.
-					want = 404
-					log, err := os.ReadFile(filepath.Join(directory, "envoy.log"))
-					if err != nil || !strings.Contains(string(log), "absolute_path_rejected") {
-						t.Fatalf("absolute-form was not rejected by the codec: %v", err)
-					}
-				} else if c.fault == "dns" {
-					want = 500
 				} else if c.fault != "" {
 					want = 503
 				}
@@ -1185,12 +1230,14 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 				if c.name == "proxy_response_only_processor" && response.Header.Get("x-post-response") != "kept" {
 					t.Fatal("response-only additional processor was restricted")
 				}
-				if c.fault == "block" || c.fault == "mcp" || c.fault == "absolute" || ordinary {
+				if c.fault == "block" || c.fault == "mcp" || ordinary {
 					if proxyConnections.Load() != 0 {
 						t.Fatalf("denial opened %d proxy sockets", proxyConnections.Load())
 					}
 				}
-				if strings.HasPrefix(c.name, "tampered") || strings.HasPrefix(c.name, "missing_") || c.fault == "acl" ||
+				if c.fault == "invalid-scheme" || c.fault == "missing-pin" || c.fault == "empty-pin" ||
+					c.fault == "missing-proxy-name" ||
+					c.fault == "acl" ||
 					c.fault == "dns" {
 					if proxyConnections.Load() != 0 {
 						t.Fatalf("invalid verdict opened %d proxy sockets", proxyConnections.Load())
@@ -1223,8 +1270,21 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 				outletsMu.Lock()
 				actual := strings.Join(outlets, ",")
 				outletsMu.Unlock()
-				if actual != "A,B,A" || proxyConnections.Load() != 3 {
-					t.Fatalf("outlets=%s proxySockets=%d", actual, proxyConnections.Load())
+				wantOutlets := "A,B,A" // A plaintext origin sends one absolute-form request per hop.
+				if c.originTLS {
+					wantOutlets = "A,B" // One CONNECT per tunnel, with the third request back on A.
+					if originPeers[0] == "" || originPeers[1] == "" || originPeers[0] == originPeers[1] ||
+						originPeers[0] != originPeers[2] {
+						t.Fatalf("origin peers for A,B,A = %v", originPeers)
+					}
+				}
+				if actual != wantOutlets || proxyConnections.Load() != 2 {
+					t.Fatalf(
+						"outlets=%s proxySockets=%d, want %s on two sockets",
+						actual,
+						proxyConnections.Load(),
+						wantOutlets,
+					)
 				}
 			}
 			t.Logf(
@@ -1249,7 +1309,7 @@ func newRule(spec *api.SecurityProfileSpec) *api.SecurityRule {
 func nativeLivePorter(
 	t *testing.T,
 	binary, directory string,
-	wire *securityv1.SecurityProfile,
+	profiles ...*securityv1.SecurityProfile,
 ) (int, *nativeADS, func() error) {
 	t.Helper()
 	certificate := nativeADSCertificate(t)
@@ -1260,16 +1320,21 @@ func nativeLivePorter(
 	server := grpc.NewServer(
 		grpc.Creds(credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{certificate.cert}})),
 	)
-	profile, err := anypb.New(wire)
-	if err != nil {
-		t.Fatal(err)
+	records := map[string]*anypb.Any{}
+	binding := &extensionsv1.PolicyReference{TypeUrl: model.SecurityProfileType}
+	for _, profile := range profiles {
+		name := "namespaced/ns/" + profile.Name
+		record, err := anypb.New(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records[name] = record
+		binding.Resources = append(
+			binding.Resources,
+			&extensionsv1.PolicyResourceReference{Name: name, Uid: profile.Uid},
+		)
 	}
-	reference, err := anypb.New(
-		&extensionsv1.PolicyReference{
-			TypeUrl:   model.SecurityProfileType,
-			Resources: []*extensionsv1.PolicyResourceReference{{Name: "namespaced/ns/profile", Uid: wire.Uid}},
-		},
-	)
+	reference, err := anypb.New(binding)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1284,7 +1349,7 @@ func nativeLivePorter(
 	if err != nil {
 		t.Fatal(err)
 	}
-	ads := &nativeADS{workload: workload, profile: profile}
+	ads := &nativeADS{workload: workload, profiles: records}
 	t.Cleanup(func() { t.Logf("ADS subscription batches=%d", ads.requests.Load()) })
 	discoveryservice.RegisterAggregatedDiscoveryServiceServer(server, ads)
 	go func() { discardTestErr(server.Serve(listener)) }()

@@ -44,7 +44,6 @@ import (
 	"github.com/openkruise/agentio/pkg/dns"
 	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/policy"
-	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
 type fixedProxyProfiles []*securityprofile.Profile
@@ -59,10 +58,12 @@ func TestSecurityProfileTCPRulesCheckProxyRequestOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 	lower, err := securityprofile.FromXDS(&securityv1.SecurityProfile{
-		Name:       "lower-block",
-		Namespace:  "ns",
-		Uid:        "lower-block",
-		PolicyJson: []byte(`{"rules":[{"name":"block","match":[{"domains":["*"]}],"actions":{"block":{"statusCode":451}}}]}`),
+		Name:      "lower-block",
+		Namespace: "ns",
+		Uid:       "lower-block",
+		PolicyJson: []byte(
+			`{"rules":[{"name":"block","match":[{"domains":["*"]}],"actions":{"block":{"statusCode":451}}}]}`,
+		),
 	}, "", regs)
 	if err != nil {
 		t.Fatal(err)
@@ -137,14 +138,11 @@ func TestSecurityProfileTCPRulesCheckProxyRequestOrigin(t *testing.T) {
 				}
 				return
 			}
-			decision := response.GetDynamicMetadata().GetFields()["agentio.proxy"].GetStructValue().GetFields()["decision"].GetStringValue()
-			var got upstreamproxy.Decision
-			if err := json.Unmarshal([]byte(decision), &got); err != nil ||
-				got.ProxyAddress.String() != "192.0.2.20:8080" {
+			proxyFields := response.GetDynamicMetadata().GetFields()["agentio.proxy"].GetStructValue().GetFields()
+			if proxyFields["address"].GetStringValue() != "192.0.2.20:8080" {
 				t.Fatalf(
-					"unexpected decision: %v, %v (%v, evaluation error: %s)",
-					got,
-					err,
+					"unexpected proxy metadata: %v (%v, evaluation error: %s)",
+					proxyFields,
 					response,
 					state.stream.Info.Error,
 				)

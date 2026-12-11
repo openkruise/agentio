@@ -41,12 +41,12 @@ pub struct Policy {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Rule {
+pub struct Rule {
     #[serde(default)]
     r#match: SniMatch,
-    action: Action,
+    pub action: Action,
     #[serde(default, rename = "proxyAddress")]
-    proxy: Option<ProxyAddress>,
+    pub proxy: Option<ProxyAddress>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -107,35 +107,29 @@ impl<'de> Deserialize<'de> for Policy {
 }
 
 impl Policy {
-    pub fn evaluate(&self, sni: Option<&str>, port: Option<u32>) -> Action {
+    pub fn matching_rule(&self, sni: Option<&str>, port: Option<u32>) -> Option<&Rule> {
         let name = sni.unwrap_or("");
         let name = name.strip_suffix('.').unwrap_or(name);
-        self.rules
-            .iter()
-            .find(|r| {
-                (r.r#match.ports.is_empty() || port.is_some_and(|p| r.r#match.ports.contains(&p)))
-                    && r.r#match.sni.iter().any(|p| pattern_matches(p, name))
-            })
-            .map_or(Action::Fallthrough, |r| {
-                // Keep forced proxy separate from ordinary passthrough, so
-                // the listener can enforce native capability before routing.
-                if r.proxy.is_some() {
-                    Action::ProxyPassthrough
-                } else {
-                    r.action
-                }
-            })
+        self.rules.iter().find(|rule| {
+            (rule.r#match.ports.is_empty() || port.is_some_and(|p| rule.r#match.ports.contains(&p)))
+                && rule
+                    .r#match
+                    .sni
+                    .iter()
+                    .any(|pattern| pattern_matches(pattern, name))
+        })
     }
 
-    pub fn proxy(&self, sni: &str, port: u16) -> Option<&ProxyAddress> {
-        let sni = sni.strip_suffix('.').unwrap_or(sni);
-        self.rules
-            .iter()
-            .find(|r| {
-                (r.r#match.ports.is_empty() || r.r#match.ports.contains(&u32::from(port)))
-                    && r.r#match.sni.iter().any(|p| pattern_matches(p, sni))
+    #[cfg(test)]
+    fn evaluate(&self, sni: Option<&str>, port: Option<u32>) -> Action {
+        self.matching_rule(sni, port)
+            .map_or(Action::Fallthrough, |rule| {
+                if rule.proxy.is_some() {
+                    Action::ProxyPassthrough
+                } else {
+                    rule.action
+                }
             })
-            .and_then(|r| r.proxy.as_ref())
     }
 }
 
@@ -193,14 +187,16 @@ mod tests {
             );
             assert_eq!(
                 policy
-                    .proxy("origin.example.test", 8443)
+                    .matching_rule(Some("origin.example.test"), Some(8443))
+                    .and_then(|r| r.proxy.as_ref())
                     .unwrap()
                     .require_tls,
                 require_tls
             );
             assert_eq!(
                 policy
-                    .proxy("ORIGIN.EXAMPLE.TEST.", 8443)
+                    .matching_rule(Some("ORIGIN.EXAMPLE.TEST."), Some(8443))
+                    .and_then(|r| r.proxy.as_ref())
                     .unwrap()
                     .require_tls,
                 require_tls

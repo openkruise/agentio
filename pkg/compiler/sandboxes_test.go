@@ -208,7 +208,10 @@ func TestSandboxInlineSecurityRulesLifecycle(t *testing.T) {
 	}
 	fixture.sandboxes.ConditionalUpdateObject(sandbox)
 	testutil.Eventually(t, func() bool {
-		return strings.Contains(fixture.compiler.Failures()["SandboxPolicies/"+sandbox.UID], "proxy is not supported in Sandbox inline policies")
+		return strings.Contains(
+			fixture.compiler.Failures()["SandboxPolicies/"+sandbox.UID],
+			"proxy is not supported in Sandbox inline policies",
+		)
 	}, "inline proxy rejects before publication")
 	awaitHosts("inline", []string{"updated.example"})
 	if !proto.Equal(manifest, manifestAt(t, fixture.compiler, "inline")) {

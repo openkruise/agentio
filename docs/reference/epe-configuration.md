@@ -92,8 +92,10 @@ Keep gateway request header processing at `SEND` and `failureModeAllow: false`, 
 
 On community gateways, primary EPE resolves HTTP policy for each request and
 holds that policy through request processing. For allowed requests that select
-a proxy, EPE publishes the proxy URL and resolved address. Envoy checks the
-endpoint and derives the origin from the request. The ext_proc provider's
+a proxy, EPE publishes the upstream proxy scheme, host and port, and the
+authorized origin authority. For an HTTPS proxy it also supplies the certificate
+verification name and, for DNS names, SNI. Envoy resolves and checks the proxy
+address before dialing. The ext_proc provider's
 failure mode governs what happens when an EPE call fails.
 
 EPE validates the shape of TLS passthrough rules. The gateway evaluates those
@@ -103,12 +105,14 @@ Additional `ext_proc` providers run after the primary EPE for proxied requests.
 Preserve the request fields used in EPE's verdict when configuring these
 providers. See [Upstream proxy rules](security-profile.md#upstream-proxy-rules).
 
-Proxy forwarding removes known identity/proxy control headers while preserving
-unrelated `x-agentio-*` business headers. Proxy TLS uses Agentiod's public CA
-package. Additional origin CAs apply to origin TLS.
-Proxy HTTP/1 upstreams use one request per connection, have no configured route retry
-policy, and do not reuse CONNECT tunnels; this is a correctness restriction
-with a connection cost.
+Proxy routes remove `Proxy-Authorization` and `Proxy-Connection` from forwarded
+HTTP requests. Business headers, including application-supplied `x-agentio-sandbox-id`,
+pass through.
+Envoy can reuse HTTP/1.1 connections to the selected proxy. For a terminated
+HTTPS origin, requests to the same origin through the same proxy endpoint and
+TLS identity can reuse a CONNECT tunnel. Proxy routes have no configured retry
+policy. Proxy TLS uses Agentiod's public CA package and the gateway's
+`proxyTrustBundle`. Additional origin CAs apply to origin TLS.
 
 ## Helm values
 

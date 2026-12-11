@@ -27,18 +27,18 @@ func TestParse(t *testing.T) {
 		}
 	}
 	u, err := Parse("http://PROXY.Example.:80/")
-	if err != nil || u.String() != "http://proxy.example:80" {
+	if err != nil || u != (Endpoint{Host: "proxy.example", Port: 80}) {
 		t.Fatalf("normalization: %v %v", u, err)
 	}
 }
 
 func TestParseCanonicalIPv6(t *testing.T) {
 	for raw, want := range map[string]string{
-		"https://[2001:0DB8::1]:443":    "https://[2001:db8::1]:443",
-		"https://[::ffff:c000:201]:443": "https://[::ffff:192.0.2.1]:443",
+		"https://[2001:0DB8::1]:443":    "2001:db8::1",
+		"https://[::ffff:c000:201]:443": "::ffff:192.0.2.1",
 	} {
 		u, err := Parse(raw)
-		if err != nil || u.String() != want {
+		if err != nil || u != (Endpoint{Host: want, Port: 443, RequireTLS: true}) {
 			t.Errorf("Parse(%q) = %v, %v; want %s", raw, u, err, want)
 		}
 	}

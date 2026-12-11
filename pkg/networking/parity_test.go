@@ -236,8 +236,8 @@ func TestSupportedGatewayRuntimeInvariants(t *testing.T) {
 		}
 	}
 	for listenerName, want := range map[string][]string{
-		MainInternal: {"envoy.filters.http.ext_proc", "agentio.egress_target", "agentio.egress_authorization", proxyAuthorizedState, "envoy.filters.http.router"},
-		MainForward:  {"envoy.filters.http.rbac", "envoy.filters.http.ext_proc", "agentio.fqdn_upstream", "agentio.egress_target", connectProxyTLSIdentityFilter, "agentio.egress_authorization", proxyAuthorizedState, "envoy.filters.http.router"},
+		MainInternal: {"envoy.filters.http.ext_proc", "agentio.egress_target", "agentio.egress_authorization", proxyUpstreamStateFilterName, "envoy.filters.http.router"},
+		MainForward:  {"envoy.filters.http.rbac", "envoy.filters.http.ext_proc", "agentio.fqdn_upstream", "agentio.egress_target", connectProxyTLSIdentityFilter, "agentio.egress_authorization", proxyUpstreamStateFilterName, "envoy.filters.http.router"},
 	} {
 		manager := findHCM(t, listeners[listenerName])
 		if got := httpFilterNames(manager); !equalStrings(got, want) {
@@ -404,6 +404,9 @@ func TestSupportedGatewayRuntimeInvariants(t *testing.T) {
 		for _, virtualHost := range routes[routeName].GetVirtualHosts() {
 			for _, route := range virtualHost.GetRoutes() {
 				action := route.GetRoute()
+				if action == nil {
+					continue
+				}
 				if action.GetTimeout() == nil {
 					t.Errorf(
 						"route %s/%s leaves timeout unset, falling back to Envoy's default 15s",
@@ -611,7 +614,9 @@ func supportedListenerRouteParityView(t *testing.T, resources map[string]proto.M
 			// MaxStreamDuration is cleared.
 			for _, virtualHost := range value.GetVirtualHosts() {
 				for _, route := range virtualHost.GetRoutes() {
-					route.GetRoute().MaxGrpcTimeout = nil
+					if action := route.GetRoute(); action != nil {
+						action.MaxGrpcTimeout = nil
+					}
 				}
 			}
 		}

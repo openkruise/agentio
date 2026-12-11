@@ -16,6 +16,10 @@ package extproc
 import (
 	"context"
 	"encoding/json"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
 
 	log "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -70,21 +74,26 @@ func (s *Server) authorize(
 		}
 		return nil, reply
 	}
-	if target == nil {
-		if route != nil && route.Proxy != nil {
-			result := *route
-			result.Upstream = nil
-			return &result, nil
-		}
-		return route, nil
-	}
 	if route != nil && route.Proxy != nil {
-		if err := (&filter.RouteMutation{Upstream: target}).Validate(); err != nil {
-			return nil, authorizationFailure(ctx, stream, err)
-		}
 		proxy := *route.Proxy
-		proxy.Address = *target.Address
-		return &filter.RouteMutation{Proxy: &proxy, ClearCache: route.ClearCache}, nil
+		host := strings.ToLower(strings.TrimSuffix(effective.Request.Host, "."))
+		if ip, err := netip.ParseAddr(host); err == nil {
+			host = ip.Unmap().String()
+		}
+		proxy.OriginAuthority = net.JoinHostPort(host, strconv.Itoa(int(effective.Request.Port)))
+		if effective.Request.Scheme == "http" && effective.Request.Port == 80 {
+			wire := effective.Request.Headers[":authority"]
+			if wire == "" {
+				wire = effective.Request.Headers["host"]
+			}
+			if wire != "" && (!strings.Contains(wire, ":") || strings.HasSuffix(wire, "]")) {
+				proxy.OriginAuthority = wire
+			}
+		}
+		return &filter.RouteMutation{Proxy: &proxy, ClearCache: true}, nil
+	}
+	if target == nil {
+		return route, nil
 	}
 	result := filter.RouteMutation{Upstream: target}
 	if route != nil {

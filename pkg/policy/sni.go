@@ -49,21 +49,12 @@ func CompileSNIRules(rules []agentsv1alpha1.SecurityRule) (*securityv1.SNIPolicy
 	return result, nil
 }
 
-// ValidateSNIRules checks rule shape for consumers such as EPE.
-func ValidateSNIRules(rules []agentsv1alpha1.SecurityRule) error {
-	_, err := CompileSNIRules(rules)
-	return err
-}
-
 func compileSNIRule(
 	ruleIndex int,
 	rule agentsv1alpha1.SecurityRule,
 ) ([]*securityv1.SniMatch, securityv1.SniAction, *securityv1.ProxyAddress, error) {
-	endpoint, err := parseProxyRule(rule)
+	endpoint, err := ValidateTLSAndProxyRule(rule)
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("rules[%d]: %w", ruleIndex, err)
-	}
-	if err := ValidateTLSRule(rule); err != nil {
 		return nil, 0, nil, fmt.Errorf("rules[%d]: %w", ruleIndex, err)
 	}
 	action, proxy := compileSNIRuleAction(rule, endpoint)

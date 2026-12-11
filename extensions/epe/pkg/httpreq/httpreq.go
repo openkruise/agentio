@@ -34,7 +34,9 @@ type HTTPRequest struct {
 	// A zero value means it is unavailable. It is never taken from HTTP headers,
 	// and a CONNECT proxy's listener address is not a tunnel destination.
 	OriginalDestination netip.AddrPort
-	Path                string
+	// TerminatedTLS is populated when the gateway applies SNI policy.
+	TerminatedTLS *TLSConnection
+	Path          string
 	// Query is the parsed query, convenient for matching. It is lossy:
 	// url.ParseQuery drops pairs it cannot parse (';' separators, invalid
 	// escapes) and normalizes percent-encoding, so anything that must agree
@@ -46,6 +48,12 @@ type HTTPRequest struct {
 	Method   string
 	Scheme   string
 	Headers  map[string]string
+}
+
+// TLSConnection is the ClientHello identity and the socket destination used by SNI policy.
+type TLSConnection struct {
+	ServerName  string
+	Destination netip.AddrPort
 }
 
 // HTTPResponse is the response tuple recorded from Envoy response headers.

@@ -122,7 +122,7 @@ func TestHTTPProxyProjectionWithSNIPolicyDisabled(t *testing.T) {
 	missingDomains := httpsWildcardMatch
 	missingDomains.Match = []agents.RuleMatch{{Schemes: []string{"https"}}}
 	for _, rule := range []agents.SecurityRule{{Actions: httpsWildcardMatch.Actions}, missingDomains} {
-		if err := ValidateSNIRules([]agents.SecurityRule{rule}); err == nil {
+		if _, err := CompileSNIRules([]agents.SecurityRule{rule}); err == nil {
 			t.Fatal("invalid proxy rule gained an implicit wildcard match")
 		}
 	}

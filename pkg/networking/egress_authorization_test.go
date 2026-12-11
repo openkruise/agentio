@@ -138,10 +138,23 @@ func TestEgressAuthorizationPinsOriginalDstTarget(t *testing.T) {
 				if err := wrapped.GetExtensionConfig().GetTypedConfig().UnmarshalTo(cfg); err != nil {
 					t.Fatal(err)
 				}
+				wantTargets := map[string]string{
+					model.FilterStateRouteUpstream: "%DYNAMIC_METADATA(agentio.route:upstream:address)%",
+					model.FilterStateProxyEndpoint: "%DYNAMIC_METADATA(agentio.proxy:address)%",
+				}
 				for _, value := range cfg.OnRequestHeaders {
-					if !value.SkipIfEmpty || !value.GetFormatString().GetOmitEmptyValues() {
-						t.Error("missing target must leave DFP filter state unchanged")
+					key := value.GetObjectKey()
+					format := value.GetFormatString()
+					if want := wantTargets[key]; want == "" || format.GetTextFormatSource().GetInlineString() != want {
+						t.Fatalf("unexpected target mapping for %s: %v", key, format)
 					}
+					if !value.GetSkipIfEmpty() || !format.GetOmitEmptyValues() {
+						t.Fatalf("empty metadata must preserve filter state %s", key)
+					}
+					delete(wantTargets, key)
+				}
+				if len(wantTargets) != 0 {
+					t.Fatalf("missing target mappings: %v", wantTargets)
 				}
 			}
 			if f.Name == "envoy.filters.http.ext_proc" {
@@ -161,8 +174,8 @@ func TestEgressAuthorizationPinsOriginalDstTarget(t *testing.T) {
 				}
 			}
 		}
-		if !slices.Contains(names, proxyAuthorizedState) {
-			t.Errorf("%s missing proxy tunnel state filter: %v", name, names)
+		if !slices.Contains(names, proxyUpstreamStateFilterName) {
+			t.Errorf("%s missing proxy upstream state filter: %v", name, names)
 		}
 		if slices.Index(names, "agentio.endpoint_upstream") < 0 ||
 			slices.Index(names, "agentio.endpoint_upstream") >= slices.Index(names, "envoy.filters.http.ext_proc") {
@@ -188,7 +201,12 @@ func TestNativeForwardingWithoutEPEOrServiceEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"agentio.egress_target", "agentio.egress_authorization", proxyAuthorizedState, "envoy.filters.http.router"}
+	want := []string{
+		"agentio.egress_target",
+		"agentio.egress_authorization",
+		proxyUpstreamStateFilterName,
+		"envoy.filters.http.router",
+	}
 	if got := httpFilterNames(h); !slices.Equal(got, want) {
 		t.Fatalf("filters = %v, want %v", got, want)
 	}

@@ -25,7 +25,6 @@ import (
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/pkg/dns"
-	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
 // Aggregate resolves targets for ordered SecurityProfile TCP rules and final selection.
@@ -73,15 +72,9 @@ func (a *Aggregate) Authorize(
 	}
 
 	if stream.Proxy != nil {
-		proxy, err := a.resolveProxy(ctx, stream)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !proxy.IsValid() {
-			return denied()
-		}
+		// Envoy resolves and pins the selected next hop at the dialing boundary.
 		stream.Info.RecordAuthorizedDestination(candidates[0])
-		return &filter.UpstreamTarget{Address: &proxy}, nil, nil
+		return nil, nil, nil
 	}
 	selected := selectRandomCandidate(candidates)
 	stream.Info.RecordAuthorizedDestination(selected)
@@ -151,31 +144,6 @@ func resolveCandidates(
 		candidates = append(candidates, netip.AddrPortFrom(ip, uint16(stream.Request.Port)))
 	}
 	return candidates, nil
-}
-
-func (a *Aggregate) resolveProxy(ctx context.Context, stream *filter.Stream) (netip.AddrPort, error) {
-	endpoint, err := upstreamproxy.Parse(stream.Proxy.URL)
-	if err != nil {
-		return netip.AddrPort{}, err
-	}
-	if ip, err := netip.ParseAddr(endpoint.Host); err == nil {
-		return netip.AddrPortFrom(ip.Unmap(), endpoint.Port), nil
-	}
-	if a.client == nil {
-		return netip.AddrPort{}, fmt.Errorf("DNS client is required to resolve the upstream proxy")
-	}
-	result, err := a.client.Resolve(ctx, endpoint.Host, dns.DualStack)
-	if err != nil {
-		stream.Info.RecordAuthorization(filter.AuthorizationDecision{
-			Action: "error",
-			Reason: filter.AuthorizationReasonResolutionFailed,
-		})
-		return netip.AddrPort{}, fmt.Errorf("resolve upstream proxy: %w", err)
-	}
-	if len(result.Addresses) == 0 {
-		return netip.AddrPort{}, nil
-	}
-	return netip.AddrPortFrom(result.Addresses[0], endpoint.Port), nil
 }
 
 func denied() (*filter.UpstreamTarget, *filter.Reply, error) {

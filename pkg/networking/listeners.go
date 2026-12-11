@@ -364,9 +364,10 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 			accessLogs = config.telemetry.TCPAccessLogs
 		}
 		proxyTCP := b.tcpProxy(UpstreamProxyHTTP, tcpSettings, accessLogs)
+		proxyTCP.StatPrefix = "agentio.proxy.tls_passthrough"
 		mainInternal.FilterChains = append(mainInternal.FilterChains, &listenerv3.FilterChain{
-			Name:    ProxySNIChain,
-			Filters: b.proxyTunnelNetworkFilters(true, proxyTCP),
+			Name:    ProxyTLSChain,
+			Filters: []*listenerv3.Filter{b.tcpPolicyFilter(tcpProxyEndpoint), b.proxyTCPFilter(proxyTCP)},
 		})
 		listeners = append(listeners, b.proxyTunnelListener())
 	}
@@ -478,10 +479,13 @@ func (b *resourceBuilder) buildConnectHCM(config effectiveConfig) (*hcmv3.HttpCo
 
 func (b *resourceBuilder) buildForwardExtProcFilters(
 	config effectiveConfig,
+	terminatedTLS bool,
 ) ([]*hcmv3.HttpFilter, error) {
 	var filters []*hcmv3.HttpFilter
 	if config.extProc != nil {
-		filter, err := b.extProcFilter(config, config.extProc, "envoy.filters.http.ext_proc", ExtProcCluster)
+		filter, err := b.extProcFilter(
+			config, config.extProc, "envoy.filters.http.ext_proc", ExtProcCluster, terminatedTLS,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -489,7 +493,7 @@ func (b *resourceBuilder) buildForwardExtProcFilters(
 	}
 	for _, provider := range config.additionalExtProcs {
 		name := additionalExtProcName(provider)
-		filter, err := b.extProcFilter(config, provider, name, name)
+		filter, err := b.extProcFilter(config, provider, name, name, terminatedTLS)
 		if err != nil {
 			return nil, err
 		}
@@ -516,7 +520,8 @@ func (b *resourceBuilder) buildForwardRoutingFilters(
 		if terminatedTLS {
 			filters = append(filters, connectProxyTLSIdentityHTTPFilter)
 		}
-		filters = append(filters, b.egressAuthorizationFilter(), b.proxyTunnelStateFilter())
+		filters = append(filters, b.egressAuthorizationFilter(),
+			httpFilter(proxyUpstreamStateFilterName, b.pack(&setstatehttpv3.Config{})))
 		return filters
 	}
 	filters = append(filters, httpFilter("envoy.filters.http.dynamic_forward_proxy", b.pack(&dfphttpv3.FilterConfig{
@@ -549,7 +554,7 @@ func (b *resourceBuilder) buildForwardHCM(
 		}
 		filters = append(filters, guard)
 	}
-	extProcFilters, err := b.buildForwardExtProcFilters(config)
+	extProcFilters, err := b.buildForwardExtProcFilters(config, terminatedTLS)
 	if err != nil {
 		return nil, err
 	}
@@ -727,6 +732,7 @@ func (b *resourceBuilder) extProcFilter(
 	config effectiveConfig,
 	provider *configv1.ExtProcProvider,
 	name, cluster string,
+	terminatedTLS bool,
 ) (*hcmv3.HttpFilter, error) {
 	timeout := (*durationpb.Duration)(nil)
 	if provider.GetMessageTimeout() != "" {
@@ -762,6 +768,11 @@ func (b *resourceBuilder) extProcFilter(
 	}
 	attributes := append([]string(nil), provider.GetRequest().GetAttributes()...)
 	if !b.legacyGateway && name == "envoy.filters.http.ext_proc" {
+		// An existing terminated connection must reconnect if its live SNI policy
+		// now requires passthrough. Static TLS termination has no SNI policy to recheck.
+		if terminatedTLS && features.EnableSNITrafficPolicy && !slices.Contains(attributes, model.AttributeOuterSNI) {
+			attributes = append(attributes, model.AttributeOuterSNI)
+		}
 		if !slices.Contains(attributes, model.AttributeSandboxID) {
 			attributes = append(attributes, model.AttributeSandboxID)
 		}
@@ -1448,7 +1459,7 @@ func (b *resourceBuilder) tlsActionMatcher(
 	}
 	if !b.legacyGateway {
 		values["fallthrough"] = b.toChain(forwardTCPChain)
-		values["proxy"] = b.toChain(ProxySNIChain)
+		values["proxy"] = b.toChain(ProxyTLSChain)
 	}
 	return exactMatcher(
 		typedExtension("tls-action", b.pack(&matchinginputv3.FilterStateInput{Key: tlsActionKey})),

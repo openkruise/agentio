@@ -20,14 +20,12 @@
 package securityprofile
 
 import (
-	"encoding/json"
 	"testing"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/egressauthz"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 	"github.com/openkruise/agentio/extensions/epe/pkg/testing/enginetest"
 	"github.com/openkruise/agentio/pkg/dns"
-	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
 // blockedAppProfileYAML renders a SecurityProfile named "p1" in namespace
@@ -202,16 +200,17 @@ func TestHandleRequestHeaders_BypassPreservesSameRuleActions(t *testing.T) {
 	request := enginetest.NewRequest("GET", "203.0.113.10", "/x").
 		Scheme("http").
 		Subject(subject.Subject{Workload: subject.Workload{
-			UID: "worker", Namespace: "default", Name: "pod-x", Labels: map[string]string{"app": "blocked"},
+			UID:       "worker",
+			Namespace: "default",
+			Name:      "pod-x",
+			Labels:    map[string]string{"app": "blocked"},
 		}})
 	verdict := h.Run(t, request)
 	verdict.RequireHeader(t, "x-before-bypass", "preserved")
 	verdict.RequireAction(t, ":bypass:")
 	metadata := verdict.Raw[0].GetDynamicMetadata().GetFields()["agentio.proxy"].GetStructValue()
-	var decision upstreamproxy.Decision
-	if err := json.Unmarshal([]byte(metadata.GetFields()["decision"].GetStringValue()), &decision); err != nil ||
-		decision.ProxyAddress.String() != "192.0.2.20:8080" {
-		t.Fatalf("proxy selection was not preserved: %+v, %v", decision, err)
+	if metadata.GetFields()["address"].GetStringValue() != "192.0.2.20:8080" {
+		t.Fatalf("proxy selection was not preserved: %v", metadata)
 	}
 }
 

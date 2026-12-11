@@ -225,7 +225,12 @@ egressGateways:
 		testutil.Eventually(t, func() bool {
 			return strings.Contains(compiled.Failures()["GatewayUpstreamTrust/demo/custom"], tc.reason)
 		}, "specific invalid PEM update to be rejected")
-		assertUpstreamTrustError(`ConfigMap agentio-system/company-ca key "ca.crt"`, certs["public"], certs["old"], certs["new"])
+		assertUpstreamTrustError(
+			`ConfigMap agentio-system/company-ca key "ca.crt"`,
+			certs["public"],
+			certs["old"],
+			certs["new"],
+		)
 	}
 	configMaps.DeleteObject(cm.Namespace + "/" + cm.Name)
 	assertUpstreamTrustError("not found", certs["public"], certs["old"], certs["new"])
@@ -330,7 +335,11 @@ egressGateways:
 	if err != nil {
 		t.Fatal(err)
 	}
-	inputs.AgentioConfig = krt.NewStaticCollection(nil, []model.AgentioConfiguration{{Value: config}}, krt.WithStop(stop))
+	inputs.AgentioConfig = krt.NewStaticCollection(
+		nil,
+		[]model.AgentioConfiguration{{Value: config}},
+		krt.WithStop(stop),
+	)
 	compiled, err := New(inputs, krt.NewOptionsBuilder(stop, "", nil))
 	if err != nil {
 		t.Fatal(err)

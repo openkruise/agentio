@@ -8,10 +8,6 @@ mod egress_http;
 mod http;
 mod network;
 mod policy;
-mod proxy;
-#[cfg(test)]
-mod proxy_tests;
-mod proxy_tunnel;
 mod store;
 mod tcp;
 
@@ -96,16 +92,57 @@ fn decide(
         Some((ip, port)) if port > 0 => std::net::SocketAddr::new(ip.to_canonical(), port),
         _ => return Err("connection_destination_invalid"),
     };
-    let (action, start) = policy.evaluate_sni(Some(name), target)?;
-    if let Some(start) =
-        start.filter(|_| matches!(action, Action::Passthrough | Action::ProxyPassthrough))
+    let Some((uid, rule)) = policy.evaluate_sni(Some(name), target)? else {
+        return Ok(Action::Fallthrough);
+    };
+    if let Some(proxy) = &rule.proxy {
+        let origin = format!(
+            "{}:{}",
+            name.trim_end_matches('.').to_ascii_lowercase(),
+            target.port()
+        );
+        prepare_proxy(envoy, proxy, &origin)?;
+        return Ok(Action::ProxyPassthrough);
+    }
+    if rule.action == Action::Passthrough
+        && !envoy.set_filter_state_bytes(connection::TCP_END_BEFORE_KEY, uid.as_bytes())
     {
-        let start = start.to_owned();
-        if !envoy.set_filter_state_bytes(connection::TCP_END_BEFORE_KEY, start.as_bytes()) {
-            return Err("tcp_policy_range_write_failed");
+        return Err("tcp_policy_range_write_failed");
+    }
+    Ok(rule.action)
+}
+
+const PROXY_ENDPOINT_KEY: &[u8] = b"agentio.proxy.endpoint";
+
+fn prepare_proxy(
+    envoy: &mut impl EnvoyListenerFilter,
+    proxy: &policy::ProxyAddress,
+    origin: &str,
+) -> Result<(), &'static str> {
+    let ip = proxy.host.parse::<std::net::IpAddr>().ok();
+    let endpoint = match ip {
+        Some(ip) => std::net::SocketAddr::new(ip, proxy.port).to_string(),
+        None => format!("{}:{}", proxy.host, proxy.port),
+    };
+    if !envoy.set_filter_state_bytes(PROXY_ENDPOINT_KEY, endpoint.as_bytes())
+        || !envoy.set_filter_state_typed(b"envoy.string", origin.as_bytes())
+        || (proxy.require_tls
+            && !envoy.set_filter_state_typed(b"envoy.tcp_proxy.cluster", b"agentio.proxy.https"))
+    {
+        return Err("proxy_tunnel_state_failed");
+    }
+    if proxy.require_tls {
+        let sni = if ip.is_some() { "" } else { &proxy.host };
+        if !envoy.set_filter_state_typed(b"envoy.network.upstream_server_name", sni.as_bytes())
+            || !envoy.set_filter_state_typed(
+                b"envoy.network.upstream_subject_alt_names",
+                proxy.host.as_bytes(),
+            )
+        {
+            return Err("proxy_tunnel_tls_state_failed");
         }
     }
-    Ok(action)
+    Ok(())
 }
 
 impl<ELF: EnvoyListenerFilter> ListenerFilter<ELF> for Filter {
@@ -188,7 +225,46 @@ mod tests {
     }"#;
 
     #[test]
-    fn sni_proxy_selects_passthrough_and_policy_range() {
+    fn tls_proxy_publishes_a_verified_peer_and_an_explicit_cluster() {
+        for (host, endpoint, sni) in [
+            ("proxy.test", "proxy.test:8443", "proxy.test"),
+            ("2001:db8::1", "[2001:db8::1]:8443", ""),
+        ] {
+            let mut envoy = MockEnvoyListenerFilter::new();
+            envoy
+                .expect_set_filter_state_bytes()
+                .withf(move |key, value| key == PROXY_ENDPOINT_KEY && value == endpoint.as_bytes())
+                .once()
+                .return_const(true);
+            for (key, value) in [
+                ("envoy.string", "origin.test:9443"),
+                ("envoy.tcp_proxy.cluster", "agentio.proxy.https"),
+                ("envoy.network.upstream_server_name", sni),
+                ("envoy.network.upstream_subject_alt_names", host),
+            ] {
+                envoy
+                    .expect_set_filter_state_typed()
+                    .withf(move |k, v| k == key.as_bytes() && v == value.as_bytes())
+                    .once()
+                    .return_const(true);
+            }
+            assert_eq!(
+                prepare_proxy(
+                    &mut envoy,
+                    &policy::ProxyAddress {
+                        host: host.into(),
+                        port: 8443,
+                        require_tls: true
+                    },
+                    "origin.test:9443"
+                ),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn sni_proxy_publishes_selected_endpoint_and_tunnel() {
         let owner = store::SharedPolicy::intern(PROXY_POLICY).unwrap();
         let mut envoy = MockEnvoyListenerFilter::new();
         envoy
@@ -206,7 +282,12 @@ mod tests {
             .returning(|| Some(("192.0.2.10".into(), 8443)));
         envoy
             .expect_set_filter_state_bytes()
-            .withf(|k, v| k == connection::TCP_END_BEFORE_KEY && v == b"profile")
+            .withf(|k, v| k == PROXY_ENDPOINT_KEY && v == b"proxy.test:443")
+            .once()
+            .return_const(true);
+        envoy
+            .expect_set_filter_state_typed()
+            .withf(|k, v| k == b"envoy.string" && v == b"origin.test:8443")
             .once()
             .return_const(true);
         assert_eq!(decide(&mut envoy, true), Ok(Action::ProxyPassthrough));

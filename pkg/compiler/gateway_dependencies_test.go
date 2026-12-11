@@ -219,7 +219,9 @@ func TestHTTPSProxyPolicyKeepsGatewayVariantsPublished(t *testing.T) {
 	assertGateway(before.Name)
 
 	profile := model.SecurityProfile{
-		UID: "proxy", Name: "proxy", Namespace: "demo",
+		UID:       "proxy",
+		Name:      "proxy",
+		Namespace: "demo",
 		Spec: agents.SecurityProfileSpec{Rules: []agents.SecurityRule{{
 			Match: []agents.RuleMatch{{Domains: []string{"*.origin.test"}, Schemes: []string{"https"}}},
 			Actions: agents.SecurityRuleActions{

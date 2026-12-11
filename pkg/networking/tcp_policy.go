@@ -24,12 +24,20 @@ type tcpDestinationMode string
 const (
 	tcpOriginalDst    tcpDestinationMode = "ORIGINAL_DST"
 	tcpDynamicForward tcpDestinationMode = "DYNAMIC_FORWARD"
+	tcpProxyEndpoint  tcpDestinationMode = "PROXY_ENDPOINT"
 )
 
 func (b *resourceBuilder) tcpPolicyFilter(mode tcpDestinationMode) *listenerv3.Filter {
 	denied := make([]any, 0)
 	for _, cidr := range b.egressAuthorization.EffectiveDeniedCIDRs() {
 		denied = append(denied, cidr)
+	}
+	settings := map[string]any{
+		"mode":         string(mode),
+		"denied_cidrs": denied,
+	}
+	if mode != tcpOriginalDst {
+		settings["dns"] = b.rustDNSSettings()
 	}
 	return networkFilter("agentio.tcp_policy", b.pack(&udpatypev1.TypedStruct{
 		TypeUrl: "type.googleapis.com/envoy.extensions.filters.network.dynamic_modules.v3.DynamicModuleNetworkFilter",
@@ -38,11 +46,7 @@ func (b *resourceBuilder) tcpPolicyFilter(mode tcpDestinationMode) *listenerv3.F
 			"filter_name":           "envoy_agentio_tcp_policy",
 			"filter_config": map[string]any{
 				"@type": "type.googleapis.com/google.protobuf.Struct",
-				"value": map[string]any{
-					"mode":         string(mode),
-					"denied_cidrs": denied,
-					"dns":          b.rustDNSSettings(),
-				},
+				"value": settings,
 			},
 		}),
 	}))

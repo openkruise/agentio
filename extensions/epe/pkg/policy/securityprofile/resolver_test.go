@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"reflect"
 	"testing"
 
@@ -25,9 +26,40 @@ import (
 	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/block"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 )
+
+func TestTerminatedConnectionFollowsCurrentSNIAndTCPPriority(t *testing.T) {
+	conn := &httpreq.TLSConnection{ServerName: "API.EXAMPLE.", Destination: netip.MustParseAddrPort("192.0.2.10:8443")}
+	sni := func(action securityv1.SniAction, port uint32) *Profile {
+		return &Profile{SNIPolicy: &securityv1.SNIPolicy{Rules: []*securityv1.SniRule{{Action: action,
+			Match: &securityv1.SniMatch{Sni: []string{"*.example"}, Ports: []uint32{port}},
+		}}}}
+	}
+	tcp := func(action securityv1.TCPAction) *Profile {
+		return &Profile{TCPPolicy: &securityv1.TCPPolicy{Rules: []*securityv1.TCPRule{{Action: action,
+			Match: []*securityv1.TCPMatch{{Cidrs: []string{"192.0.2.10/32"}}},
+		}}}}
+	}
+	pass := sni(securityv1.SniAction_SNI_ACTION_PASSTHROUGH, 8443)
+	for _, tc := range []struct {
+		name      string
+		profiles  []*Profile
+		reconnect bool
+	}{
+		{"new passthrough", []*Profile{pass}, true},
+		{"another port", []*Profile{sni(securityv1.SniAction_SNI_ACTION_PASSTHROUGH, 443)}, false},
+		{"earlier termination", []*Profile{sni(securityv1.SniAction_SNI_ACTION_TLS_TERMINATION, 8443), pass}, false},
+		{"earlier TCP allow", []*Profile{tcp(securityv1.TCPAction_TCP_ACTION_ALLOW), pass}, false},
+		{"original socket denied", []*Profile{tcp(securityv1.TCPAction_TCP_ACTION_DENY)}, true},
+	} {
+		if got := requiresNewTLSConnection(tc.profiles, conn); got != tc.reconnect {
+			t.Errorf("%s: reconnect=%t, want %t", tc.name, got, tc.reconnect)
+		}
+	}
+}
 
 func TestResolverInterleavesTCPCheckpointsAndPreservesAuditIDs(t *testing.T) {
 	regs := claimAll(t, nil)

@@ -213,7 +213,7 @@ func TestTranslate_BodyPhaseRewriteSetsContentLength(t *testing.T) {
 		Disposition: engine.DispositionMutated,
 		Body:        []byte("new-body!"),
 	}
-	resp := translateRequestBodyResult(br)
+	resp := translateRequestBodyResult(br, filter.CallerContext{})
 	if len(resp) != 1 {
 		t.Fatalf("responses = %d, want 1", len(resp))
 	}

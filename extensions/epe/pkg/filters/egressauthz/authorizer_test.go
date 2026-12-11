@@ -25,20 +25,18 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/pkg/dns"
+	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
 type authorizerFunc func(context.Context, *filter.Stream, []netip.AddrPort) ([]netip.AddrPort, error)
 
-func TestProxyAuthorizationChecksOriginAndPinsProxy(t *testing.T) {
-	address := netip.MustParseAddrPort("192.0.2.20:8080")
+func TestProxyAuthorizationChecksOnlyTheOrigin(t *testing.T) {
 	origin := netip.MustParseAddrPort("203.0.113.10:443")
 	client := dns.NewClient(
 		dns.LookupFunc(func(_ context.Context, host string, _ dns.Family) (dns.LookupResult, error) {
 			switch host {
 			case "origin.example":
 				return dns.LookupResult{Addresses: []netip.Addr{origin.Addr()}}, nil
-			case "proxy.example":
-				return dns.LookupResult{Addresses: []netip.Addr{address.Addr()}}, nil
 			default:
 				return dns.LookupResult{}, fmt.Errorf("unexpected DNS lookup for %q", host)
 			}
@@ -52,7 +50,7 @@ func TestProxyAuthorizationChecksOriginAndPinsProxy(t *testing.T) {
 			Request: httpreq.HTTPRequest{Scheme: "https", Host: "origin.example", Port: 443, Method: "GET"},
 		},
 		StreamRuntime: filter.StreamRuntime{
-			Proxy:    &filter.ProxySelection{URL: "http://proxy.example:8080"},
+			Proxy:    &filter.ProxySelection{Endpoint: upstreamproxy.Endpoint{Host: "proxy.example", Port: 8080}},
 			Upstream: &filter.UpstreamTarget{Address: &override},
 		},
 	}
@@ -65,8 +63,8 @@ func TestProxyAuthorizationChecksOriginAndPinsProxy(t *testing.T) {
 		},
 	)
 	target, reply, err := a.Authorize(t.Context(), stream)
-	if err != nil || reply != nil || target == nil || *target.Address != address {
-		t.Fatalf("proxy not pinned: %v %v %v", target, reply, err)
+	if err != nil || reply != nil || target != nil {
+		t.Fatalf("unexpected proxy dial target: %v %v %v", target, reply, err)
 	}
 	stream.Policies.DestinationAuthorizer = authorizerFunc(
 		func(context.Context, *filter.Stream, []netip.AddrPort) ([]netip.AddrPort, error) {

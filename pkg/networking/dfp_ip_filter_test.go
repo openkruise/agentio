@@ -149,10 +149,18 @@ func TestDFPAddressFilterInGatewayGraph(t *testing.T) {
 							if err := filter.GetTypedConfig().UnmarshalTo(typed); err != nil {
 								t.Fatal(err)
 							}
-							dns := typed.Value.Fields["filter_config"].GetStructValue().Fields["value"].GetStructValue().Fields["dns"].GetStructValue()
-							if dns.Fields["resolver"].GetStringValue() != DNSCacheName ||
-								dns.Fields["max_hosts"].GetNumberValue() != float64(tc.hosts) ||
-								dns.Fields["max_pending_requests"].GetNumberValue() != float64(tc.pending) {
+							config := typed.GetValue().GetFields()["filter_config"].GetStructValue()
+							fields := config.GetFields()["value"].GetStructValue().GetFields()
+							if fields["mode"].GetStringValue() == string(tcpOriginalDst) {
+								if fields["dns"] != nil {
+									t.Fatal("ORIGINAL_DST policy must omit DNS settings")
+								}
+								continue
+							}
+							dns := fields["dns"].GetStructValue().GetFields()
+							if dns["resolver"].GetStringValue() != DNSCacheName ||
+								dns["max_hosts"].GetNumberValue() != float64(tc.hosts) ||
+								dns["max_pending_requests"].GetNumberValue() != float64(tc.pending) {
 								t.Fatalf("native DNS limits were not propagated: %v", dns)
 							}
 						}

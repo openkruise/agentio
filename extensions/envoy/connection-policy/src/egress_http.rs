@@ -1,26 +1,23 @@
 // Copyright 2026 The Kruise Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{destination, dns, tcp::Prefix};
+use crate::{
+    PROXY_ENDPOINT_KEY,
+    destination::{self, PIN_KEY, Target, UPSTREAM_KEY, target},
+    dns,
+    tcp::Prefix,
+};
 use envoy_proxy_dynamic_modules_rust_sdk::{
     EnvoyHttpFilter, EnvoyHttpFilterConfig, EnvoyHttpFilterScheduler, HttpFilter, HttpFilterConfig,
-    abi::{
-        envoy_dynamic_module_type_attribute_id::{DestinationAddress, DestinationPort},
-        envoy_dynamic_module_type_on_http_filter_request_headers_status as Status,
-    },
+    abi::envoy_dynamic_module_type_on_http_filter_request_headers_status as Status,
     envoy_log_error,
 };
 use serde::Deserialize;
-use std::{
-    cell::RefCell,
-    net::{IpAddr, SocketAddr},
-    sync::Arc,
-};
+use std::{cell::RefCell, net::SocketAddr, sync::Arc};
 
 pub const FILTER_NAME: &str = "envoy_agentio_egress_authorization";
 const SNI_KEY: &[u8] = b"agentio.tls.outer_sni";
 const ORIGINAL_KEY: &[u8] = b"envoy.filters.listener.original_dst.local_ip";
-use crate::destination::{PIN_KEY, UPSTREAM_KEY};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -101,256 +98,7 @@ fn reject(envoy: &mut impl EnvoyHttpFilter, status: u32, reason: &str) -> Status
     Status::StopIteration
 }
 
-#[derive(Debug, PartialEq)]
-enum Target {
-    Address(SocketAddr),
-    Hostname(String, u16),
-}
-
-// Embedded ports override the fallback, matching DFP's host normalization.
-fn target(value: &str, fallback: u16) -> Result<Target, &'static str> {
-    if let Ok(ip) = value.parse::<IpAddr>() {
-        return Ok(Target::Address(SocketAddr::new(ip, fallback)));
-    }
-    if let Ok(addr) = value.parse::<SocketAddr>() {
-        if addr.port() == 0 {
-            return Err("zero port");
-        }
-        return Ok(Target::Address(addr));
-    }
-    if let Some(ip) = value.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        return ip
-            .parse::<std::net::Ipv6Addr>()
-            .map(|ip| Target::Address(SocketAddr::new(ip.into(), fallback)))
-            .map_err(|_| "invalid IPv6 address");
-    }
-    let (host, port) = match value.rsplit_once(':') {
-        Some((host, port)) => (
-            host,
-            port.parse::<u16>()
-                .ok()
-                .filter(|p| *p > 0)
-                .ok_or("invalid port")?,
-        ),
-        None => (value, fallback),
-    };
-    if host.is_empty()
-        || host
-            .bytes()
-            .any(|b| !b.is_ascii_alphanumeric() && !b"-._".contains(&b))
-    {
-        return Err("invalid hostname");
-    }
-    Ok(Target::Hostname(host.into(), port))
-}
-
-// The same stream attributes supply the destination port to primary EPE.
-fn observed_port(envoy: &impl EnvoyHttpFilter) -> Option<u16> {
-    match envoy.get_attribute_int(DestinationPort) {
-        None | Some(0) => {
-            let value = envoy.get_attribute_string(DestinationAddress)?;
-            let address = std::str::from_utf8(value.as_slice()).ok()?;
-            if address.contains('%') {
-                return None;
-            }
-            address
-                .parse::<SocketAddr>()
-                .ok()
-                .map(|addr| addr.port())
-                .filter(|port| *port != 0)
-        }
-        Some(port) => u16::try_from(port).ok(),
-    }
-}
-
-fn proxy_target(value: &str, scheme: &str, observed_port: Option<u16>) -> Option<Target> {
-    let default_port = match scheme {
-        "http" => 80,
-        "https" => 443,
-        _ => return None,
-    };
-    let (host, explicit_port, bracketed) = if let Some(value) = value.strip_prefix('[') {
-        let (host, suffix) = value.split_once(']')?;
-        let port = if suffix.is_empty() {
-            None
-        } else {
-            Some(suffix.strip_prefix(':')?)
-        };
-        (host, port, true)
-    } else {
-        let (host, port) = value
-            .split_once(':')
-            .map_or((value, None), |(host, port)| (host, Some(port)));
-        (host.strip_suffix('.').unwrap_or(host), port, false)
-    };
-    let port = match explicit_port {
-        Some(port) if port.bytes().all(|b| b.is_ascii_digit()) => {
-            port.parse::<u16>().ok().filter(|port| *port != 0)?
-        }
-        Some(_) => return None,
-        None => default_port,
-    };
-    let port = observed_port.unwrap_or(port);
-    if let Ok(ip) = host.parse::<IpAddr>()
-        && bracketed == ip.is_ipv6()
-    {
-        return Some(Target::Address(SocketAddr::new(ip.to_canonical(), port)));
-    }
-    if bracketed
-        || host.is_empty()
-        || host.ends_with('.')
-        || host
-            .bytes()
-            .any(|b| !b.is_ascii_alphanumeric() && !b"-._".contains(&b))
-    {
-        return None;
-    }
-    Some(Target::Hostname(host.to_ascii_lowercase(), port))
-}
-
-// Keep the implicit port for ordinary HTTP on port 80.
-fn forward_http_authority<'a>(wire: &'a str, authorized: &'a str) -> &'a str {
-    let omitted_port = !wire.contains(':') || wire.ends_with(']');
-    if omitted_port && authorized.ends_with(":80") {
-        wire
-    } else {
-        authorized
-    }
-}
-
 impl Filter {
-    fn proxy_commit(
-        &self,
-        envoy: &mut impl EnvoyHttpFilter,
-        route: &RouteConfig,
-    ) -> Option<Status> {
-        use envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_metadata_source::Dynamic;
-        let decision = envoy
-            .get_metadata_string(Dynamic, "agentio.proxy", "decision")?
-            .as_slice()
-            .to_vec();
-        Some(self.apply_proxy_decision(envoy, route, &decision))
-    }
-
-    fn apply_proxy_decision(
-        &self,
-        envoy: &mut impl EnvoyHttpFilter,
-        route: &RouteConfig,
-        value: &[u8],
-    ) -> Status {
-        let prepare = (|| {
-            let (address, endpoint) = crate::proxy::verify(value)?;
-            let header = |name| {
-                envoy
-                    .get_request_header_value(name)
-                    .and_then(|v| String::from_utf8(v.as_slice().to_vec()).ok())
-                    .ok_or("agentio_proxy_target_invalid")
-            };
-            let wire_authority = header(":authority")?;
-            let scheme = header(":scheme")?;
-            let target = proxy_target(&wire_authority, &scheme, observed_port(envoy))
-                .ok_or("agentio_proxy_target_invalid")?;
-            let (host, authority) = match target {
-                Target::Address(address) => (address.ip().to_string(), address.to_string()),
-                Target::Hostname(host, port) => {
-                    let authority = format!("{host}:{port}");
-                    (host, authority)
-                }
-            };
-            if destination::select([address], &route.settings.denied_cidrs, |_| true).is_none() {
-                return Err("agentio_egress_denied");
-            }
-            let removed: Vec<String> = envoy
-                .get_request_headers()
-                .iter()
-                .filter_map(|(key, _)| {
-                    let key = std::str::from_utf8(key.as_slice()).ok()?;
-                    (key.starts_with("x-agentio-proxy-")
-                        || matches!(
-                            key,
-                            "proxy-authorization"
-                                | "proxy-connection"
-                                | "x-agentio-sandbox-token"
-                                | "x-agentio-sandbox-metadata"
-                                | "x-agentio-sandbox-id"
-                                | "x-agentio-sandbox-labels"
-                                | "x-agentio-workload-name"
-                                | "x-agentio-workload-namespace"
-                                | "x-agentio-tls"
-                        ))
-                    .then(|| key.to_string())
-                })
-                .collect();
-            for key in removed {
-                if !envoy.remove_request_header(&key) {
-                    return Err("agentio_proxy_header_cleanup_failed");
-                }
-            }
-            if scheme == "https" {
-                use envoy_proxy_dynamic_modules_rust_sdk::abi::{
-                    envoy_dynamic_module_type_filter_state_life_span::FilterChain,
-                    envoy_dynamic_module_type_filter_state_stream_sharing as StreamSharing,
-                };
-                let tunnel = crate::proxy_tunnel::Tunnel {
-                    origin_authority: authority,
-                    proxy_address: address,
-                    proxy_tls_name: endpoint.tls.then_some(endpoint.host),
-                };
-                let bytes =
-                    serde_json::to_vec(&tunnel).map_err(|_| "agentio_proxy_state_failed")?;
-                // SetFilterState replaces this local value before sharing it with the tunnel.
-                if !envoy.set_filter_state_value(
-                    crate::proxy_tunnel::STATE_KEY,
-                    &bytes,
-                    FilterChain,
-                    StreamSharing::None,
-                ) || !crate::proxy::set_tls_identity(&host, |key, value| {
-                    envoy.set_filter_state_typed(key, value)
-                }) {
-                    return Err("agentio_proxy_state_failed");
-                }
-                return Ok("agentio.proxy.tunnel.v1");
-            }
-            let forwarded = forward_http_authority(&wire_authority, &authority);
-            if forwarded != wire_authority
-                && !envoy.set_request_header(":authority", forwarded.as_bytes())
-            {
-                return Err("agentio_proxy_state_failed");
-            }
-            if !envoy.set_filter_state_typed(PIN_KEY, address.to_string().as_bytes()) {
-                return Err("agentio_proxy_state_failed");
-            }
-            if endpoint.tls
-                && !crate::proxy::set_tls_identity(&endpoint.host, |key, value| {
-                    envoy.set_filter_state_typed(key, value)
-                })
-            {
-                return Err("agentio_proxy_state_failed");
-            }
-            Ok(if endpoint.tls {
-                "agentio.proxy.http.tls.v1"
-            } else {
-                "agentio.proxy.http.v1"
-            })
-        })();
-        match prepare {
-            Err(reason) => reject(
-                envoy,
-                if reason == "agentio_egress_denied" {
-                    403
-                } else {
-                    503
-                },
-                reason,
-            ),
-            Ok(ready) => {
-                envoy.set_dynamic_metadata_string("agentio.proxy", "ready", ready);
-                envoy.clear_route_cache();
-                Status::Continue
-            }
-        }
-    }
-
     fn authorize(
         envoy: &mut impl EnvoyHttpFilter,
         route: &RouteConfig,
@@ -384,6 +132,11 @@ impl RouteConfig {
             return Ok(Target::Address(addr));
         }
 
+        if let Some(endpoint) = envoy.get_filter_state_bytes(PROXY_ENDPOINT_KEY) {
+            let endpoint =
+                std::str::from_utf8(endpoint.as_slice()).map_err(|_| "invalid proxy endpoint")?;
+            return target(endpoint, 0);
+        }
         if let Some(value) = envoy.get_filter_state_bytes(UPSTREAM_KEY) {
             let addr: SocketAddr = std::str::from_utf8(value.as_slice())
                 .map_err(|_| "invalid upstream address")?
@@ -430,9 +183,6 @@ impl<H: EnvoyHttpFilter> HttpFilter<H> for Filter {
         let route = route
             .downcast_ref::<Arc<RouteConfig>>()
             .expect("egress route config type");
-        if let Some(status) = self.proxy_commit(envoy, route) {
-            return status;
-        }
         let (host, port) = match route.target(envoy) {
             Ok(Target::Address(addr)) => return Self::authorize(envoy, route, [addr]),
             Ok(Target::Hostname(host, port)) => (host, port),
@@ -485,50 +235,6 @@ impl<H: EnvoyHttpFilter> HttpFilter<H> for Filter {
 mod tests {
     use super::*;
     use envoy_proxy_dynamic_modules_rust_sdk::{EnvoyBuffer, MockEnvoyHttpFilter};
-
-    #[test]
-    fn allows_absent_selection_and_rejects_invalid_endpoint() {
-        let filter = Filter {
-            route: RefCell::new(None),
-            resolution: RefCell::new(None),
-        };
-        let route = new_route_config(FILTER_NAME, br#"{"mode":"ORIGINAL_DST"}"#).unwrap();
-        let route = route.downcast_ref::<Arc<RouteConfig>>().unwrap();
-        for (decision, rejection) in [
-            (None, None),
-            (Some("{}"), Some("agentio_proxy_decision_invalid")),
-        ] {
-            let mut envoy = MockEnvoyHttpFilter::new();
-            envoy
-                .expect_get_metadata_string()
-                .withf(|_, namespace, key| namespace == "agentio.proxy" && key == "decision")
-                .returning(move |_, _, _| decision.map(|s| EnvoyBuffer::new(s.as_bytes())));
-            if let Some(rejection) = rejection {
-                envoy
-                    .expect_send_response()
-                    .withf(move |code, _, _, reason| *code == 503 && *reason == Some(rejection))
-                    .once()
-                    .return_const(());
-            }
-            assert_eq!(
-                filter.proxy_commit(&mut envoy, route),
-                rejection.map(|_| Status::StopIteration)
-            );
-        }
-    }
-
-    #[test]
-    fn forward_http_preserves_implicit_port_80_and_routes_to_observed_port() {
-        for (wire, authorized, expected) in [
-            ("Origin.test", "origin.test:80", "Origin.test"),
-            ("origin.test:80", "origin.test:80", "origin.test:80"),
-            ("[2001:db8::1]", "[2001:db8::1]:80", "[2001:db8::1]"),
-            ("origin.test", "origin.test:8080", "origin.test:8080"),
-            ("origin.test:8080", "origin.test:80", "origin.test:80"),
-        ] {
-            assert_eq!(forward_http_authority(wire, authorized), expected);
-        }
-    }
 
     #[test]
     fn missing_route_policy_fails_closed() {
@@ -666,20 +372,32 @@ mod tests {
     }
 
     #[test]
-    fn explicit_endpoint_overrides_authority_and_default_port() {
-        let mut envoy = MockEnvoyHttpFilter::new();
-        envoy
-            .expect_get_filter_state_bytes()
-            .withf(|key| key == UPSTREAM_KEY)
-            .returning(|_| Some(EnvoyBuffer::new(b"127.0.0.1:8443")));
-        let route = new_route_config(FILTER_NAME, br#"{"mode":"DYNAMIC_FORWARD"}"#).unwrap();
-        assert_eq!(
-            route
-                .downcast_ref::<Arc<RouteConfig>>()
-                .unwrap()
-                .target(&envoy),
-            Ok(Target::Address("127.0.0.1:8443".parse().unwrap()))
-        );
+    fn proxy_endpoint_overrides_the_numeric_upstream() {
+        let config = new_route_config(FILTER_NAME, br#"{"mode":"DYNAMIC_FORWARD"}"#).unwrap();
+        let route = config.downcast_ref::<Arc<RouteConfig>>().unwrap();
+        for (proxy, upstream, expected) in [
+            (
+                Some("proxy.test:3128"),
+                "192.0.2.1:8443",
+                Ok(Target::Hostname("proxy.test".into(), 3128)),
+            ),
+            (
+                None,
+                "192.0.2.1:8443",
+                Ok(Target::Address("192.0.2.1:8443".parse().unwrap())),
+            ),
+            (None, "origin.test:8443", Err("invalid upstream address")),
+        ] {
+            let mut envoy = MockEnvoyHttpFilter::new();
+            envoy
+                .expect_get_filter_state_bytes()
+                .returning(move |key| match key {
+                    PROXY_ENDPOINT_KEY => proxy.map(|value| EnvoyBuffer::new(value.as_bytes())),
+                    UPSTREAM_KEY => Some(EnvoyBuffer::new(upstream.as_bytes())),
+                    _ => panic!("unexpected filter state"),
+                });
+            assert_eq!(route.target(&envoy), expected);
+        }
     }
 
     #[test]
@@ -704,7 +422,7 @@ mod tests {
         let mut envoy = MockEnvoyHttpFilter::new();
         envoy
             .expect_get_filter_state_bytes()
-            .withf(|key| key == UPSTREAM_KEY)
+            .withf(|key| key == PROXY_ENDPOINT_KEY || key == UPSTREAM_KEY)
             .returning(|_| None);
         envoy
             .expect_get_filter_state_typed()
@@ -748,7 +466,7 @@ mod tests {
             ("192.0.2.1:8080", "192.0.2.1", 8080),
             ("192.0.2.1", "192.0.2.1", 443),
         ] {
-            let expected = match host.parse::<IpAddr>() {
+            let expected = match host.parse::<std::net::IpAddr>() {
                 Ok(ip) => Target::Address(SocketAddr::new(ip, port)),
                 Err(_) => Target::Hostname(host.into(), port),
             };
@@ -765,53 +483,6 @@ mod tests {
             "example.test/path",
         ] {
             assert!(target(invalid, 80).is_err(), "{invalid}");
-        }
-    }
-
-    #[test]
-    fn proxy_authority_uses_stream_destination_then_wire_port_then_scheme() {
-        let mut envoy = MockEnvoyHttpFilter::new();
-        envoy
-            .expect_get_attribute_int()
-            .withf(|id| *id == DestinationPort)
-            .return_const(Some(8443));
-        let observed = observed_port(&envoy);
-        assert_eq!(observed, Some(8443));
-        for (authority, scheme, port, expected) in [
-            (
-                "TARGET.Invalid.:9443",
-                "https",
-                observed,
-                "target.invalid:8443",
-            ),
-            ("target.invalid:08443", "http", None, "target.invalid:8443"),
-            ("target.invalid", "http", None, "target.invalid:80"),
-            ("target.invalid", "https", None, "target.invalid:443"),
-            (
-                "[2001:0DB8:0:0:0:0:0:1]:9443",
-                "https",
-                observed,
-                "[2001:db8::1]:8443",
-            ),
-            ("[::ffff:192.0.2.1]", "http", None, "192.0.2.1:80"),
-        ] {
-            let actual = match proxy_target(authority, scheme, port).unwrap() {
-                Target::Address(address) => address.to_string(),
-                Target::Hostname(host, port) => format!("{host}:{port}"),
-            };
-            assert_eq!(actual, expected);
-        }
-        for authority in [
-            "target.invalid:0",
-            "target.invalid:+80",
-            "target.invalid:9443/path",
-            "user@target.invalid",
-            "[::1%1]",
-        ] {
-            assert!(
-                proxy_target(authority, "http", observed).is_none(),
-                "{authority}"
-            );
         }
     }
 }

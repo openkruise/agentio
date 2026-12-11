@@ -41,17 +41,18 @@ spec:
   volumes:
   - name: tls
     secret: {secretName: upstream-proxy-origin}
+{{ range .ProxyNames }}
 ---
 apiVersion: v1
 kind: Pod
 metadata:
-  name: {{ .ProxyName }}
-  labels: {app: {{ .ProxyName }}}
+  name: {{ . }}
+  labels: {app: {{ . }}}
 spec:
   containers:
   - name: proxy
-    image: {{ .ProxyImage }}
-    args: ["--forward-proxy-origin={{ .Origin }}"]
+    image: {{ $.ProxyImage }}
+    args: ["--forward-proxy-origin={{ $.Origin }}"]
     ports: [{containerPort: 3128}]
     readinessProbe:
       tcpSocket: {port: 3128}
@@ -59,7 +60,8 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ .ProxyName }}
+  name: {{ . }}
 spec:
-  selector: {app: {{ .ProxyName }}}
+  selector: {app: {{ . }}}
   ports: [{name: proxy, port: 3128}]
+{{ end }}

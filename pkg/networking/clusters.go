@@ -69,7 +69,7 @@ func (b *resourceBuilder) buildClusters(config effectiveConfig) ([]*clusterv3.Cl
 			cluster.TypedExtensionProtocolOptions = map[string]*anypb.Any{
 				httpProtocolOptionsType: b.pack(&httpupstreamv3.HttpProtocolOptions{
 					CommonHttpProtocolOptions: &corev3.HttpProtocolOptions{
-						MaxRequestsPerConnection: wrapperspb.UInt32(1),
+						IdleTimeout: durationpb.New(upstreamHTTPIdleTimeout),
 					},
 					UpstreamProtocolOptions: &httpupstreamv3.HttpProtocolOptions_ExplicitHttpConfig_{
 						ExplicitHttpConfig: &httpupstreamv3.HttpProtocolOptions_ExplicitHttpConfig{
@@ -84,7 +84,10 @@ func (b *resourceBuilder) buildClusters(config effectiveConfig) ([]*clusterv3.Cl
 				}),
 			}
 			if secure {
-				cluster.TransportSocket = b.tlsOriginateSocket(config.gateway.GetTls().GetOrigination(), b.proxyTrustBundle)
+				cluster.TransportSocket = b.tlsOriginateSocket(
+					config.gateway.GetTls().GetOrigination(),
+					b.proxyTrustBundle,
+				)
 			}
 			result = append(result, cluster)
 		}

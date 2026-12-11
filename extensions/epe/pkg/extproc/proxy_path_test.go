@@ -15,7 +15,6 @@
 package extproc
 
 import (
-	"net/netip"
 	"reflect"
 	"strings"
 	"testing"
@@ -28,6 +27,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/extproc/attributes"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform/signers/aliyun"
+	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
 func TestProxySelectionPreservesAliyunSignedQuery(t *testing.T) {
@@ -62,18 +62,18 @@ func TestProxySelectionPreservesAliyunSignedQuery(t *testing.T) {
 			if proxied {
 				result.Route = &filter.RouteMutation{
 					Proxy: &filter.ProxySelection{
-						URL:     "http://192.0.2.20:8080",
-						Address: netip.MustParseAddrPort("192.0.2.20:8080"),
+						Endpoint:        upstreamproxy.Endpoint{Host: "192.0.2.20", Port: 8080},
+						OriginAuthority: "origin.test:80",
 					},
 				}
 			}
-			response := translateProxyHeaders(st, result, logr.Discard())[0]
+			response := translateRequestHeadersResult(result, logr.Discard(), st.Caller)[0]
 			if response.GetImmediateResponse() != nil {
 				t.Fatal(response)
 			}
-			decision := response.GetDynamicMetadata().GetFields()["agentio.proxy"].GetStructValue().GetFields()["decision"]
-			if (decision != nil) != proxied {
-				t.Fatalf("unexpected proxy selection: %v", decision)
+			address := response.GetDynamicMetadata().GetFields()["agentio.proxy"].GetStructValue().GetFields()["address"]
+			if (address != nil) != proxied {
+				t.Fatalf("unexpected proxy selection: %v", address)
 			}
 			wirePath := ""
 			for _, h := range response.GetRequestHeaders().GetResponse().GetHeaderMutation().GetSetHeaders() {

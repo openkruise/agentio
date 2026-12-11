@@ -14,73 +14,35 @@
 package extproc
 
 import (
-	"encoding/json"
+	"net"
+	"net/netip"
+	"strconv"
 
-	extproc "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
-	"github.com/go-logr/logr"
 	"google.golang.org/protobuf/types/known/structpb"
 
-	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
-	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
 const (
 	proxyMetadataNamespace = "agentio.proxy"
-	proxyDecisionField     = "decision"
+	proxyAddressField      = "address"
 )
 
-func withProxyDecision(
-	responses []*extproc.ProcessingResponse,
-	caller filter.CallerContext,
-	route *filter.RouteMutation,
-) []*extproc.ProcessingResponse {
-	if route == nil || route.Proxy == nil || responses[0].GetImmediateResponse() != nil {
-		return responses
+// proxyMetadata describes the logical proxy selected by EPE. The gateway resolves its dial address.
+func proxyMetadata(selection *filter.ProxySelection) *structpb.Value {
+	endpoint := selection.Endpoint
+	scheme := "http"
+	fields := map[string]*structpb.Value{
+		proxyAddressField:  structpb.NewStringValue(net.JoinHostPort(endpoint.Host, strconv.Itoa(int(endpoint.Port)))),
+		"origin_authority": structpb.NewStringValue(selection.OriginAuthority),
 	}
-	selection := route.Proxy
-	if caller.Subject.Workload.UID == "" || !selection.Address.IsValid() ||
-		selection.Address.Port() == 0 || selection.Address.Addr().Zone() != "" {
-		return []*extproc.ProcessingResponse{
-			immediateFromReply(filter.Reply{Status: 503, Details: "agentio_proxy_decision_invalid"}),
+	if endpoint.RequireTLS {
+		scheme = "https"
+		fields["server_name"] = structpb.NewStringValue(endpoint.Host)
+		if _, err := netip.ParseAddr(endpoint.Host); err != nil {
+			fields["sni"] = structpb.NewStringValue(endpoint.Host)
 		}
 	}
-	data, err := json.Marshal(upstreamproxy.Decision{
-		ProxyURL:     selection.URL,
-		ProxyAddress: selection.Address,
-	})
-	if err != nil {
-		return []*extproc.ProcessingResponse{
-			immediateFromReply(filter.Reply{Status: 500, Details: "agentio_proxy_decision_invalid"}),
-		}
-	}
-	out := cloneResponse(responses[0])
-	if out.DynamicMetadata == nil {
-		out.DynamicMetadata = &structpb.Struct{Fields: map[string]*structpb.Value{}}
-	}
-	if out.DynamicMetadata.Fields == nil {
-		out.DynamicMetadata.Fields = map[string]*structpb.Value{}
-	}
-	out.DynamicMetadata.Fields[proxyMetadataNamespace] = structpb.NewStructValue(
-		&structpb.Struct{Fields: map[string]*structpb.Value{
-			proxyDecisionField: structpb.NewStringValue(string(data)),
-		}},
-	)
-	return []*extproc.ProcessingResponse{out}
-}
-
-func translateProxyHeaders(
-	st *filter.Stream,
-	result *engine.RequestHeadersResult,
-	logger logr.Logger,
-) []*extproc.ProcessingResponse {
-	responses := translateRequestHeadersResult(result, logger, st.Caller)
-	if result.NeedsBody() {
-		return responses
-	}
-	return withProxyDecision(responses, st.Caller, result.Route)
-}
-
-func translateProxyBody(st *filter.Stream, result *engine.RequestBodyResult) []*extproc.ProcessingResponse {
-	return withProxyDecision(translateRequestBodyResult(result), st.Caller, result.Route)
+	fields["scheme"] = structpb.NewStringValue(scheme)
+	return structpb.NewStructValue(&structpb.Struct{Fields: fields})
 }

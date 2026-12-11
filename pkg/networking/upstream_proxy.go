@@ -15,19 +15,19 @@
 package networking
 
 import (
-	udpa "github.com/cncf/xds/go/udpa/type/v1"
+	"strings"
+
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	listener "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
 	common "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/common/set_filter_state/v3"
 	state "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/set_filter_state/v3"
-	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
+	networkstate "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/set_filter_state/v3"
 	tcp "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/tcp_proxy/v3"
 	internal "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/internal_upstream/v3"
 	upstream "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/durationpb"
-	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/pkg/features"
@@ -36,24 +36,66 @@ import (
 // Upstream proxy listener, cluster, and filter-chain names.
 const (
 	UpstreamProxyTunnel = "agentio.proxy.tunnel"
-	ProxySNIChain       = "proxy-sni"
+	ProxyTLSChain       = "proxy-tls"
 )
 
-const proxyAuthorizedState = "agentio.proxy.authorized"
+const proxyUpstreamStateFilterName = "agentio.proxy.upstream_state"
 
-// The authorized CONNECT parameters also key the internal upstream pool.
-func (b *resourceBuilder) proxyTunnelStateFilter() *hcm.HttpFilter {
-	return httpFilter(proxyAuthorizedState, b.pack(&state.Config{OnRequestHeaders: []*common.FilterStateValue{
-		{
-			Key:                &common.FilterStateValue_ObjectKey{ObjectKey: proxyAuthorizedState},
+var proxyTunnelState = [...]struct {
+	source  string
+	relayTo string // Empty when the shared key is consumed directly by tcp_proxy.
+	format  string
+}{
+	{"envoy.string", "", "%DYNAMIC_METADATA(agentio.proxy:origin_authority)%"},
+	{
+		"agentio.proxy.dial_address",
+		"envoy.network.transport_socket.original_dst_address",
+		"%FILTER_STATE(envoy.network.transport_socket.original_dst_address:PLAIN)%",
+	},
+	{"envoy.tcp_proxy.cluster", "", "agentio.proxy.%DYNAMIC_METADATA(agentio.proxy:scheme)%"},
+	{"agentio.proxy.expected_san", upstreamSubjectAltNamesKey, "%DYNAMIC_METADATA(agentio.proxy:server_name)%"},
+	{"agentio.proxy.sni", upstreamServerNameKey, "%DYNAMIC_METADATA(agentio.proxy:sni)%"},
+}
+
+func (b *resourceBuilder) proxyRequestState(clusterName string) *anypb.Any {
+	cfg := &state.Config{}
+	switch clusterName {
+	case UpstreamProxyTunnel:
+		var keyFields []string
+		for _, field := range proxyTunnelState {
+			keyFields = append(keyFields, field.format)
+			factory := ""
+			if field.relayTo != "" {
+				factory = "envoy.string"
+			}
+			cfg.OnRequestHeaders = append(cfg.OnRequestHeaders, &common.FilterStateValue{
+				Key:                &common.FilterStateValue_ObjectKey{ObjectKey: field.source},
+				FactoryKey:         factory,
+				SkipIfEmpty:        true,
+				SharedWithUpstream: common.FilterStateValue_ONCE,
+				Value:              &common.FilterStateValue_FormatString{FormatString: formatString(field.format)},
+			})
+		}
+		// Envoy hashes shared objects in map iteration order. One ordered key
+		// lets requests with the same CONNECT parameters reuse their tunnel.
+		cfg.OnRequestHeaders = append(cfg.OnRequestHeaders, &common.FilterStateValue{
+			Key:                &common.FilterStateValue_ObjectKey{ObjectKey: "agentio.proxy.tunnel_key"},
 			FactoryKey:         "envoy.hashable_string",
-			SkipIfEmpty:        true,
 			SharedWithUpstream: common.FilterStateValue_ONCE,
 			Value: &common.FilterStateValue_FormatString{
-				FormatString: formatString("%FILTER_STATE(" + proxyAuthorizedState + ":PLAIN)%"),
+				FormatString: formatString(strings.Join(keyFields, "\n")),
 			},
-		},
-	}}))
+		})
+	case UpstreamProxyHTTPS:
+		// The origin is plaintext. The TLS peer on this route is the proxy.
+		for _, field := range proxyTunnelState[3:] {
+			cfg.OnRequestHeaders = append(cfg.OnRequestHeaders, &common.FilterStateValue{
+				Key:   &common.FilterStateValue_ObjectKey{ObjectKey: field.relayTo},
+				Value: &common.FilterStateValue_FormatString{FormatString: formatString(field.format)},
+			})
+		}
+	}
+	return b.pack(cfg)
 }
 
 func (b *resourceBuilder) proxyTunnelCluster(settings *configv1.UpstreamTlsSettings) *cluster.Cluster {
@@ -68,11 +110,13 @@ func (b *resourceBuilder) proxyTunnelCluster(settings *configv1.UpstreamTlsSetti
 	}
 	c.TypedExtensionProtocolOptions = map[string]*anypb.Any{
 		httpProtocolOptionsType: b.pack(&upstream.HttpProtocolOptions{
-			CommonHttpProtocolOptions: &core.HttpProtocolOptions{MaxRequestsPerConnection: wrapperspb.UInt32(1)},
+			CommonHttpProtocolOptions: &core.HttpProtocolOptions{
+				IdleTimeout: durationpb.New(upstreamHTTPIdleTimeout),
+			},
+			UpstreamHttpProtocolOptions: &core.UpstreamHttpProtocolOptions{AutoSni: true, AutoSanValidation: true},
 			UpstreamProtocolOptions: &upstream.HttpProtocolOptions_AutoConfig{
 				AutoConfig: &upstream.HttpProtocolOptions_AutoHttpConfig{
-					HttpProtocolOptions:  &core.Http1ProtocolOptions{EnableTrailers: true},
-					Http2ProtocolOptions: &core.Http2ProtocolOptions{},
+					HttpProtocolOptions: &core.Http1ProtocolOptions{EnableTrailers: true},
 				},
 			},
 		}),
@@ -80,44 +124,40 @@ func (b *resourceBuilder) proxyTunnelCluster(settings *configv1.UpstreamTlsSetti
 	return c
 }
 
-func (b *resourceBuilder) proxyTunnelNetworkFilters(
-	sni bool,
-	tcpProxy *tcp.TcpProxy,
-) []*listener.Filter {
-	denied := make([]any, 0)
-	for _, cidr := range b.egressAuthorization.EffectiveDeniedCIDRs() {
-		denied = append(denied, cidr)
-	}
-	gate := networkFilter("agentio.proxy", b.pack(&udpa.TypedStruct{
-		TypeUrl: "type.googleapis.com/envoy.extensions.filters.network.dynamic_modules.v3.DynamicModuleNetworkFilter",
-		Value: b.structure(map[string]any{
-			"dynamic_module_config": egressModuleConfig(),
-			"filter_name":           "envoy_agentio_proxy",
-			"filter_config": map[string]any{
-				"@type": "type.googleapis.com/google.protobuf.Struct",
-				"value": map[string]any{
-					"sni":          sni,
-					"dns":          b.rustDNSSettings(),
-					"denied_cidrs": denied,
-				},
-			},
-		}),
-	}))
-	tcpProxy.StatPrefix = UpstreamProxyTunnel
-	tcpProxy.MaxConnectAttempts = wrapperspb.UInt32(1)
+func (b *resourceBuilder) proxyTCPFilter(tcpProxy *tcp.TcpProxy) *listener.Filter {
 	tcpProxy.TunnelingConfig = &tcp.TcpProxy_TunnelingConfig{Hostname: "%FILTER_STATE(envoy.string:PLAIN)%"}
-	return []*listener.Filter{gate, networkFilter("envoy.filters.network.tcp_proxy", b.pack(tcpProxy))}
+	return networkFilter("envoy.filters.network.tcp_proxy", b.pack(tcpProxy))
 }
 
 func (b *resourceBuilder) proxyTunnelListener() *listener.Listener {
+	values := make([]*common.FilterStateValue, 0, len(proxyTunnelState))
+	for _, field := range proxyTunnelState {
+		if field.relayTo == "" {
+			continue
+		}
+		values = append(values, &common.FilterStateValue{
+			Key:         &common.FilterStateValue_ObjectKey{ObjectKey: field.relayTo},
+			SkipIfEmpty: true,
+			Value: &common.FilterStateValue_FormatString{
+				FormatString: formatString("%FILTER_STATE(" + field.source + ":PLAIN)%"),
+			},
+		})
+	}
 	return &listener.Listener{
 		Name: UpstreamProxyTunnel,
 		ListenerSpecifier: &listener.Listener_InternalListener{
 			InternalListener: &listener.Listener_InternalListenerConfig{},
 		},
-		FilterChains: []*listener.FilterChain{{Filters: b.proxyTunnelNetworkFilters(false, &tcp.TcpProxy{
-			ClusterSpecifier: &tcp.TcpProxy_Cluster{Cluster: UpstreamProxyHTTP},
-			IdleTimeout:      durationpb.New(0), // The HTTP stream owns the idle timeout.
-		})}},
+		FilterChains: []*listener.FilterChain{{Filters: []*listener.Filter{
+			networkFilter(
+				"envoy.filters.network.set_filter_state",
+				b.pack(&networkstate.Config{OnNewConnection: values}),
+			),
+			b.proxyTCPFilter(&tcp.TcpProxy{
+				StatPrefix:       UpstreamProxyTunnel,
+				ClusterSpecifier: &tcp.TcpProxy_Cluster{Cluster: UpstreamProxyHTTP},
+				IdleTimeout:      durationpb.New(0), // The HTTP stream owns the idle timeout.
+			}),
+		}}},
 	}
 }

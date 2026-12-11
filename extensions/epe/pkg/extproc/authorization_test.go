@@ -200,26 +200,6 @@ func TestRequestAuthorization(t *testing.T) {
 	}
 }
 
-func TestFinalAuthorizationCannotDropProxySelection(t *testing.T) {
-	selected := &filter.ProxySelection{URL: "http://proxy.example:80"}
-	server := NewServer(
-		ServerDeps{
-			AuthorizeRequest: func(context.Context, *filter.Stream) (*filter.UpstreamTarget, *filter.Reply, error) {
-				return upstreamRoute("192.0.2.9:443", false).Upstream, nil, nil
-			},
-		},
-	)
-	route, reply := server.authorize(t.Context(), &filter.Stream{}, nil, &filter.RouteMutation{Proxy: selected})
-	if reply != nil || route == nil || route.Proxy == nil || route.Proxy.URL != selected.URL ||
-		route.Proxy.Address.String() != "192.0.2.9:443" || route.Upstream != nil || selected.Address.IsValid() {
-		t.Fatalf("authorization lost the proxy: route=%+v reply=%+v", route, reply)
-	}
-	response := withProxyDecision(defaultPassThrough, filter.CallerContext{}, route)[0]
-	if response.GetImmediateResponse().GetStatus().GetCode() != 503 {
-		t.Fatalf("unsupported proxy escaped through a pinned IP: %v", response)
-	}
-}
-
 func TestAuthorizationPreservesBypassResponseScope(t *testing.T) {
 	bypasser := &wantRespFilter{requestAct: filter.Bypass()}
 	later := &wantRespFilter{requestAct: filter.Continue()}

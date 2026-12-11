@@ -56,12 +56,12 @@ func TestProxyUsesIndependentTrustAndIsolatedPools(t *testing.T) {
 		if err := c.TypedExtensionProtocolOptions[httpProtocolOptionsType].UnmarshalTo(opts); err != nil {
 			t.Fatal(err)
 		}
-		if opts.GetCommonHttpProtocolOptions().GetMaxRequestsPerConnection().GetValue() != 1 {
-			t.Fatalf("%s permits pooled tunnel reuse", name)
+		if idle := opts.GetCommonHttpProtocolOptions().GetIdleTimeout().AsDuration(); idle != upstreamHTTPIdleTimeout {
+			t.Fatalf("%s HTTP pool idle timeout = %v, want %v", name, idle, upstreamHTTPIdleTimeout)
 		}
 		if name == UpstreamProxyTunnel {
 			auto := opts.GetAutoConfig()
-			if !auto.GetHttpProtocolOptions().GetEnableTrailers() || auto.GetHttp2ProtocolOptions() == nil {
+			if auto == nil || !auto.GetHttpProtocolOptions().GetEnableTrailers() {
 				t.Fatal("tunnel must negotiate HTTP/1.1 with trailers or HTTP/2 with the origin")
 			}
 		} else {
@@ -110,9 +110,22 @@ func TestProxyUsesIndependentTrustAndIsolatedPools(t *testing.T) {
 	for _, name := range []string{HTTPForwardProxy, TLSConnectOriginate} {
 		for _, host := range routes[name].VirtualHosts {
 			for _, r := range host.Routes {
-				if r.GetRoute().GetCluster() == UpstreamProxyTunnel &&
-					(r.GetRoute().RetryPolicy != nil || len(r.Match.DynamicMetadata) != 1) {
-					t.Fatal("proxy route lacks final metadata gate or permits retries")
+				if r.GetRoute().GetCluster() != UpstreamProxyTunnel {
+					continue
+				}
+				if name != TLSConnectOriginate {
+					t.Fatalf("%s includes CONNECT proxy route %s", name, r.GetName())
+				}
+				keys := map[string]bool{}
+				for _, match := range r.GetMatch().GetDynamicMetadata() {
+					if match.GetFilter() == "agentio.proxy" {
+						keys[match.GetPath()[0].GetKey()] = true
+					}
+				}
+				if !keys["scheme"] || !keys["address"] || !keys["origin_authority"] ||
+					r.GetRoute().GetRetryPolicy() != nil ||
+					r.TypedPerFilterConfig[proxyUpstreamStateFilterName] == nil {
+					t.Fatalf("%s does not bind a final proxy verdict to a single CONNECT", r.GetName())
 				}
 			}
 		}

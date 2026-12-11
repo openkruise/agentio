@@ -21,13 +21,6 @@ import (
 	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
-// ValidateProxyRule also runs for non-admission sources and before HTTP/TLS
-// projection, where an invalid action must never be silently dropped.
-func ValidateProxyRule(rule agentsv1alpha1.SecurityRule) error {
-	_, err := parseProxyRule(rule)
-	return err
-}
-
 // ValidateSandboxProxyRules restricts proxy selection to standalone profiles.
 func ValidateSandboxProxyRules(rules []agentsv1alpha1.SecurityRule) error {
 	for _, rule := range rules {
@@ -38,20 +31,27 @@ func ValidateSandboxProxyRules(rules []agentsv1alpha1.SecurityRule) error {
 	return nil
 }
 
-func parseProxyRule(rule agentsv1alpha1.SecurityRule) (upstreamproxy.Endpoint, error) {
+// ValidateTLSAndProxyRule checks the rule before HTTP or SNI projection and
+// returns the configured proxy endpoint, if any.
+func ValidateTLSAndProxyRule(rule agentsv1alpha1.SecurityRule) (upstreamproxy.Endpoint, error) {
+	if err := ValidateTLSRule(rule); err != nil {
+		return upstreamproxy.Endpoint{}, err
+	}
 	a := rule.Actions
 	if a.Proxy == nil {
 		return upstreamproxy.Endpoint{}, nil
 	}
-	if a.Block != nil || (a.TLS != nil && a.TLS.Action != agentsv1alpha1.TLSActionPassthrough) {
-		return upstreamproxy.Endpoint{}, fmt.Errorf("proxy cannot be combined with block or TLS Deny")
-	}
-	if len(rule.Match) == 0 {
-		return upstreamproxy.Endpoint{}, fmt.Errorf("proxy rule requires a match")
-	}
-	for i, match := range rule.Match {
-		if len(match.Domains) == 0 {
-			return upstreamproxy.Endpoint{}, fmt.Errorf("proxy rule match[%d] requires domains", i)
+	if a.TLS == nil {
+		if a.Block != nil {
+			return upstreamproxy.Endpoint{}, fmt.Errorf("proxy cannot be combined with block")
+		}
+		if len(rule.Match) == 0 {
+			return upstreamproxy.Endpoint{}, fmt.Errorf("proxy rule requires a match")
+		}
+		for i, match := range rule.Match {
+			if len(match.Domains) == 0 {
+				return upstreamproxy.Endpoint{}, fmt.Errorf("proxy rule match[%d] requires domains", i)
+			}
 		}
 	}
 	return upstreamproxy.Parse(a.Proxy.URL)

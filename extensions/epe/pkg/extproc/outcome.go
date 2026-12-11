@@ -85,7 +85,7 @@ func classifyResponse(resp *extProcPb.ProcessingResponse, upstreamMutation bool)
 
 func requestTargetChanged(resp *extProcPb.ProcessingResponse, upstreamMutation bool) bool {
 	return upstreamMutation && responseUpstream(resp) != nil ||
-		resp.GetDynamicMetadata().GetFields()[proxyMetadataNamespace].GetStructValue().GetFields()[proxyDecisionField].GetStringValue() != ""
+		resp.GetDynamicMetadata().GetFields()[proxyMetadataNamespace].GetStructValue().GetFields()[proxyAddressField].GetStringValue() != ""
 }
 
 // commonEffect judges one direction's CommonResponse by its contents.

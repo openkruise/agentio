@@ -109,16 +109,6 @@ impl SecurityProfileView {
             {
                 bail!("unsupported SNI action");
             }
-            if let Some(crate::wire::agentio::security::sni_rule::Proxy::ProxyAddress(proxy)) =
-                &rule.proxy
-                && (rule.action != SniAction::Passthrough as i32
-                    || proxy.host.is_empty()
-                    || proxy.port == 0
-                    || proxy.port > 65535
-                    || proxy.host.contains(['%', '/', '@', ' ', '\\']))
-            {
-                bail!("invalid SNI proxy address");
-            }
         }
         Ok(Self {
             uid: profile.uid,
