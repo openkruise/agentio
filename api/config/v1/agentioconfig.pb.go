@@ -149,9 +149,10 @@ func (UpstreamTlsSettings_ProtocolVersion) EnumDescriptor() ([]byte, []int) {
 type ExtProcTLSSettings_Mode int32
 
 const (
-	// Use plaintext. No peer SPIFFE IDs may be configured.
+	// Use plaintext. Certificate and peer identity settings must be omitted.
 	ExtProcTLSSettings_DISABLE ExtProcTLSSettings_Mode = 0
-	// Use the gateway's workload certificate and trust bundle from local SDS.
+	// Use mutual TLS. Certificate references select Kubernetes credentials;
+	// omission uses the gateway's workload certificate and trust bundle.
 	ExtProcTLSSettings_MUTUAL ExtProcTLSSettings_Mode = 1
 )
 
@@ -1772,10 +1773,27 @@ type ExtProcTLSSettings struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Defaults to DISABLE when mode is omitted, including an empty tls object.
 	Mode ExtProcTLSSettings_Mode `protobuf:"varint,1,opt,name=mode,proto3,enum=agentio.config.v1.ExtProcTLSSettings_Mode" json:"mode,omitempty"`
-	// Required for MUTUAL: exact SPIFFE URI SANs accepted on the processor.
+	// Exact SPIFFE URI SANs accepted when using the gateway workload certificate.
 	PeerSpiffeIds []string `protobuf:"bytes,2,rep,name=peer_spiffe_ids,json=peerSpiffeIDs,proto3" json:"peer_spiffe_ids,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Default Kubernetes client identity.
+	// Namespaces on all certificate references default to agentiod's root namespace.
+	ClientCertificate *ExtProcClientCertificate `protobuf:"bytes,3,opt,name=client_certificate,json=clientCertificate,proto3" json:"client_certificate,omitempty"`
+	// A Kubernetes client identity requires a CA trust bundle for the processor.
+	TrustBundle *ExtProcTrustBundle `protobuf:"bytes,4,opt,name=trust_bundle,json=trustBundle,proto3" json:"trust_bundle,omitempty"`
+	// DNS name used for SNI and server certificate verification with Kubernetes credentials.
+	// Mutually exclusive with server_spiffe_ids.
+	ServerName string `protobuf:"bytes,6,opt,name=server_name,json=serverName,proto3" json:"server_name,omitempty"`
+	// Per-gateway Kubernetes client identities, keyed by the
+	// gateway's verified namespace/ServiceAccount. An unmatched gateway uses
+	// client_certificate.secret_ref. Without a matching or default reference,
+	// that gateway cannot connect to the processor.
+	GatewayClientCertificateSecretRefs map[string]*TargetReference `protobuf:"bytes,7,rep,name=gateway_client_certificate_secret_refs,json=gatewayClientCertificateSecretRefs,proto3" json:"gateway_client_certificate_secret_refs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Exact SPIFFE URI SANs accepted with Kubernetes credentials, in place of server_name.
+	// This is separate from peer_spiffe_ids so older controllers reject the configuration
+	// instead of ignoring the references and falling back to workload credentials.
+	ServerSpiffeIds []string `protobuf:"bytes,8,rep,name=server_spiffe_ids,json=serverSpiffeIDs,proto3" json:"server_spiffe_ids,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ExtProcTLSSettings) Reset() {
@@ -1822,6 +1840,170 @@ func (x *ExtProcTLSSettings) GetPeerSpiffeIds() []string {
 	return nil
 }
 
+func (x *ExtProcTLSSettings) GetClientCertificate() *ExtProcClientCertificate {
+	if x != nil {
+		return x.ClientCertificate
+	}
+	return nil
+}
+
+func (x *ExtProcTLSSettings) GetTrustBundle() *ExtProcTrustBundle {
+	if x != nil {
+		return x.TrustBundle
+	}
+	return nil
+}
+
+func (x *ExtProcTLSSettings) GetServerName() string {
+	if x != nil {
+		return x.ServerName
+	}
+	return ""
+}
+
+func (x *ExtProcTLSSettings) GetGatewayClientCertificateSecretRefs() map[string]*TargetReference {
+	if x != nil {
+		return x.GatewayClientCertificateSecretRefs
+	}
+	return nil
+}
+
+func (x *ExtProcTLSSettings) GetServerSpiffeIds() []string {
+	if x != nil {
+		return x.ServerSpiffeIds
+	}
+	return nil
+}
+
+type ExtProcClientCertificate struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Required Secret containing the certificate chain and private key in tls.crt and tls.key.
+	SecretRef     *TargetReference `protobuf:"bytes,1,opt,name=secret_ref,json=secretRef,proto3" json:"secret_ref,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ExtProcClientCertificate) Reset() {
+	*x = ExtProcClientCertificate{}
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExtProcClientCertificate) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExtProcClientCertificate) ProtoMessage() {}
+
+func (x *ExtProcClientCertificate) ProtoReflect() protoreflect.Message {
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExtProcClientCertificate.ProtoReflect.Descriptor instead.
+func (*ExtProcClientCertificate) Descriptor() ([]byte, []int) {
+	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *ExtProcClientCertificate) GetSecretRef() *TargetReference {
+	if x != nil {
+		return x.SecretRef
+	}
+	return nil
+}
+
+type ExtProcTrustBundle struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Select exactly one source containing the CA bundle in ca.crt.
+	//
+	// Types that are valid to be assigned to Source:
+	//
+	//	*ExtProcTrustBundle_ConfigMapRef
+	//	*ExtProcTrustBundle_SecretRef
+	Source        isExtProcTrustBundle_Source `protobuf_oneof:"source"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ExtProcTrustBundle) Reset() {
+	*x = ExtProcTrustBundle{}
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExtProcTrustBundle) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExtProcTrustBundle) ProtoMessage() {}
+
+func (x *ExtProcTrustBundle) ProtoReflect() protoreflect.Message {
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExtProcTrustBundle.ProtoReflect.Descriptor instead.
+func (*ExtProcTrustBundle) Descriptor() ([]byte, []int) {
+	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *ExtProcTrustBundle) GetSource() isExtProcTrustBundle_Source {
+	if x != nil {
+		return x.Source
+	}
+	return nil
+}
+
+func (x *ExtProcTrustBundle) GetConfigMapRef() *TargetReference {
+	if x != nil {
+		if x, ok := x.Source.(*ExtProcTrustBundle_ConfigMapRef); ok {
+			return x.ConfigMapRef
+		}
+	}
+	return nil
+}
+
+func (x *ExtProcTrustBundle) GetSecretRef() *TargetReference {
+	if x != nil {
+		if x, ok := x.Source.(*ExtProcTrustBundle_SecretRef); ok {
+			return x.SecretRef
+		}
+	}
+	return nil
+}
+
+type isExtProcTrustBundle_Source interface {
+	isExtProcTrustBundle_Source()
+}
+
+type ExtProcTrustBundle_ConfigMapRef struct {
+	ConfigMapRef *TargetReference `protobuf:"bytes,1,opt,name=config_map_ref,json=configMapRef,proto3,oneof"`
+}
+
+type ExtProcTrustBundle_SecretRef struct {
+	SecretRef *TargetReference `protobuf:"bytes,2,opt,name=secret_ref,json=secretRef,proto3,oneof"`
+}
+
+func (*ExtProcTrustBundle_ConfigMapRef) isExtProcTrustBundle_Source() {}
+
+func (*ExtProcTrustBundle_SecretRef) isExtProcTrustBundle_Source() {}
+
 // ClusterSettings configures upstream cluster behavior.
 type ClusterSettings struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1833,7 +2015,7 @@ type ClusterSettings struct {
 
 func (x *ClusterSettings) Reset() {
 	*x = ClusterSettings{}
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[23]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1845,7 +2027,7 @@ func (x *ClusterSettings) String() string {
 func (*ClusterSettings) ProtoMessage() {}
 
 func (x *ClusterSettings) ProtoReflect() protoreflect.Message {
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[23]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1858,7 +2040,7 @@ func (x *ClusterSettings) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterSettings.ProtoReflect.Descriptor instead.
 func (*ClusterSettings) Descriptor() ([]byte, []int) {
-	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{23}
+	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ClusterSettings) GetHttp() *HttpSettings {
@@ -1883,7 +2065,7 @@ type HttpSettings struct {
 
 func (x *HttpSettings) Reset() {
 	*x = HttpSettings{}
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[24]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1895,7 +2077,7 @@ func (x *HttpSettings) String() string {
 func (*HttpSettings) ProtoMessage() {}
 
 func (x *HttpSettings) ProtoReflect() protoreflect.Message {
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[24]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1908,7 +2090,7 @@ func (x *HttpSettings) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HttpSettings.ProtoReflect.Descriptor instead.
 func (*HttpSettings) Descriptor() ([]byte, []int) {
-	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{24}
+	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *HttpSettings) GetMaxConcurrentStreams() uint32 {
@@ -1937,7 +2119,7 @@ type ProcessingModeOptions struct {
 
 func (x *ProcessingModeOptions) Reset() {
 	*x = ProcessingModeOptions{}
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[25]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1949,7 +2131,7 @@ func (x *ProcessingModeOptions) String() string {
 func (*ProcessingModeOptions) ProtoMessage() {}
 
 func (x *ProcessingModeOptions) ProtoReflect() protoreflect.Message {
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[25]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1962,7 +2144,7 @@ func (x *ProcessingModeOptions) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessingModeOptions.ProtoReflect.Descriptor instead.
 func (*ProcessingModeOptions) Descriptor() ([]byte, []int) {
-	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{25}
+	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ProcessingModeOptions) GetHeaderMode() HeaderSendMode {
@@ -1996,7 +2178,7 @@ type TcpSettings struct {
 
 func (x *TcpSettings) Reset() {
 	*x = TcpSettings{}
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[26]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2008,7 +2190,7 @@ func (x *TcpSettings) String() string {
 func (*TcpSettings) ProtoMessage() {}
 
 func (x *TcpSettings) ProtoReflect() protoreflect.Message {
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[26]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2021,7 +2203,7 @@ func (x *TcpSettings) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TcpSettings.ProtoReflect.Descriptor instead.
 func (*TcpSettings) Descriptor() ([]byte, []int) {
-	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{26}
+	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *TcpSettings) GetIdleTimeout() *duration.Duration {
@@ -2054,7 +2236,7 @@ type HttpRoutingSettings struct {
 
 func (x *HttpRoutingSettings) Reset() {
 	*x = HttpRoutingSettings{}
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[27]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2066,7 +2248,7 @@ func (x *HttpRoutingSettings) String() string {
 func (*HttpRoutingSettings) ProtoMessage() {}
 
 func (x *HttpRoutingSettings) ProtoReflect() protoreflect.Message {
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[27]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2079,7 +2261,7 @@ func (x *HttpRoutingSettings) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HttpRoutingSettings.ProtoReflect.Descriptor instead.
 func (*HttpRoutingSettings) Descriptor() ([]byte, []int) {
-	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{27}
+	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *HttpRoutingSettings) GetFallback() *HttpRouteSettings {
@@ -2110,7 +2292,7 @@ type HttpRouteOverride struct {
 
 func (x *HttpRouteOverride) Reset() {
 	*x = HttpRouteOverride{}
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[28]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2122,7 +2304,7 @@ func (x *HttpRouteOverride) String() string {
 func (*HttpRouteOverride) ProtoMessage() {}
 
 func (x *HttpRouteOverride) ProtoReflect() protoreflect.Message {
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[28]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2135,7 +2317,7 @@ func (x *HttpRouteOverride) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HttpRouteOverride.ProtoReflect.Descriptor instead.
 func (*HttpRouteOverride) Descriptor() ([]byte, []int) {
-	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{28}
+	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *HttpRouteOverride) GetHosts() []string {
@@ -2165,7 +2347,7 @@ type HttpRouteSettings struct {
 
 func (x *HttpRouteSettings) Reset() {
 	*x = HttpRouteSettings{}
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[29]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2177,7 +2359,7 @@ func (x *HttpRouteSettings) String() string {
 func (*HttpRouteSettings) ProtoMessage() {}
 
 func (x *HttpRouteSettings) ProtoReflect() protoreflect.Message {
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[29]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2190,7 +2372,7 @@ func (x *HttpRouteSettings) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HttpRouteSettings.ProtoReflect.Descriptor instead.
 func (*HttpRouteSettings) Descriptor() ([]byte, []int) {
-	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{29}
+	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *HttpRouteSettings) GetTimeout() *duration.Duration {
@@ -2234,7 +2416,7 @@ type LocalRateLimitSettings struct {
 
 func (x *LocalRateLimitSettings) Reset() {
 	*x = LocalRateLimitSettings{}
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[30]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2246,7 +2428,7 @@ func (x *LocalRateLimitSettings) String() string {
 func (*LocalRateLimitSettings) ProtoMessage() {}
 
 func (x *LocalRateLimitSettings) ProtoReflect() protoreflect.Message {
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[30]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2259,7 +2441,7 @@ func (x *LocalRateLimitSettings) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LocalRateLimitSettings.ProtoReflect.Descriptor instead.
 func (*LocalRateLimitSettings) Descriptor() ([]byte, []int) {
-	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{30}
+	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *LocalRateLimitSettings) GetTokenBucket() *TokenBucket {
@@ -2306,7 +2488,7 @@ type TokenBucket struct {
 
 func (x *TokenBucket) Reset() {
 	*x = TokenBucket{}
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[31]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2318,7 +2500,7 @@ func (x *TokenBucket) String() string {
 func (*TokenBucket) ProtoMessage() {}
 
 func (x *TokenBucket) ProtoReflect() protoreflect.Message {
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[31]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2331,7 +2513,7 @@ func (x *TokenBucket) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TokenBucket.ProtoReflect.Descriptor instead.
 func (*TokenBucket) Descriptor() ([]byte, []int) {
-	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{31}
+	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *TokenBucket) GetMaxTokens() uint32 {
@@ -2370,7 +2552,7 @@ type RateLimitDescriptor struct {
 
 func (x *RateLimitDescriptor) Reset() {
 	*x = RateLimitDescriptor{}
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[32]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2382,7 +2564,7 @@ func (x *RateLimitDescriptor) String() string {
 func (*RateLimitDescriptor) ProtoMessage() {}
 
 func (x *RateLimitDescriptor) ProtoReflect() protoreflect.Message {
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[32]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2395,7 +2577,7 @@ func (x *RateLimitDescriptor) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RateLimitDescriptor.ProtoReflect.Descriptor instead.
 func (*RateLimitDescriptor) Descriptor() ([]byte, []int) {
-	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{32}
+	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *RateLimitDescriptor) GetEntries() []*RateLimitEntry {
@@ -2436,7 +2618,7 @@ type RateLimitEntry struct {
 
 func (x *RateLimitEntry) Reset() {
 	*x = RateLimitEntry{}
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[33]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2448,7 +2630,7 @@ func (x *RateLimitEntry) String() string {
 func (*RateLimitEntry) ProtoMessage() {}
 
 func (x *RateLimitEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[33]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2461,7 +2643,7 @@ func (x *RateLimitEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RateLimitEntry.ProtoReflect.Descriptor instead.
 func (*RateLimitEntry) Descriptor() ([]byte, []int) {
-	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{33}
+	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *RateLimitEntry) GetKey() string {
@@ -2502,7 +2684,7 @@ type GatewayHttpSettings struct {
 
 func (x *GatewayHttpSettings) Reset() {
 	*x = GatewayHttpSettings{}
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[34]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2514,7 +2696,7 @@ func (x *GatewayHttpSettings) String() string {
 func (*GatewayHttpSettings) ProtoMessage() {}
 
 func (x *GatewayHttpSettings) ProtoReflect() protoreflect.Message {
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[34]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2527,7 +2709,7 @@ func (x *GatewayHttpSettings) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GatewayHttpSettings.ProtoReflect.Descriptor instead.
 func (*GatewayHttpSettings) Descriptor() ([]byte, []int) {
-	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{34}
+	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *GatewayHttpSettings) GetAcceptHttp_10() bool {
@@ -2563,7 +2745,7 @@ type GatewayTlsSettings struct {
 
 func (x *GatewayTlsSettings) Reset() {
 	*x = GatewayTlsSettings{}
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[35]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2575,7 +2757,7 @@ func (x *GatewayTlsSettings) String() string {
 func (*GatewayTlsSettings) ProtoMessage() {}
 
 func (x *GatewayTlsSettings) ProtoReflect() protoreflect.Message {
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[35]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2588,7 +2770,7 @@ func (x *GatewayTlsSettings) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GatewayTlsSettings.ProtoReflect.Descriptor instead.
 func (*GatewayTlsSettings) Descriptor() ([]byte, []int) {
-	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{35}
+	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *GatewayTlsSettings) GetOrigination() *UpstreamTlsSettings {
@@ -2610,7 +2792,7 @@ type TcpPassthroughMatch struct {
 
 func (x *TcpPassthroughMatch) Reset() {
 	*x = TcpPassthroughMatch{}
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[36]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2622,7 +2804,7 @@ func (x *TcpPassthroughMatch) String() string {
 func (*TcpPassthroughMatch) ProtoMessage() {}
 
 func (x *TcpPassthroughMatch) ProtoReflect() protoreflect.Message {
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[36]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2635,7 +2817,7 @@ func (x *TcpPassthroughMatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TcpPassthroughMatch.ProtoReflect.Descriptor instead.
 func (*TcpPassthroughMatch) Descriptor() ([]byte, []int) {
-	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{36}
+	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *TcpPassthroughMatch) GetCidrs() []string {
@@ -2668,7 +2850,7 @@ type DnsCacheSettings struct {
 
 func (x *DnsCacheSettings) Reset() {
 	*x = DnsCacheSettings{}
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[37]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2680,7 +2862,7 @@ func (x *DnsCacheSettings) String() string {
 func (*DnsCacheSettings) ProtoMessage() {}
 
 func (x *DnsCacheSettings) ProtoReflect() protoreflect.Message {
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[37]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2693,7 +2875,7 @@ func (x *DnsCacheSettings) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DnsCacheSettings.ProtoReflect.Descriptor instead.
 func (*DnsCacheSettings) Descriptor() ([]byte, []int) {
-	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{37}
+	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *DnsCacheSettings) GetMaxHosts() uint32 {
@@ -2724,7 +2906,7 @@ type EgressAuthorization struct {
 
 func (x *EgressAuthorization) Reset() {
 	*x = EgressAuthorization{}
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[38]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2736,7 +2918,7 @@ func (x *EgressAuthorization) String() string {
 func (*EgressAuthorization) ProtoMessage() {}
 
 func (x *EgressAuthorization) ProtoReflect() protoreflect.Message {
-	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[38]
+	mi := &file_api_config_v1_agentioconfig_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2749,7 +2931,7 @@ func (x *EgressAuthorization) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EgressAuthorization.ProtoReflect.Descriptor instead.
 func (*EgressAuthorization) Descriptor() ([]byte, []int) {
-	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{38}
+	return file_api_config_v1_agentioconfig_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *EgressAuthorization) GetDeniedCidrs() []string {
@@ -2880,14 +3062,31 @@ const file_api_config_v1_agentioconfig_proto_rawDesc = "" +
 	"serviceRef\"D\n" +
 	"\x10ServiceReference\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\"\x9d\x01\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"\xaf\x05\n" +
 	"\x12ExtProcTLSSettings\x12>\n" +
 	"\x04mode\x18\x01 \x01(\x0e2*.agentio.config.v1.ExtProcTLSSettings.ModeR\x04mode\x12&\n" +
-	"\x0fpeer_spiffe_ids\x18\x02 \x03(\tR\rpeerSpiffeIDs\"\x1f\n" +
+	"\x0fpeer_spiffe_ids\x18\x02 \x03(\tR\rpeerSpiffeIDs\x12Z\n" +
+	"\x12client_certificate\x18\x03 \x01(\v2+.agentio.config.v1.ExtProcClientCertificateR\x11clientCertificate\x12H\n" +
+	"\ftrust_bundle\x18\x04 \x01(\v2%.agentio.config.v1.ExtProcTrustBundleR\vtrustBundle\x12\x1f\n" +
+	"\vserver_name\x18\x06 \x01(\tR\n" +
+	"serverName\x12\xa1\x01\n" +
+	"&gateway_client_certificate_secret_refs\x18\a \x03(\v2M.agentio.config.v1.ExtProcTLSSettings.GatewayClientCertificateSecretRefsEntryR\"gatewayClientCertificateSecretRefs\x12*\n" +
+	"\x11server_spiffe_ids\x18\b \x03(\tR\x0fserverSpiffeIDs\x1ay\n" +
+	"'GatewayClientCertificateSecretRefsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x128\n" +
+	"\x05value\x18\x02 \x01(\v2\".agentio.config.v1.TargetReferenceR\x05value:\x028\x01\"\x1f\n" +
 	"\x04Mode\x12\v\n" +
 	"\aDISABLE\x10\x00\x12\n" +
 	"\n" +
-	"\x06MUTUAL\x10\x01\"F\n" +
+	"\x06MUTUAL\x10\x01\"]\n" +
+	"\x18ExtProcClientCertificate\x12A\n" +
+	"\n" +
+	"secret_ref\x18\x01 \x01(\v2\".agentio.config.v1.TargetReferenceR\tsecretRef\"\xaf\x01\n" +
+	"\x12ExtProcTrustBundle\x12J\n" +
+	"\x0econfig_map_ref\x18\x01 \x01(\v2\".agentio.config.v1.TargetReferenceH\x00R\fconfigMapRef\x12C\n" +
+	"\n" +
+	"secret_ref\x18\x02 \x01(\v2\".agentio.config.v1.TargetReferenceH\x00R\tsecretRefB\b\n" +
+	"\x06source\"F\n" +
 	"\x0fClusterSettings\x123\n" +
 	"\x04http\x18\x01 \x01(\v2\x1f.agentio.config.v1.HttpSettingsR\x04http\"\x83\x01\n" +
 	"\fHttpSettings\x124\n" +
@@ -2965,7 +3164,7 @@ func file_api_config_v1_agentioconfig_proto_rawDescGZIP() []byte {
 }
 
 var file_api_config_v1_agentioconfig_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_api_config_v1_agentioconfig_proto_msgTypes = make([]protoimpl.MessageInfo, 39)
+var file_api_config_v1_agentioconfig_proto_msgTypes = make([]protoimpl.MessageInfo, 42)
 var file_api_config_v1_agentioconfig_proto_goTypes = []any{
 	(HeaderSendMode)(0),                      // 0: agentio.config.v1.HeaderSendMode
 	(UpstreamTlsSettings_ProtocolVersion)(0), // 1: agentio.config.v1.UpstreamTlsSettings.ProtocolVersion
@@ -2993,50 +3192,54 @@ var file_api_config_v1_agentioconfig_proto_goTypes = []any{
 	(*ExtProcProvider)(nil),                  // 23: agentio.config.v1.ExtProcProvider
 	(*ServiceReference)(nil),                 // 24: agentio.config.v1.ServiceReference
 	(*ExtProcTLSSettings)(nil),               // 25: agentio.config.v1.ExtProcTLSSettings
-	(*ClusterSettings)(nil),                  // 26: agentio.config.v1.ClusterSettings
-	(*HttpSettings)(nil),                     // 27: agentio.config.v1.HttpSettings
-	(*ProcessingModeOptions)(nil),            // 28: agentio.config.v1.ProcessingModeOptions
-	(*TcpSettings)(nil),                      // 29: agentio.config.v1.TcpSettings
-	(*HttpRoutingSettings)(nil),              // 30: agentio.config.v1.HttpRoutingSettings
-	(*HttpRouteOverride)(nil),                // 31: agentio.config.v1.HttpRouteOverride
-	(*HttpRouteSettings)(nil),                // 32: agentio.config.v1.HttpRouteSettings
-	(*LocalRateLimitSettings)(nil),           // 33: agentio.config.v1.LocalRateLimitSettings
-	(*TokenBucket)(nil),                      // 34: agentio.config.v1.TokenBucket
-	(*RateLimitDescriptor)(nil),              // 35: agentio.config.v1.RateLimitDescriptor
-	(*RateLimitEntry)(nil),                   // 36: agentio.config.v1.RateLimitEntry
-	(*GatewayHttpSettings)(nil),              // 37: agentio.config.v1.GatewayHttpSettings
-	(*GatewayTlsSettings)(nil),               // 38: agentio.config.v1.GatewayTlsSettings
-	(*TcpPassthroughMatch)(nil),              // 39: agentio.config.v1.TcpPassthroughMatch
-	(*DnsCacheSettings)(nil),                 // 40: agentio.config.v1.DnsCacheSettings
-	(*EgressAuthorization)(nil),              // 41: agentio.config.v1.EgressAuthorization
-	(*v1.EgressPolicy)(nil),                  // 42: agentio.extensions.EgressPolicy
-	(*ExtensionProvider)(nil),                // 43: agentio.config.v1.ExtensionProvider
-	(*DefaultExtensionProviders)(nil),        // 44: agentio.config.v1.DefaultExtensionProviders
-	(*_struct.Struct)(nil),                   // 45: google.protobuf.Struct
-	(*duration.Duration)(nil),                // 46: google.protobuf.Duration
-	(*v1alpha3.HTTPRetry)(nil),               // 47: istio.networking.v1alpha3.HTTPRetry
+	(*ExtProcClientCertificate)(nil),         // 26: agentio.config.v1.ExtProcClientCertificate
+	(*ExtProcTrustBundle)(nil),               // 27: agentio.config.v1.ExtProcTrustBundle
+	(*ClusterSettings)(nil),                  // 28: agentio.config.v1.ClusterSettings
+	(*HttpSettings)(nil),                     // 29: agentio.config.v1.HttpSettings
+	(*ProcessingModeOptions)(nil),            // 30: agentio.config.v1.ProcessingModeOptions
+	(*TcpSettings)(nil),                      // 31: agentio.config.v1.TcpSettings
+	(*HttpRoutingSettings)(nil),              // 32: agentio.config.v1.HttpRoutingSettings
+	(*HttpRouteOverride)(nil),                // 33: agentio.config.v1.HttpRouteOverride
+	(*HttpRouteSettings)(nil),                // 34: agentio.config.v1.HttpRouteSettings
+	(*LocalRateLimitSettings)(nil),           // 35: agentio.config.v1.LocalRateLimitSettings
+	(*TokenBucket)(nil),                      // 36: agentio.config.v1.TokenBucket
+	(*RateLimitDescriptor)(nil),              // 37: agentio.config.v1.RateLimitDescriptor
+	(*RateLimitEntry)(nil),                   // 38: agentio.config.v1.RateLimitEntry
+	(*GatewayHttpSettings)(nil),              // 39: agentio.config.v1.GatewayHttpSettings
+	(*GatewayTlsSettings)(nil),               // 40: agentio.config.v1.GatewayTlsSettings
+	(*TcpPassthroughMatch)(nil),              // 41: agentio.config.v1.TcpPassthroughMatch
+	(*DnsCacheSettings)(nil),                 // 42: agentio.config.v1.DnsCacheSettings
+	(*EgressAuthorization)(nil),              // 43: agentio.config.v1.EgressAuthorization
+	nil,                                      // 44: agentio.config.v1.ExtProcTLSSettings.GatewayClientCertificateSecretRefsEntry
+	(*v1.EgressPolicy)(nil),                  // 45: agentio.extensions.EgressPolicy
+	(*ExtensionProvider)(nil),                // 46: agentio.config.v1.ExtensionProvider
+	(*DefaultExtensionProviders)(nil),        // 47: agentio.config.v1.DefaultExtensionProviders
+	(*_struct.Struct)(nil),                   // 48: google.protobuf.Struct
+	(*TargetReference)(nil),                  // 49: agentio.config.v1.TargetReference
+	(*duration.Duration)(nil),                // 50: google.protobuf.Duration
+	(*v1alpha3.HTTPRetry)(nil),               // 51: istio.networking.v1alpha3.HTTPRetry
 }
 var file_api_config_v1_agentioconfig_proto_depIdxs = []int32{
 	23, // 0: agentio.config.v1.AgentioConfig.sandbox_ext_proc:type_name -> agentio.config.v1.ExtProcProvider
-	42, // 1: agentio.config.v1.AgentioConfig.egress_policies:type_name -> agentio.extensions.EgressPolicy
+	45, // 1: agentio.config.v1.AgentioConfig.egress_policies:type_name -> agentio.extensions.EgressPolicy
 	4,  // 2: agentio.config.v1.AgentioConfig.egress_gateways:type_name -> agentio.config.v1.EgressGateway
 	23, // 3: agentio.config.v1.AgentioConfig.additional_ext_procs:type_name -> agentio.config.v1.ExtProcProvider
-	41, // 4: agentio.config.v1.AgentioConfig.egress_authorization:type_name -> agentio.config.v1.EgressAuthorization
-	43, // 5: agentio.config.v1.AgentioConfig.extension_providers:type_name -> agentio.config.v1.ExtensionProvider
-	44, // 6: agentio.config.v1.AgentioConfig.default_providers:type_name -> agentio.config.v1.DefaultExtensionProviders
+	43, // 4: agentio.config.v1.AgentioConfig.egress_authorization:type_name -> agentio.config.v1.EgressAuthorization
+	46, // 5: agentio.config.v1.AgentioConfig.extension_providers:type_name -> agentio.config.v1.ExtensionProvider
+	47, // 6: agentio.config.v1.AgentioConfig.default_providers:type_name -> agentio.config.v1.DefaultExtensionProviders
 	22, // 7: agentio.config.v1.EgressGateway.tls_termination:type_name -> agentio.config.v1.TlsTerminationConfig
 	23, // 8: agentio.config.v1.EgressGateway.ext_proc:type_name -> agentio.config.v1.ExtProcProvider
-	33, // 9: agentio.config.v1.EgressGateway.connect_rate_limit:type_name -> agentio.config.v1.LocalRateLimitSettings
+	35, // 9: agentio.config.v1.EgressGateway.connect_rate_limit:type_name -> agentio.config.v1.LocalRateLimitSettings
 	20, // 10: agentio.config.v1.EgressGateway.service_entries:type_name -> agentio.config.v1.EgressServiceEntry
 	18, // 11: agentio.config.v1.EgressGateway.access_log_format:type_name -> agentio.config.v1.AccessLogFormat
 	10, // 12: agentio.config.v1.EgressGateway.bandwidth_limit:type_name -> agentio.config.v1.BandwidthLimitSettings
 	8,  // 13: agentio.config.v1.EgressGateway.connect_concurrency_limit:type_name -> agentio.config.v1.ConnectConcurrencyLimitSettings
-	37, // 14: agentio.config.v1.EgressGateway.http:type_name -> agentio.config.v1.GatewayHttpSettings
-	29, // 15: agentio.config.v1.EgressGateway.tcp:type_name -> agentio.config.v1.TcpSettings
-	38, // 16: agentio.config.v1.EgressGateway.tls:type_name -> agentio.config.v1.GatewayTlsSettings
+	39, // 14: agentio.config.v1.EgressGateway.http:type_name -> agentio.config.v1.GatewayHttpSettings
+	31, // 15: agentio.config.v1.EgressGateway.tcp:type_name -> agentio.config.v1.TcpSettings
+	40, // 16: agentio.config.v1.EgressGateway.tls:type_name -> agentio.config.v1.GatewayTlsSettings
 	5,  // 17: agentio.config.v1.EgressGateway.upstream_trust_bundle:type_name -> agentio.config.v1.UpstreamTrustBundle
-	39, // 18: agentio.config.v1.EgressGateway.tcp_passthrough:type_name -> agentio.config.v1.TcpPassthroughMatch
-	40, // 19: agentio.config.v1.EgressGateway.dns_cache:type_name -> agentio.config.v1.DnsCacheSettings
+	41, // 18: agentio.config.v1.EgressGateway.tcp_passthrough:type_name -> agentio.config.v1.TcpPassthroughMatch
+	42, // 19: agentio.config.v1.EgressGateway.dns_cache:type_name -> agentio.config.v1.DnsCacheSettings
 	6,  // 20: agentio.config.v1.UpstreamTrustBundle.additional_sources:type_name -> agentio.config.v1.UpstreamTrustSource
 	7,  // 21: agentio.config.v1.UpstreamTrustSource.config_map_ref:type_name -> agentio.config.v1.TrustSourceReference
 	7,  // 22: agentio.config.v1.UpstreamTrustSource.secret_ref:type_name -> agentio.config.v1.TrustSourceReference
@@ -3050,39 +3253,46 @@ var file_api_config_v1_agentioconfig_proto_depIdxs = []int32{
 	14, // 30: agentio.config.v1.NetworkLimitAction.generic_key:type_name -> agentio.config.v1.NetworkLimitGenericKeyAction
 	16, // 31: agentio.config.v1.BandwidthDescriptor.entries:type_name -> agentio.config.v1.NetworkLimitDescriptorEntry
 	17, // 32: agentio.config.v1.BandwidthDescriptor.bandwidth_limit:type_name -> agentio.config.v1.BandwidthRates
-	45, // 33: agentio.config.v1.AccessLogFormat.json:type_name -> google.protobuf.Struct
+	48, // 33: agentio.config.v1.AccessLogFormat.json:type_name -> google.protobuf.Struct
 	1,  // 34: agentio.config.v1.UpstreamTlsSettings.min_protocol_version:type_name -> agentio.config.v1.UpstreamTlsSettings.ProtocolVersion
 	1,  // 35: agentio.config.v1.UpstreamTlsSettings.max_protocol_version:type_name -> agentio.config.v1.UpstreamTlsSettings.ProtocolVersion
 	21, // 36: agentio.config.v1.EgressServiceEntry.endpoints:type_name -> agentio.config.v1.EgressServiceEntryEndpoint
-	28, // 37: agentio.config.v1.ExtProcProvider.request:type_name -> agentio.config.v1.ProcessingModeOptions
-	28, // 38: agentio.config.v1.ExtProcProvider.response:type_name -> agentio.config.v1.ProcessingModeOptions
-	26, // 39: agentio.config.v1.ExtProcProvider.cluster_settings:type_name -> agentio.config.v1.ClusterSettings
+	30, // 37: agentio.config.v1.ExtProcProvider.request:type_name -> agentio.config.v1.ProcessingModeOptions
+	30, // 38: agentio.config.v1.ExtProcProvider.response:type_name -> agentio.config.v1.ProcessingModeOptions
+	28, // 39: agentio.config.v1.ExtProcProvider.cluster_settings:type_name -> agentio.config.v1.ClusterSettings
 	25, // 40: agentio.config.v1.ExtProcProvider.tls:type_name -> agentio.config.v1.ExtProcTLSSettings
 	24, // 41: agentio.config.v1.ExtProcProvider.service_ref:type_name -> agentio.config.v1.ServiceReference
 	2,  // 42: agentio.config.v1.ExtProcTLSSettings.mode:type_name -> agentio.config.v1.ExtProcTLSSettings.Mode
-	27, // 43: agentio.config.v1.ClusterSettings.http:type_name -> agentio.config.v1.HttpSettings
-	0,  // 44: agentio.config.v1.ProcessingModeOptions.header_mode:type_name -> agentio.config.v1.HeaderSendMode
-	46, // 45: agentio.config.v1.TcpSettings.idle_timeout:type_name -> google.protobuf.Duration
-	46, // 46: agentio.config.v1.TcpSettings.max_connection_duration:type_name -> google.protobuf.Duration
-	32, // 47: agentio.config.v1.HttpRoutingSettings.fallback:type_name -> agentio.config.v1.HttpRouteSettings
-	31, // 48: agentio.config.v1.HttpRoutingSettings.host_overrides:type_name -> agentio.config.v1.HttpRouteOverride
-	32, // 49: agentio.config.v1.HttpRouteOverride.settings:type_name -> agentio.config.v1.HttpRouteSettings
-	46, // 50: agentio.config.v1.HttpRouteSettings.timeout:type_name -> google.protobuf.Duration
-	47, // 51: agentio.config.v1.HttpRouteSettings.retries:type_name -> istio.networking.v1alpha3.HTTPRetry
-	34, // 52: agentio.config.v1.LocalRateLimitSettings.token_bucket:type_name -> agentio.config.v1.TokenBucket
-	35, // 53: agentio.config.v1.LocalRateLimitSettings.descriptors:type_name -> agentio.config.v1.RateLimitDescriptor
-	11, // 54: agentio.config.v1.LocalRateLimitSettings.rate_limits:type_name -> agentio.config.v1.NetworkLimitRule
-	46, // 55: agentio.config.v1.TokenBucket.fill_interval:type_name -> google.protobuf.Duration
-	36, // 56: agentio.config.v1.RateLimitDescriptor.entries:type_name -> agentio.config.v1.RateLimitEntry
-	34, // 57: agentio.config.v1.RateLimitDescriptor.token_bucket:type_name -> agentio.config.v1.TokenBucket
-	46, // 58: agentio.config.v1.GatewayHttpSettings.stream_idle_timeout:type_name -> google.protobuf.Duration
-	30, // 59: agentio.config.v1.GatewayHttpSettings.routing:type_name -> agentio.config.v1.HttpRoutingSettings
-	19, // 60: agentio.config.v1.GatewayTlsSettings.origination:type_name -> agentio.config.v1.UpstreamTlsSettings
-	61, // [61:61] is the sub-list for method output_type
-	61, // [61:61] is the sub-list for method input_type
-	61, // [61:61] is the sub-list for extension type_name
-	61, // [61:61] is the sub-list for extension extendee
-	0,  // [0:61] is the sub-list for field type_name
+	26, // 43: agentio.config.v1.ExtProcTLSSettings.client_certificate:type_name -> agentio.config.v1.ExtProcClientCertificate
+	27, // 44: agentio.config.v1.ExtProcTLSSettings.trust_bundle:type_name -> agentio.config.v1.ExtProcTrustBundle
+	44, // 45: agentio.config.v1.ExtProcTLSSettings.gateway_client_certificate_secret_refs:type_name -> agentio.config.v1.ExtProcTLSSettings.GatewayClientCertificateSecretRefsEntry
+	49, // 46: agentio.config.v1.ExtProcClientCertificate.secret_ref:type_name -> agentio.config.v1.TargetReference
+	49, // 47: agentio.config.v1.ExtProcTrustBundle.config_map_ref:type_name -> agentio.config.v1.TargetReference
+	49, // 48: agentio.config.v1.ExtProcTrustBundle.secret_ref:type_name -> agentio.config.v1.TargetReference
+	29, // 49: agentio.config.v1.ClusterSettings.http:type_name -> agentio.config.v1.HttpSettings
+	0,  // 50: agentio.config.v1.ProcessingModeOptions.header_mode:type_name -> agentio.config.v1.HeaderSendMode
+	50, // 51: agentio.config.v1.TcpSettings.idle_timeout:type_name -> google.protobuf.Duration
+	50, // 52: agentio.config.v1.TcpSettings.max_connection_duration:type_name -> google.protobuf.Duration
+	34, // 53: agentio.config.v1.HttpRoutingSettings.fallback:type_name -> agentio.config.v1.HttpRouteSettings
+	33, // 54: agentio.config.v1.HttpRoutingSettings.host_overrides:type_name -> agentio.config.v1.HttpRouteOverride
+	34, // 55: agentio.config.v1.HttpRouteOverride.settings:type_name -> agentio.config.v1.HttpRouteSettings
+	50, // 56: agentio.config.v1.HttpRouteSettings.timeout:type_name -> google.protobuf.Duration
+	51, // 57: agentio.config.v1.HttpRouteSettings.retries:type_name -> istio.networking.v1alpha3.HTTPRetry
+	36, // 58: agentio.config.v1.LocalRateLimitSettings.token_bucket:type_name -> agentio.config.v1.TokenBucket
+	37, // 59: agentio.config.v1.LocalRateLimitSettings.descriptors:type_name -> agentio.config.v1.RateLimitDescriptor
+	11, // 60: agentio.config.v1.LocalRateLimitSettings.rate_limits:type_name -> agentio.config.v1.NetworkLimitRule
+	50, // 61: agentio.config.v1.TokenBucket.fill_interval:type_name -> google.protobuf.Duration
+	38, // 62: agentio.config.v1.RateLimitDescriptor.entries:type_name -> agentio.config.v1.RateLimitEntry
+	36, // 63: agentio.config.v1.RateLimitDescriptor.token_bucket:type_name -> agentio.config.v1.TokenBucket
+	50, // 64: agentio.config.v1.GatewayHttpSettings.stream_idle_timeout:type_name -> google.protobuf.Duration
+	32, // 65: agentio.config.v1.GatewayHttpSettings.routing:type_name -> agentio.config.v1.HttpRoutingSettings
+	19, // 66: agentio.config.v1.GatewayTlsSettings.origination:type_name -> agentio.config.v1.UpstreamTlsSettings
+	49, // 67: agentio.config.v1.ExtProcTLSSettings.GatewayClientCertificateSecretRefsEntry.value:type_name -> agentio.config.v1.TargetReference
+	68, // [68:68] is the sub-list for method output_type
+	68, // [68:68] is the sub-list for method input_type
+	68, // [68:68] is the sub-list for extension type_name
+	68, // [68:68] is the sub-list for extension extendee
+	0,  // [0:68] is the sub-list for field type_name
 }
 
 func init() { file_api_config_v1_agentioconfig_proto_init() }
@@ -3099,15 +3309,19 @@ func file_api_config_v1_agentioconfig_proto_init() {
 	file_api_config_v1_agentioconfig_proto_msgTypes[7].OneofWrappers = []any{}
 	file_api_config_v1_agentioconfig_proto_msgTypes[14].OneofWrappers = []any{}
 	file_api_config_v1_agentioconfig_proto_msgTypes[15].OneofWrappers = []any{}
-	file_api_config_v1_agentioconfig_proto_msgTypes[34].OneofWrappers = []any{}
-	file_api_config_v1_agentioconfig_proto_msgTypes[37].OneofWrappers = []any{}
+	file_api_config_v1_agentioconfig_proto_msgTypes[24].OneofWrappers = []any{
+		(*ExtProcTrustBundle_ConfigMapRef)(nil),
+		(*ExtProcTrustBundle_SecretRef)(nil),
+	}
+	file_api_config_v1_agentioconfig_proto_msgTypes[36].OneofWrappers = []any{}
+	file_api_config_v1_agentioconfig_proto_msgTypes[39].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_config_v1_agentioconfig_proto_rawDesc), len(file_api_config_v1_agentioconfig_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   39,
+			NumMessages:   42,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
