@@ -50,13 +50,15 @@ func NewSandboxProfile(sandbox metav1.Object) (*Profile, error) {
 	if err != nil || spec == nil {
 		return nil, err
 	}
-	if _, err := policy.CompileSNIRules(spec.Rules); err != nil {
+	sni, err := policy.CompileSNIRules(spec.Rules)
+	if err != nil {
 		return nil, err
 	}
 	profile, err := newProfile(sandboxMeta(sandbox), spec)
 	if err != nil {
 		return nil, err
 	}
+	profile.SNIPolicy = policy.ProjectSNIPolicy(sni)
 	profile.Selector = labels.Nothing()
 	return profile, nil
 }
