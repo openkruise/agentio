@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package upstreamproxy defines the shared proxy endpoint and final-verdict
-// contract used by the compiler and EPE. Envoy owns all forwarding.
+// Package upstreamproxy parses and validates upstream proxy URLs.
 package upstreamproxy
 
 import (

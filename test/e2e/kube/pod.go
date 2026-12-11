@@ -115,21 +115,8 @@ func (c *Client) Exec(
 	command []string,
 	stdin io.Reader,
 ) (string, string, error) {
-	var stdout, stderr bytes.Buffer
-	err := c.ExecStream(ctx, namespace, pod, container, command, stdin, &stdout, &stderr)
-	return stdout.String(), stderr.String(), err
-}
-
-// ExecStream runs a Pod command without waiting for it to exit before delivering output.
-func (c *Client) ExecStream(
-	ctx context.Context,
-	namespace, pod, container string,
-	command []string,
-	stdin io.Reader,
-	stdout, stderr io.Writer,
-) error {
 	if c.kube == nil || c.restConfig == nil {
-		return errors.New("Kubernetes client and REST config are required for Pod exec")
+		return "", "", errors.New("Kubernetes client and REST config are required for Pod exec")
 	}
 	request := c.kube.CoreV1().RESTClient().Post().
 		Resource("pods").
@@ -140,22 +127,23 @@ func (c *Client) ExecStream(
 			Container: container,
 			Command:   append([]string(nil), command...),
 			Stdin:     stdin != nil,
-			Stdout:    stdout != nil,
-			Stderr:    stderr != nil,
+			Stdout:    true,
+			Stderr:    true,
 			TTY:       false,
 		}, scheme.ParameterCodec)
 	executor, err := remotecommand.NewSPDYExecutor(c.restConfig, "POST", request.URL())
 	if err != nil {
-		return fmt.Errorf("create exec stream for pod %s/%s: %w", namespace, pod, err)
+		return "", "", fmt.Errorf("create exec stream for pod %s/%s: %w", namespace, pod, err)
 	}
+	var stdout, stderr bytes.Buffer
 	err = executor.StreamWithContext(ctx, remotecommand.StreamOptions{
 		Stdin:  stdin,
-		Stdout: stdout,
-		Stderr: stderr,
+		Stdout: &stdout,
+		Stderr: &stderr,
 		Tty:    false,
 	})
 	if err != nil {
-		return fmt.Errorf("exec pod %s/%s container %s: %w", namespace, pod, container, err)
+		return stdout.String(), stderr.String(), fmt.Errorf("exec pod %s/%s container %s: %w", namespace, pod, container, err)
 	}
-	return nil
+	return stdout.String(), stderr.String(), nil
 }

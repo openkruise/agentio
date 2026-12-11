@@ -136,9 +136,6 @@ func (s *Server) HandleRequestHeaders(
 		// A policy lookup failure must not become an ext_proc transport fail-open.
 		return policyUnavailableDeny, err
 	}
-	if res.Reply != nil {
-		return []*extProcPb.ProcessingResponse{immediateFromReply(*res.Reply)}, nil
-	}
 	// Single DEBUG summary line per request — subject identity, request
 	// identity, and resolved unit count.
 	if loggerV := logger.V(logging.DEBUG); loggerV.Enabled() {

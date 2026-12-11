@@ -70,7 +70,6 @@ func FromXDS(value *securityv1.SecurityProfile, sandboxUID string, regs []filter
 	}
 	// xDS selection and ordering belong to the control plane's Workload binding.
 	profile.Selector = labels.Nothing()
-	profile.SNIPolicy = value.SniPolicy
 	if value.TcpPolicy != nil {
 		tcp := proto.Clone(value.TcpPolicy).(*securityv1.TCPPolicy)
 		if err := policy.NormalizeTCPPolicy(tcp); err != nil {

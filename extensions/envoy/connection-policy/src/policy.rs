@@ -33,7 +33,7 @@ impl Action {
     }
 }
 
-/// JSON emitted by protojson.Marshal(SniTrafficPolicy). Rules retain source order.
+/// Porter's `sniPolicy` projection of `agentio.security.SniPolicy`, in rule order.
 #[derive(Debug, Default)]
 pub struct Policy {
     rules: Vec<Rule>,

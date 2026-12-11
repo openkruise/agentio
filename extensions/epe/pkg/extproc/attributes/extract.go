@@ -32,7 +32,6 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/labels"
 	"github.com/openkruise/agentio/extensions/epe/pkg/logging"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
-	"github.com/openkruise/agentio/pkg/model"
 )
 
 const (
@@ -139,16 +138,11 @@ func Extract(
 		dstPort <= 65535 {
 		req.Port = int32(dstPort)
 	}
-	dst := extractOriginalDestination(attrs)
 	if !strings.EqualFold(req.Method, "CONNECT") {
-		req.OriginalDestination = dst
+		req.OriginalDestination = extractOriginalDestination(attrs)
 		if req.OriginalDestination.IsValid() {
 			req.Port = int32(req.OriginalDestination.Port())
 		}
-	}
-
-	if sni := extractFilterStateString(attrs, model.AttributeOuterSNI); sni != "" && dst.IsValid() {
-		req.TerminatedTLS = &httpreq.TLSConnection{ServerName: sni, Destination: dst}
 	}
 	return caller, req
 }

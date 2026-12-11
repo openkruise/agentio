@@ -15,19 +15,12 @@
 package gateway
 
 import (
-	"bufio"
-	"bytes"
-	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
-	"net"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +41,7 @@ func TestSecurityProfileUpstreamForwardProxy(t *testing.T) {
 	originHost := "upstream-proxy-origin." + namespace + ".svc.cluster.local"
 	const proxyName = "upstream-forward-proxy"
 	const updateProxyName = "upstream-forward-proxy-updated"
+	const updateOriginPort = "443"
 	key, certificate, ca := generateConnectProxyCertificate(t, originHost)
 	e2econfig.New(scope).EvalFile(namespace, map[string]any{
 		"CA":          ca,
@@ -99,6 +93,7 @@ func TestSecurityProfileUpstreamForwardProxy(t *testing.T) {
 		{name: "terminated", scheme: "https", port: "18443", mutation: "terminated", status: "200"},
 		{name: "passthrough", scheme: "https", port: "19443", status: "200"},
 		{name: "blocked", scheme: "http", port: "18080", status: "403"},
+		{name: "policy_update_before", scheme: "https", port: updateOriginPort, mutation: "terminated", status: "200"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			target := tc.scheme + "://" + originHost + ":" + tc.port + "/" + tc.name
@@ -154,109 +149,28 @@ func TestSecurityProfileUpstreamForwardProxy(t *testing.T) {
 	}
 
 	t.Run("policy_update", func(t *testing.T) {
-		client := trafficFixture.Client
-		workload := client.WorkloadsOrFail(t)[0].Name
 		updatedPods, err := environment.Kube.WaitReadyPods(ctx, namespace, "app="+updateProxyName, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
 		// The origin Service also serves port 443 directly, so a bypass can succeed.
-		const originPort = "443"
-		connectTarget := "CONNECT request target " + originHost + ":" + originPort
-		connects := func(pod string) (int, error) {
-			logs, err := environment.Kube.Logs(ctx, namespace, pod, "proxy", nil)
+		connectTarget := "CONNECT request target " + originHost + ":" + updateOriginPort
+		connects := func() (int, error) {
+			logs, err := environment.Kube.Logs(ctx, namespace, updatedPods[0].Name, "proxy", nil)
 			return strings.Count(logs, connectTarget), err
-		}
-
-		var oldConn *tls.Conn
-		var reader *bufio.Reader
-		harness.RetryAssertion(t, time.Minute, time.Second, func() error {
-			before, err := connects(proxyPod)
-			if err != nil {
-				return err
-			}
-			conn, err := dialProxyUpdateHTTPS(ctx, environment.Kube, client.Namespace(), workload, originHost)
-			if err != nil {
-				return err
-			}
-			input := bufio.NewReader(conn)
-			response, body, err := proxyUpdateRequest(ctx, conn, input, originHost, "/proxy-update-before", false)
-			if err != nil {
-				return errors.Join(err, conn.Close())
-			}
-			if response.StatusCode != http.StatusOK || response.Close ||
-				!strings.Contains(strings.ToLower(body), "requestheader=x-proxy-epe:terminated") {
-				return errors.Join(
-					fmt.Errorf(
-						"expected an open, TLS-terminated connection, got HTTP %d: %s",
-						response.StatusCode,
-						body,
-					),
-					conn.Close(),
-				)
-			}
-			seen, err := connects(proxyPod)
-			if err != nil || seen != before+1 {
-				return errors.Join(
-					err,
-					fmt.Errorf("expected a CONNECT through proxy A, got %d", seen-before),
-					conn.Close(),
-				)
-			}
-			oldConn, reader = conn, input
-			return nil
-		})
-		defer oldConn.Close() //nolint:errcheck // The TLS stream may already have been closed by the gateway.
-
-		before, err := connects(proxyPod)
-		if err != nil {
-			t.Fatal(err)
-		}
-		reused, body, err := proxyUpdateRequest(ctx, oldConn, reader, originHost, "/proxy-update-same-tunnel", false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if reused.StatusCode != http.StatusOK || !strings.Contains(body, "URL=/proxy-update-same-tunnel") {
-			t.Fatalf("second request through proxy A: HTTP %d, %s", reused.StatusCode, body)
-		}
-		after, err := connects(proxyPod)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if after != before {
-			t.Fatalf("second request opened %d extra CONNECTs on proxy A", after-before)
 		}
 
 		policyValues["UpdatedProxy"] = "http://" + updateProxyName + "." + namespace + ".svc.cluster.local:3128"
 		applyProfile(t, kube.ReconcileOwned)
 		harness.RetryAssertion(t, time.Minute, time.Second, func() error {
-			// This HTTP header proves EPE has installed the same updated profile.
-			output, stderr, err := client.Exec(ctx, []string{
-				"curl", "-fsS", "--noproxy", "*", "--max-time", "8",
-				"--resolve", originHost + ":18080:192.0.2.1", "http://" + originHost + ":18080/proxy-update-revision",
-			})
-			if err != nil || !strings.Contains(strings.ToLower(output), "requestheader=x-proxy-epe:updated") {
-				return errors.Join(err, fmt.Errorf("wait for updated EPE rules, stdout=%q stderr=%q", output, stderr))
-			}
-			return nil
-		})
-		harness.RetryAssertion(t, time.Minute, time.Second, func() error {
-			before, err := connects(updatedPods[0].Name)
+			before, err := connects()
 			if err != nil {
 				return err
 			}
-			output, stderr, err := client.Exec(ctx, []string{
-				"curl",
-				"-fksS",
-				"--noproxy",
-				"*",
-				"--http1.1",
-				"--max-time",
-				"8",
-				"--pinnedpubkey",
-				originPin,
-				"--resolve",
-				originHost + ":" + originPort + ":192.0.2.1",
+			output, stderr, err := trafficFixture.Client.Exec(ctx, []string{
+				"curl", "-fksS", "--noproxy", "*", "--http1.1", "--max-time", "8",
+				"--pinnedpubkey", originPin,
+				"--resolve", originHost + ":" + updateOriginPort + ":192.0.2.1",
 				"https://" + originHost + "/proxy-update-fresh",
 			})
 			if err != nil || !strings.Contains(output, "URL=/proxy-update-fresh") {
@@ -265,7 +179,7 @@ func TestSecurityProfileUpstreamForwardProxy(t *testing.T) {
 					fmt.Errorf("wait for TLS passthrough on a fresh connection, stdout=%q stderr=%q", output, stderr),
 				)
 			}
-			seen, err := connects(updatedPods[0].Name)
+			seen, err := connects()
 			if err != nil {
 				return err
 			}
@@ -274,105 +188,7 @@ func TestSecurityProfileUpstreamForwardProxy(t *testing.T) {
 			}
 			return nil
 		})
-
-		aBefore, err := connects(proxyPod)
-		if err != nil {
-			t.Fatal(err)
-		}
-		bBefore, err := connects(updatedPods[0].Name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		response, body, err := proxyUpdateRequest(ctx, oldConn, reader, originHost, "/proxy-update-reused", true)
-		if err != nil {
-			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
-				t.Fatal(err)
-			}
-		} else if response.StatusCode != http.StatusMisdirectedRequest || strings.Contains(body, "URL=/proxy-update-reused") {
-			t.Fatalf("expected a reconnect after the TLS policy changed, got HTTP %d: %s", response.StatusCode, body)
-		}
-		for pod, before := range map[string]int{proxyPod: aBefore, updatedPods[0].Name: bBefore} {
-			after, err := connects(pod)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if after != before {
-				t.Fatalf("rejected request opened %d CONNECTs on %s", after-before, pod)
-			}
-		}
 	})
-}
-
-// Use one TCP socket in the meshed client Pod for both HTTPS requests.
-func dialProxyUpdateHTTPS(ctx context.Context, client *kube.Client, namespace, pod, host string) (*tls.Conn, error) {
-	local, remote := net.Pipe()
-	relay := make(chan error, 1)
-	go func() {
-		defer remote.Close() //nolint:errcheck // Closing the relay wakes the TLS client on failure.
-		var stderr bytes.Buffer
-		err := client.ExecStream(
-			ctx,
-			namespace,
-			pod,
-			"app",
-			[]string{"nc", "-N", "192.0.2.1", "443"},
-			remote,
-			remote,
-			&stderr,
-		)
-		if err != nil {
-			relay <- fmt.Errorf("relay from client Pod: %w: %s", err, stderr.String())
-		}
-	}()
-	conn := tls.Client(local, &tls.Config{
-		ServerName: host,
-		NextProtos: []string{"http/1.1"},
-		// The first request verifies TLS termination through the EPE header and proxy A.
-		InsecureSkipVerify: true,
-	})
-	handshake, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := conn.HandshakeContext(handshake); err != nil {
-		err = errors.Join(err, local.Close())
-		select {
-		case execErr := <-relay:
-			err = errors.Join(err, execErr)
-		default:
-		}
-		return nil, err
-	}
-	return conn, nil
-}
-
-func proxyUpdateRequest(
-	ctx context.Context,
-	conn *tls.Conn,
-	reader *bufio.Reader,
-	host, path string,
-	closeConnection bool,
-) (*http.Response, string, error) {
-	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		return nil, "", err
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+path, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	request.Close = closeConnection
-	if err := request.Write(conn); err != nil {
-		return nil, "", err
-	}
-	response, err := http.ReadResponse(reader, request)
-	if err != nil {
-		return nil, "", err
-	}
-	body, err := io.ReadAll(response.Body)
-	err = errors.Join(err, response.Body.Close())
-	if err == nil && closeConnection {
-		// Let the Pod exec relay consume the TLS shutdown before closing its pipe.
-		_, err = io.Copy(io.Discard, reader)
-	}
-	return response, string(body), err
 }
 
 const upstreamProxyGatewayYAML = `
@@ -420,7 +236,7 @@ spec:
     actions:
       proxy: {url: "{{ .Proxy }}"}
       headerManipulation:
-        set: [{name: x-proxy-epe, value: {{ if .UpdatedProxy }}updated{{ else }}http{{ end }}}]
+        set: [{name: x-proxy-epe, value: http}]
   - name: https-termination
     match:
     - domains: ["{{ .Host }}"]

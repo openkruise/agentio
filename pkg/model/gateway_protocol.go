@@ -47,7 +47,6 @@ const (
 	AttributeWorkloadUID       = "filter_state['" + FilterStateWorkloadUID + "']"
 	AttributeWorkloadName      = "filter_state['" + FilterStateWorkloadName + "']"
 	AttributeWorkloadNamespace = "filter_state['" + FilterStateWorkloadNamespace + "']"
-	AttributeOuterSNI          = "filter_state['" + FilterStateOuterSNI + "']"
 	AttributeRouteUpstream     = "filter_state['" + FilterStateRouteUpstream + "']"
 	AttributeSandboxID         = "filter_state['" + FilterStateSandboxID + "']"
 	AttributePeerCertificate   = "filter_state['" + FilterStatePeerCertificate + "']"

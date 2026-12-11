@@ -477,15 +477,10 @@ func (b *resourceBuilder) buildConnectHCM(config effectiveConfig) (*hcmv3.HttpCo
 	return hcm, nil
 }
 
-func (b *resourceBuilder) buildForwardExtProcFilters(
-	config effectiveConfig,
-	terminatedTLS bool,
-) ([]*hcmv3.HttpFilter, error) {
+func (b *resourceBuilder) buildForwardExtProcFilters(config effectiveConfig) ([]*hcmv3.HttpFilter, error) {
 	var filters []*hcmv3.HttpFilter
 	if config.extProc != nil {
-		filter, err := b.extProcFilter(
-			config, config.extProc, "envoy.filters.http.ext_proc", ExtProcCluster, terminatedTLS,
-		)
+		filter, err := b.extProcFilter(config, config.extProc, "envoy.filters.http.ext_proc", ExtProcCluster)
 		if err != nil {
 			return nil, err
 		}
@@ -493,7 +488,7 @@ func (b *resourceBuilder) buildForwardExtProcFilters(
 	}
 	for _, provider := range config.additionalExtProcs {
 		name := additionalExtProcName(provider)
-		filter, err := b.extProcFilter(config, provider, name, name, terminatedTLS)
+		filter, err := b.extProcFilter(config, provider, name, name)
 		if err != nil {
 			return nil, err
 		}
@@ -553,7 +548,7 @@ func (b *resourceBuilder) buildForwardHCM(
 		}
 		filters = append(filters, guard)
 	}
-	extProcFilters, err := b.buildForwardExtProcFilters(config, terminatedTLS)
+	extProcFilters, err := b.buildForwardExtProcFilters(config)
 	if err != nil {
 		return nil, err
 	}
@@ -731,7 +726,6 @@ func (b *resourceBuilder) extProcFilter(
 	config effectiveConfig,
 	provider *configv1.ExtProcProvider,
 	name, cluster string,
-	terminatedTLS bool,
 ) (*hcmv3.HttpFilter, error) {
 	timeout := (*durationpb.Duration)(nil)
 	if provider.GetMessageTimeout() != "" {
@@ -767,11 +761,6 @@ func (b *resourceBuilder) extProcFilter(
 	}
 	attributes := append([]string(nil), provider.GetRequest().GetAttributes()...)
 	if !b.legacyGateway && name == "envoy.filters.http.ext_proc" {
-		// An existing terminated connection must reconnect if its live SNI policy
-		// now requires passthrough. Static TLS termination has no SNI policy to recheck.
-		if terminatedTLS && features.EnableSNITrafficPolicy && !slices.Contains(attributes, model.AttributeOuterSNI) {
-			attributes = append(attributes, model.AttributeOuterSNI)
-		}
 		if !slices.Contains(attributes, model.AttributeSandboxID) {
 			attributes = append(attributes, model.AttributeSandboxID)
 		}
