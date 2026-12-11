@@ -197,7 +197,8 @@ func TestInvalidProxyProfileStatus(t *testing.T) {
 				assert.Equal(t, condition.Status, metav1.ConditionFalse)
 				assert.Equal(t, condition.Reason, "InvalidConfiguration")
 				assert.Equal(t, condition.ObservedGeneration, s.Metadata.Generation)
-				if !strings.Contains(condition.Message, "spec.rules[0]") || !strings.Contains(condition.Message, "proxy host is too long") {
+				if !strings.Contains(condition.Message, "spec.rules[0]") ||
+					!strings.Contains(condition.Message, "proxy host is too long") {
 					t.Errorf("unexpected %s message: %s", condition.Type, condition.Message)
 				}
 			}
