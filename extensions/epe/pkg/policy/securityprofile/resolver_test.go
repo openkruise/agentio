@@ -77,7 +77,8 @@ func TestResolverRejectsOnlyEffectiveTLSConnectionDeny(t *testing.T) {
 		{"earlier TCP match ends SNI evaluation", []*Profile{tcpAllow, deny}, terminated, false},
 		{"cleartext request", []*Profile{deny}, nil, false},
 		{"original port misses", []*Profile{deny}, &httpreq.TLSConnection{
-			ServerName: terminated.ServerName, Destination: netip.MustParseAddrPort("192.0.2.1:443"),
+			ServerName:  terminated.ServerName,
+			Destination: netip.MustParseAddrPort("192.0.2.1:443"),
 		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
