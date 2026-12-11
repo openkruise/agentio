@@ -191,20 +191,24 @@ func newGatewayResources(
 			}
 			var provider *configv1.ExtProcProvider
 			var additional []*configv1.ExtProcProvider
-			if override := item.Config.GetExtProc(); override == nil {
+			primary := item.Config.GetExtProc()
+			if primary == nil {
 				if current := krt.FetchOne(ctx, extProcs); current != nil {
 					provider = current.Provider
+					primary = provider
 					additional = current.Additional
 				}
-			} else if model.ExtProcEnabled(override) {
+			} else if model.ExtProcEnabled(primary) {
 				if current := krt.FetchOne(ctx, additionalExtProcs); current != nil {
 					additional = current.Additional
 				}
 			}
+			tlsRefs, tlsResources, tlsErr := extProcTLSResources(ctx, inputs, item.ResourceName(), primary, additional)
 			resources, err := gatewayResourcesFor(networking.Inputs{
 				Gateway:                    item,
 				GlobalExtProc:              provider,
 				AdditionalExtProcs:         additional,
+				ExtProcTLSSecrets:          tlsRefs,
 				EgressAuthorization:        egressAuthorization,
 				DiscoveryAddress:           inputs.DiscoveryAddress,
 				TrustDomain:                inputs.TrustDomain,
@@ -221,10 +225,15 @@ func newGatewayResources(
 				ctx.DiscardResult()
 				return nil
 			}
-			failures.clearIf("Gateway", item.ResourceName(), func() bool {
-				current := gateways.GetKey(item.ResourceName())
-				return current != nil && current.Equals(item)
-			})
+			resources.StaticResources = append(resources.StaticResources, tlsResources...)
+			if tlsErr != nil {
+				recordGatewayFailureIfCurrent(gateways, failures, item, tlsErr)
+			} else {
+				failures.clearIf("Gateway", item.ResourceName(), func() bool {
+					current := gateways.GetKey(item.ResourceName())
+					return current != nil && current.Equals(item)
+				})
+			}
 			return resources
 		}, options("compiled-gateways")...)
 	compiled.Register(func(event krt.Event[compiledGateway]) {

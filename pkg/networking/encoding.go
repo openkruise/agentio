@@ -39,6 +39,7 @@ type resourceBuilder struct {
 	egressAuthorization *configv1.EgressAuthorization
 	dnsCacheSettings    *configv1.DnsCacheSettings
 	tcpPolicyFilters    map[tcpDestinationMode]*listenerv3.Filter
+	extProcTLSSecrets   map[string]ExtProcTLSSecrets
 	extensions          []*corev3.TypedExtensionConfig
 	err                 error
 }

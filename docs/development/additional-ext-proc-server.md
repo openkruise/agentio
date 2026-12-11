@@ -159,4 +159,6 @@ curl -si "$URL"
 
 Look for `x-processed-class: preview` on the first response and `x-processed-class: standard` on the second. If both headers are absent, check that the workload uses the inspecting gateway and that the active configuration enables response headers. If the request starts failing after adding the processor, check the Service's ready endpoints and the processor logs.
 
+To verify this processor with HTTPS, use the [SNI traffic policy examples](../tasks/configure-additional-ext-procs.md#terminate-https-for-one-host-and-pass-another-through) to select domains for decryption and compare them with domains that pass through as encrypted traffic.
+
 With processors A and B listed in that order, request processing goes from EPE to A to B. Response processing goes from B to A to EPE. A processor can therefore see a header written by its predecessor in that direction. The [processor chain integration test](../../test/e2e/suites/epe/extproc_chain_test.go) exercises both directions through the gateway.

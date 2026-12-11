@@ -230,6 +230,7 @@ An `ExtProcProvider` can be set globally at `sandboxExtProc`, in `additionalExtP
 | `response.attributes` | `string[]` | Empty | Envoy attributes included with response processing messages. |
 | `failureModeAllow` | Boolean | `false` | Continue traffic when the processor is unavailable or returns an error. When `false`, processor failures fail closed. |
 | `messageTimeout` | String | `200ms` | Timeout for each processing message, expressed as a Go duration string. |
+| `tls.mode` | Enum | `DISABLE` | `DISABLE` uses plaintext. `MUTUAL` uses Kubernetes certificate references when configured and the gateway workload identity and trust bundle otherwise. |
 | `clusterSettings.http.maxConcurrentStreams` | Integer | `1024` (Envoy default) | Maximum concurrent HTTP/2 streams per upstream connection. Agentio leaves the field unset when configured as `0`. |
 | `clusterSettings.http.maxRequestsPerConnection` | Integer | `0` | Maximum requests before closing an upstream connection. `0` means unlimited. |
 
@@ -254,6 +255,37 @@ Managed mode generates both `service` and `serviceRef`, using the actual EPE Ser
 
 See [EPE configuration](epe-configuration.md) for the deployed EPE service, listeners, Helm values, and process settings.
 
+### Use a dedicated client certificate
+
+For an external processor that expects a dedicated TLS client identity, set `tls.mode: MUTUAL` with Kubernetes certificate references in AgentioConfig. Reference a Secret containing `tls.crt` and `tls.key` through `clientCertificate.secretRef`. Put the processor's CA bundle under `ca.crt` and select it through either `trustBundle.configMapRef` or `trustBundle.secretRef`.
+
+Each reference accepts a `namespace`. Omission uses agentiod's root namespace, normally `agentio-system`. To reference a Secret in another namespace, set `AGENTIO_SCOPED_SECRETS=false` and grant the agentiod ServiceAccount cluster-wide Secret list/watch access. See [Shared Secret informer](agentiod-environment-variables.md#shared-secret-informer).
+
+Set the following in ConfigMap `data.config` or under Helm `agentiod.config.values`. Additional processors require an active primary processor. To use the chart-managed EPE as the primary processor, set `epe.mode: managed` in Helm values.
+
+```yaml
+additionalExtProcs:
+- name: external-policy
+  service: processor.example.com
+  port: 443
+  tls:
+    mode: MUTUAL
+    serverName: processor.example.com
+    clientCertificate:
+      secretRef:
+        name: processor-client
+    trustBundle:
+      configMapRef:
+        name: processor-ca
+        namespace: security-system
+```
+
+`serverName` sets the DNS identity to verify, TLS SNI, and gRPC authority. For a processor with a SPIFFE certificate, use `serverSpiffeIDs` in place of `serverName`. Mutual TLS using the gateway workload identity still uses `peerSpiffeIDs`. The processor must trust the CA that issued the gateway's client certificate. Mutual TLS uses TLS 1.3 with HTTP/2.
+
+When gateways need separate identities, set `tls.gatewayClientCertificateSecretRefs`. Each key is the gateway's verified `namespace/ServiceAccount` and each value accepts a `name` and optional `namespace`, for example `demo/egress: {name: demo-egress-client, namespace: security-system}`. Matching entries take precedence over `clientCertificate.secretRef`. Omit the default reference to require an explicit identity for every gateway using this processor.
+
+Agentiod watches the referenced objects and sends updates through SDS to the matching Envoy gateways. New handshakes use the updated material. If the selected client Secret or CA bundle is missing or invalid, the processor becomes unavailable on the affected gateway and `failureModeAllow` controls request handling. Configure these references in the central AgentioConfig, including for gateways created through the Gateway API.
+
 ## Additional external processors
 
 Configure trusted processors after the default EPE without replacing it:
@@ -274,13 +306,13 @@ additionalExtProcs:
 
 Requests run through the effective primary provider, then each additional processor in order. Responses run in reverse order. The list applies to inspected HTTP, including HTTP after gateway TLS termination; it does not apply to CONNECT setup, raw TCP, or TLS passthrough. A gateway-level primary override still uses the global list; `extProc: {}` disables the entire chain for that gateway. With no effective primary provider, additional processors are inactive.
 
-Each entry reuses the provider's timeout, failure mode, TLS, connection pool, and processing attributes. Names must be unique lowercase DNS labels (up to 63 characters). Services must be nonempty, ports are 1–65535 (`0` selects 9002), and an explicit message timeout must be positive. Changing the order, endpoints, or options updates the gateway configuration without restarting gateway Pods. Supplying `additionalExtProcs: []` removes the list; an omitted or null list preserves the lower configuration layer.
+Each entry reuses the provider's timeout, failure mode, TLS, connection pool, and processing attributes. Names must be unique lowercase DNS labels (up to 63 characters). Each entry requires `service` or `serviceRef`. Ports are 1–65535 (`0` selects 9002), and an explicit message timeout must be positive. Changing the order, endpoints, or options updates the gateway configuration without restarting gateway Pods. Supplying `additionalExtProcs: []` removes the list. An omitted or null list preserves the lower configuration layer.
 
 The gateway skips trailers by default. An ext proc server that needs trailers can request them with `mode_override`.
 
 Additional processors see mutations already committed by EPE, including any injected credentials, and may modify that request further. Their decisions do not re-enter EPE policy evaluation. Only grant this capability to trusted services.
 
-For a runnable Go service, see [Develop an additional external processor](../development/additional-ext-proc-server.md). For help choosing an integration, see [Egress gateway extensions](../concepts/egress-gateway-extensions.md).
+For configuration and verification examples, including HTTPS with SNI traffic policy enabled, see [Configure additional external processors](../tasks/configure-additional-ext-procs.md). For a runnable Go service, see [Develop an additional external processor](../development/additional-ext-proc-server.md). For help choosing an integration, see [Egress gateway extensions](../concepts/egress-gateway-extensions.md).
 
 ## Egress gateway settings
 
@@ -290,7 +322,7 @@ Each entry in `egressGateways` matches a running gateway by verified workload id
 | --- | --- | --- | --- |
 | `name` | String | Empty | Gateway name and expected ServiceAccount name. |
 | `namespace` | String | Empty | Namespace of the gateway workload. Gateways may run outside `agentio-system`. |
-| `tlsTermination.includeHosts` | `string[]` | Empty | SNI host patterns selected for TLS termination. Wildcards such as `*.example.com` are supported. On-demand certificate issuance is authorized by gateway identity, not by this list. |
+| `tlsTermination.includeHosts` | `string[]` | Empty | SNI host patterns selected for TLS termination when SNI traffic policy is disabled. Wildcards such as `*.example.com` are supported. Gateway identity authorizes on-demand certificate issuance. |
 | `tlsTermination.excludeHosts` | `string[]` | Empty | SNI host patterns forwarded without TLS termination. With native SNI policy enabled, exclusions cannot override a policy denial; an excluded termination checks the complete TCP policy chain. Wildcards are supported. In static SNI matching, an identical pattern in both lists belongs to `excludeHosts` (case-insensitive); repeated patterns are registered once. Different overlapping patterns retain Envoy's most-specific-match precedence. |
 | `extProc` | `ExtProcProvider` | Inherit global | Per-gateway external-processing override. An explicitly empty provider disables it for this gateway. |
 | `tls.origination` | `UpstreamTlsSettings` | TLS 1.2–1.3 and eight cipher suites | Per-gateway upstream TLS defaults and overrides; see below. |
@@ -475,11 +507,11 @@ After TLS termination, non-HTTP TCP payloads and application-level CONNECT reque
 
 Configure all three parts of the trust boundary:
 
-1. Add each inspected hostname to the `tlsTermination.includeHosts` of the `egressGateways` entry whose `name` and `namespace` match the gateway ServiceAccount.
+1. Select hosts to inspect. With SNI traffic policy disabled, set `tlsTermination.includeHosts` in the `egressGateways` entry whose `name` and `namespace` match the gateway ServiceAccount. With SNI traffic policy enabled on the native Envoy gateway, use an HTTPS-capable `SecurityProfile` rule that selects the calling workload and matches the SNI and destination port. Use `actions: {}` to select termination without adding an HTTP action. A match in `tlsTermination.excludeHosts` prevents a selected termination. [HTTPS processing examples](../tasks/configure-additional-ext-procs.md#terminate-https-for-one-host-and-pass-another-through)
 2. Configure the MITM signing CA. For production, select `SECRET` mode and provide a Secret containing `ca.crt` and `ca.key`; the default `SELF_SIGN` mode maintains a control-plane-managed CA in a Secret.
 3. Configure calling workloads to trust the MITM CA. Set `agentiod.injector.clientTrust.enabled: true` to combine and distribute public CAs with the MITM trust bundle and inject Python/Node.js/curl trust environment variables into newly created business containers. This master switch defaults to disabled and is independent of the data-plane profile. Namespace and Pod labels `client-trust.agentio.kruise.io/inject: "true"` enable CA injection into workloads without a sidecar; Pod labels take precedence. Ambient installations use CA-only admission. See [client CA trust](../tasks/configure-client-ca-trust.md) for container selection, overrides, custom sources and the rollout required for existing Pods, and the [Istio integration guide](../integrations/istio-ambient.md) for using an existing mesh. Clients that do not read the injected environment variables need their own trust configuration. Do not disable certificate verification as a production workaround.
 
-For example, after creating `agentio-mitm-ca` in `agentio-system` from an operator-managed CA, these values enable inspection of two hosts:
+The following values select two hosts for static TLS termination. Use them with SNI traffic policy disabled and an operator-managed CA in the `agentio-mitm-ca` Secret in `agentio-system`.
 
 ```yaml
 agentiod:
