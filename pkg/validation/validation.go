@@ -66,7 +66,8 @@ func appendInvalid(errs field.ErrorList, path *field.Path, err error) field.Erro
 }
 
 func validateSecurityRule(rule agents.SecurityRule, path *field.Path) field.ErrorList {
-	errs := appendInvalid(nil, path, policy.ValidateTLSRule(rule))
+	_, err := policy.ValidateTLSAndProxyRule(rule)
+	errs := appendInvalid(nil, path, err)
 	for i, match := range rule.Match {
 		errs = appendInvalid(errs, path.Child("match").Index(i), validateMatch(match))
 	}

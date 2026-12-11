@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -172,6 +173,36 @@ func TestTLSPassthroughProxyStatusWithSNIPolicyDisabled(t *testing.T) {
 	ready := c.profileStatus(nil, *c.compileProfile(s))
 	assert.Equal(t, ready.Conditions[0].Status, metav1.ConditionTrue)
 	assert.Equal(t, ready.Conditions[2].Status, metav1.ConditionTrue)
+}
+
+func TestInvalidProxyProfileStatus(t *testing.T) {
+	c, _ := testController(t, false)
+	longHost := strings.Repeat(strings.Repeat("a", 63)+".", 4) + "test"
+	for _, tc := range []struct {
+		kind      string
+		namespace string
+	}{
+		{"SecurityProfile", "demo"},
+		{"GlobalSecurityProfile", ""},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			s := profileSource(t, `{"rules":[{"name":"proxy","match":[{"domains":["origin.test"]}],
+				"actions":{"proxy":{"url":"http://`+longHost+`:80"}}}]}`, tc.namespace)
+
+			status := c.profileStatus(nil, *c.compileProfile(s))
+			accepted, programmed := status.Conditions[0], status.Conditions[2]
+			assert.Equal(t, accepted.Type, "Accepted")
+			assert.Equal(t, programmed.Type, "Programmed")
+			for _, condition := range []metav1.Condition{accepted, programmed} {
+				assert.Equal(t, condition.Status, metav1.ConditionFalse)
+				assert.Equal(t, condition.Reason, "InvalidConfiguration")
+				assert.Equal(t, condition.ObservedGeneration, s.Metadata.Generation)
+				if !strings.Contains(condition.Message, "spec.rules[0]") || !strings.Contains(condition.Message, "proxy host is too long") {
+					t.Errorf("unexpected %s message: %s", condition.Type, condition.Message)
+				}
+			}
+		})
+	}
 }
 
 func TestProfileReferencesRecoverWithoutSpecChange(t *testing.T) {
