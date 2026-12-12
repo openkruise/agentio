@@ -322,7 +322,7 @@ func (cr *Rule) MatchingIndex(req *httpreq.HTTPRequest) int {
 func compileRules(rules []v1alpha1.SecurityRule) ([]Rule, error) {
 	compiled := make([]Rule, 0, len(rules))
 	for _, rule := range rules {
-		if err := policy.ValidateTLSRule(rule); err != nil {
+		if _, err := policy.ValidateTLSAndProxyRule(rule); err != nil {
 			return nil, fmt.Errorf("rule %q: %w", rule.Name, err)
 		}
 		if rule.Actions.TLS != nil {
@@ -471,6 +471,7 @@ func NewProfile(obj metav1.Object, spec *v1alpha1.SecurityProfileSpec) (*Profile
 		return nil, err
 	}
 	meta := Meta{
+		SourceIdentity:    model.SourceIdentity{UID: string(obj.GetUID())},
 		Name:              obj.GetName(),
 		Namespace:         obj.GetNamespace(),
 		CreationTimestamp: obj.GetCreationTimestamp(),
@@ -486,6 +487,11 @@ func NewProfile(obj metav1.Object, spec *v1alpha1.SecurityProfileSpec) (*Profile
 }
 
 func newProfile(meta Meta, spec *v1alpha1.SecurityProfileSpec) (*Profile, error) {
+	if meta.Match == MatchSandbox {
+		if err := policy.ValidateSandboxProxyRules(spec.Rules); err != nil {
+			return nil, err
+		}
+	}
 	if err := ValidateInputs(meta.Namespace, spec.Inputs); err != nil {
 		return nil, err
 	}

@@ -21,20 +21,122 @@ import (
 	"strings"
 	"testing"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 
 	agents "github.com/openkruise/agents-api/agents/v1alpha1"
+	"google.golang.org/protobuf/types/known/structpb"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
+	"github.com/openkruise/agentio/extensions/epe/pkg/extproc/attributes"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/block"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/bypass"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/egressauthz"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/headermutation"
+	proxyfilter "github.com/openkruise/agentio/extensions/epe/pkg/filters/proxy"
 	"github.com/openkruise/agentio/extensions/epe/pkg/policy/profilestore"
 	"github.com/openkruise/agentio/extensions/epe/pkg/policy/securityprofile"
 	"github.com/openkruise/agentio/pkg/dns"
 )
+
+func TestProxySkipsTCPRulesButContinuesHTTPPolicy(t *testing.T) {
+	regs, err := filter.Build(proxyfilter.Definition(), block.Definition())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tcp := func(action agents.TCPActionType, cidr string) []agents.TCPRule {
+		return []agents.TCPRule{{Name: "target", Action: action, Match: []agents.TCPMatch{{CIDRs: []string{cidr}}}}}
+	}
+	denyAll := tcp(agents.TCPActionDeny, "0.0.0.0/0")
+	for _, tc := range []struct {
+		name       string
+		prior      []agents.TCPRule
+		current    []agents.TCPRule
+		laterBlock bool
+		status     int
+	}{
+		{name: "current and later TCP deny", current: denyAll},
+		{name: "earlier unmatched TCP deny is not reapplied to proxy", prior: tcp(agents.TCPActionDeny, "192.0.2.0/24")},
+		{name: "earlier terminal TCP deny stands", prior: denyAll, status: 403},
+		{
+			name:       "TCP allow cannot bypass later HTTP block",
+			current:    tcp(agents.TCPActionAllow, "0.0.0.0/0"),
+			laterBlock: true,
+			status:     451,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := profilestore.MakeFakeStore(regs...)
+			add := func(name string, priority int32, rules []agents.SecurityRule, targets []agents.TCPRule) {
+				store.ProfileSet(&agents.SecurityProfile{
+					ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns"},
+					Spec:       agents.SecurityProfileSpec{Priority: &priority, Rules: rules, TCPRules: targets},
+				})
+			}
+			if tc.prior != nil {
+				add("prior", 100, nil, tc.prior)
+			}
+			match := []agents.RuleMatch{{Domains: []string{"origin.invalid"}}}
+			add("proxy", 200, []agents.SecurityRule{{
+				Name:    "proxy",
+				Match:   match,
+				Actions: agents.SecurityRuleActions{Proxy: &agents.ProxyAction{URL: "https://proxy.example:8443"}},
+			}}, tc.current)
+			var later []agents.SecurityRule
+			if tc.laterBlock {
+				later = []agents.SecurityRule{{
+					Name:    "block",
+					Match:   match,
+					Actions: agents.SecurityRuleActions{Block: &agents.BlockAction{StatusCode: 451}},
+				}}
+			}
+			add("later", 300, later, denyAll)
+			lookup := dns.LookupFunc(func(_ context.Context, host string, _ dns.Family) (dns.LookupResult, error) {
+				t.Errorf("unexpected EPE lookup for %q", host)
+				return dns.LookupResult{}, dns.ErrNoAddresses
+			})
+			targets := egressauthz.NewAggregate(dns.NewClient(lookup, 0))
+			server := NewServer(ServerDeps{
+				Registrations:    regs,
+				Resolve:          securityprofile.NewResolver(store, regs, nil, targets),
+				AuthorizeRequest: targets.Authorize,
+			})
+			headers := makeRequestHeaders("origin.invalid", "/", "GET")
+			headers.Headers.Headers = append(
+				headers.Headers.Headers,
+				&corev3.HeaderValue{Key: ":scheme", RawValue: []byte("https")},
+			)
+			attrs := makeAttrsWithLabels("ns", "pod", "")
+			fields := attrs[attributes.ExtProcAttrsKey].Fields
+			fields[attributes.FilterStateWorkloadUID] = structpb.NewStringValue("workload")
+			// A ServiceEntry fixes the direct target before proxy selection.
+			fields[attributes.FilterStateRouteUpstream] = structpb.NewStringValue("10.0.0.1:443")
+			responses, err := server.HandleRequestHeaders(t.Context(), headers, attrs, newStreamState())
+			if err != nil {
+				t.Fatal(err)
+			}
+			response := responses[0]
+			status := int(response.GetImmediateResponse().GetStatus().GetCode())
+			if status != tc.status || responseUpstream(response) != nil {
+				t.Fatalf("unexpected response: %v", response)
+			}
+			if tc.status != 0 {
+				if response.GetDynamicMetadata() != nil {
+					t.Fatal("denial published routing metadata")
+				}
+				return
+			}
+			proxy := response.GetDynamicMetadata().GetFields()["agentio.proxy"].GetStructValue().GetFields()
+			if proxy["address"].GetStringValue() != "proxy.example:8443" ||
+				proxy["origin_authority"].GetStringValue() != "origin.invalid:443" ||
+				proxy["sni"].GetStringValue() != "proxy.example" ||
+				proxy["server_name"].GetStringValue() != "proxy.example" {
+				t.Fatalf("unexpected proxy metadata: %v", proxy)
+			}
+		})
+	}
+}
 
 func TestSecurityProfileTCPFallthroughAfterHTTPRules(t *testing.T) {
 	regs, err := filter.Build(bypass.Definition(), block.Definition(), headermutation.Definition())

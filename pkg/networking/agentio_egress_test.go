@@ -65,7 +65,7 @@ func TestAgentioEgressPolicyTransfer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, unsupported := range []string{"istio.hashable_string", "io.istio.peer_principal", "io.istio.local_principal", "io.istio.http.peer_metadata.Config", "kruise.networking.policy_runtime.", "istio.stats", "x-agentio-tls"} {
+		for _, unsupported := range []string{"istio.hashable_string", "io.istio.peer_principal", "io.istio.local_principal", "io.istio.http.peer_metadata.Config", "kruise.networking.policy_runtime.", "istio.stats", "%REQ(X-AGENTIO-TLS)%"} {
 			if strings.Contains(string(data), unsupported) {
 				t.Fatalf("%s contains legacy extension %s", r.XDSName, unsupported)
 			}

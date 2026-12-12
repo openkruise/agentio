@@ -1,0 +1,67 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: upstream-proxy-origin-ca
+data:
+  ca.crt: {{ printf "%q" .CA }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: upstream-proxy-origin
+type: kubernetes.io/tls
+stringData:
+  tls.crt: {{ printf "%q" .Cert }}
+  tls.key: {{ printf "%q" .Key }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: upstream-proxy-origin
+spec:
+  selector: {app: upstream-proxy-origin}
+  ports:
+  - {name: http, port: 80, targetPort: 18080}
+  - {name: https, port: 443, targetPort: 18443}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: upstream-proxy-origin
+  labels: {app: upstream-proxy-origin}
+spec:
+  containers:
+  - name: echo
+    image: {{ .OriginImage }}
+    args: ["--port=18080", "--port=18443", "--tls=18443", "--crt=/tls/tls.crt", "--key=/tls/tls.key"]
+    readinessProbe:
+      tcpSocket: {port: 18443}
+    volumeMounts:
+    - {name: tls, mountPath: /tls, readOnly: true}
+  volumes:
+  - name: tls
+    secret: {secretName: upstream-proxy-origin}
+{{ range .ProxyNames }}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ . }}
+  labels: {app: {{ . }}}
+spec:
+  containers:
+  - name: proxy
+    image: {{ $.ProxyImage }}
+    args: ["--forward-proxy-origin={{ $.Origin }}"]
+    ports: [{containerPort: 3128}]
+    readinessProbe:
+      tcpSocket: {port: 3128}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ . }}
+spec:
+  selector: {app: {{ . }}}
+  ports: [{name: proxy, port: 3128}]
+{{ end }}

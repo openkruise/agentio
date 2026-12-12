@@ -18,7 +18,7 @@ EPE fails closed at every boundary:
 
 - **Authoring.** A profile whose selector, regular expression, CEL expression, template, or action payload fails to compile keeps its last successfully compiled version. Without one, its selected Pods have no protection from that profile. The `epe_profile_stale` and `epe_profile_unenforced` metrics report these states.
 - **Request time.** A runtime error — credential lookup, parameter or template evaluation, signing, or an unavailable provider — follows the failing action's `failStrategy`, whose default is `Block` (fail closed).
-- **Provider availability.** If EPE itself is unavailable or returns an error, the gateway's `failureModeAllow` setting decides. The default `false` fails closed; `true` lets traffic continue.
+- **Provider availability.** If EPE itself is unavailable or returns an error, the gateway fails closed by default. Setting `failureModeAllow: true` lets traffic continue during those failures.
 
 The one exception is inputs availability, which is not an authoring failure: a profile with a missing ConfigMap input still installs and enforces, while expressions that depend on `inputs` fail per the consuming action's failure policy.
 
@@ -63,6 +63,86 @@ metadata:
 `network.rules` applies header assignments to HTTPS requests before E2B bypass. Matching wildcard rules run from shortest to longest suffix, followed by the matching exact domain rule. Agentio applies all matching assignments in order. E2B itself selects only the most specific matching domain. Agentio renders these header values as Go templates. A later assignment to the same header replaces the earlier value, including within a single domain's operations. Each configured domain must have at least one header assignment. Header transforms select TLS termination, as do earlier native HTTPS processing rules. Applications must trust the proxy CA. Without those requirements, domain allow rules pass TLS through. Ingress settings remain the Sandbox Manager's responsibility. Agentio does not support `egressProxy` in this annotation.
 
 Each annotation is a complete snapshot. Replacing or removing one preserves the other. The legacy `agents.kruise.io/security-rules` array remains supported, can coexist with `e2b-network`, and occupies the native rule position. Its header assignments also use Go templates. Set the legacy annotation to `[]` or remove it to clear only its rules. The legacy key conflicts with `security-profile` unless its value is an explicit empty array. EPE validates and compiles audit actions from all Sandbox profiles, including legacy arrays, in both Kubernetes and xDS modes. Agentiod validates the annotations and compiles SNI and TCP rules before publishing. If this step fails, it retains the previous Sandbox resource. EPE independently validates the HTTP policy and keeps its last accepted version on failure. Valid SNI and TCP changes can therefore reach the gateway even when EPE rejects the HTTP update. Sandbox Manager must write these annotations; Agentio does not change its creation API or migrate existing TrafficPolicies.
+
+### Upstream proxy rules
+
+Configure `actions.proxy` in a `SecurityProfile` or `GlobalSecurityProfile`
+resource. Agentio rejects Sandbox policy annotations that contain
+`actions.proxy`. Each proxy rule requires a match with explicit domains.
+Use `domains: ["*"]` to match any domain.
+The first proxy action actually executed selects the outlet; a later proxy does
+not replace it, and a later Block or MCP denial still prevents forwarding.
+A proxy action allows subsequent rules to run.
+
+```yaml
+spec:
+  rules:
+  - name: proxy-example
+    match:
+    - domains: ["api.example.com"]
+      schemes: ["http"]
+    actions:
+      proxy:
+        url: "http://proxy.example:80"
+```
+
+The runtime supports only `http` and `https` proxy URLs with an explicit port.
+The chart API schema and runtime reject `socks5`. Proxy credentials,
+business paths, queries, and fragments are forbidden; a root slash is accepted.
+
+For HTTP and terminated HTTPS, EPE resolves the current request policy from its
+configured source. For allowed requests that select a proxy, EPE sends the
+proxy scheme, dial address and final request authority in dynamic
+metadata. Envoy checks the proxy address before forwarding.
+Policy changes can take effect on later requests over the same connection.
+
+Porter supplies the connection-level SNI and TCP policy. TLS traffic reaches
+HTTP proxy rules only after TLS termination. A TLS passthrough rule may select
+its own SNI proxy.
+
+Additional `ext_proc` providers can process proxied requests after the primary
+EPE. Gateway administrators who configure both must preserve the request fields
+EPE uses for matching and authorization, such as the path, policy-relevant
+headers, and any inspected request body. Change those fields before EPE
+evaluates the request.
+
+Proxy rules use the Envoy forwarding path on compatible community gateways;
+there is no separate proxy enable switch. Deploy matching Agentiod, EPE, Porter,
+and gateway modules together. Configure the primary EPE to receive request
+headers for HTTP and terminated HTTPS proxy rules.
+
+HTTPS proxies selected by `actions.proxy.url` use Agentiod's public CA package
+plus any CAs in the gateway's [`proxyTrustBundle`](agentio-configuration.md#https-proxy-ca-trust).
+Origin TLS uses the gateway's `upstreamTrustBundle`. Route traffic that requires
+a proxy through native gateways during a mixed-version rollout.
+
+A configured forward proxy is a trusted destination. Once a rule selects it,
+the gateway skips `tcpRules` for both the origin and the proxy, including
+on TLS passthrough tunnels. Earlier terminal decisions still stand. For HTTP
+and terminated HTTPS, later HTTP rules can still inspect or block the request.
+Selecting a proxy does not imply `bypass: true`.
+
+Envoy resolves the proxy hostname, applies the gateway's mandatory
+`egressAuthorization.deniedCIDRs` to the dial address and verifies HTTPS
+proxy certificates against the configured proxy name. The forward proxy
+resolves the origin hostname and opens the connection to the origin.
+The gateway cannot verify or control which origin IP the proxy uses.
+Enforce restrictions on that connection at the forward proxy.
+
+HTTPS request-level proxy rules require TLS termination for the requested
+host and a primary EPE that receives
+request headers. The gateway selects hosts for TLS termination using SNI traffic
+policy when enabled or `tlsTermination.includeHosts` when disabled.
+If `tlsTermination.excludeHosts` matches an SNI selected for termination, the
+native gateway takes the TLS passthrough path and evaluates TCP policy.
+
+An explicit `Passthrough` plus `proxy` rule applies when SNI traffic policy
+(`agentiod.enableSNITrafficPolicy` in the chart) is enabled. When the switch is
+disabled, connections follow the gateway's static TLS routing and TCP policy,
+which can allow direct connections to origins.
+The gateway's Rust module evaluates that rule at connection level and Envoy
+tunnels the client TLS stream through the authorized proxy without HTTP policy
+processing. Proxy failures reject the request or close the connection.
 
 ### Allow one database endpoint for one Sandbox
 
@@ -126,7 +206,7 @@ Invalid regexes reject the whole profile version rather than silently making a r
 
 ## TCP destination rules
 
-Use `spec.tcpRules` for traffic routed through the native egress gateway. For raw TCP, the gateway checks the original destination IP and port. For HTTP, EPE checks the resolved forwarding IP and port. Both `Allow` and `Deny` stop evaluation of later profile rules. If every applicable profile passes without a decision, the default is allow. Independent TrafficPolicy and gateway restrictions still apply.
+Use `spec.tcpRules` for traffic routed through the native egress gateway. For raw TCP, the gateway checks the original destination IP and port. For direct HTTP forwarding, EPE checks the resolved forwarding IP and port. Selecting a [forward proxy](#upstream-proxy-rules) skips subsequent TCP checks. Both `Allow` and `Deny` stop evaluation of later profile rules. If every applicable profile passes without a decision, the default is allow. Independent TrafficPolicy and gateway restrictions still apply.
 
 ### Block SSH to a management subnet
 
@@ -219,7 +299,7 @@ rules:
         action: Deny
 ```
 
-Explicit TLS rules allow only `domains` and `ports` in each match clause. Domains match the TLS inspector's visible SNI, never the CONNECT authority. `*` matches every TLS connection, including missing SNI; exact names and suffix wildcards require a non-empty SNI. Unmatched TLS is evaluated by `tcpRules` against the original destination. If allowed, it is forwarded to that address without decryption. Ports match the original destination port restored from CONNECT: values are ORed, an empty list allows any port, and a missing destination port never matches a restricted list. Each clause keeps its own domain/port pair.
+Explicit TLS rules allow only `domains` and `ports` in each match clause. Domains match the TLS inspector's visible SNI, never the CONNECT authority. The native gateway rejects TLS without visible SNI before rule evaluation. `*` matches every remaining SNI; exact names and suffix wildcards require a non-empty SNI. Unmatched TLS is evaluated by `tcpRules` against the original destination. If allowed, it is forwarded to that address without decryption. Ports match the original destination port restored from CONNECT: values are ORed, an empty list allows any port, and a missing destination port never matches a restricted list. Each clause keeps its own domain/port pair.
 
 The first matching connection rule decides, in profile order and then source rule order. HTTP rules also participate in connection selection: each clause with no `schemes` or with `https` selects TLS termination using its domains and ports. Paths, methods, headers, and query parameters are deferred to HTTP processing. Put passthrough exceptions before broader HTTP rules; an earlier HTTP rule may already select TLS termination. TLS rules themselves are excluded from EPE's HTTP processing and audit.
 
@@ -227,16 +307,21 @@ No matching connection rule preserves the existing passthrough default. Gateway 
 
 ### HTTP actions
 
-EPE registers actions in this fixed order within each matched rule:
+EPE runs actions in this fixed order within each matched rule.
 
-1. `bypass`
-2. `block`
-3. `mcpToolPolicy`
-4. `headerManipulation`
-5. `httpCallout`
-6. `tokenTransformation`
+1. `block`
+2. `mcpToolPolicy`
+3. `headerManipulation`
+4. `httpCallout`
+5. `tokenTransformation`
+6. `proxy`
+7. `bypass`
 
-`bypass` skips all remaining actions and rules across every matching profile while preserving mutations already made by earlier rules. `block` stops immediately, discards pending mutations, and returns `statusCode` (default 403) with optional `body`.
+`bypass` runs after the rule's other actions. It preserves request changes and
+proxy selection already made by this rule and earlier rules, then skips
+subsequent rules and TCP checkpoints across matching profiles. `block` stops
+immediately, discards pending mutations, and returns `statusCode` (default 403)
+with optional `body`.
 
 `mcpToolPolicy` is a non-terminal allow/deny filter for MCP JSON-RPC `tools/call`. `defaultAction` defaults to `deny`; its ordered `rules` match method and optionally tool names. `unsupportedVersionAction` defaults to `deny`, and `denyResponse` defaults to HTTP 403. It buffers complete request bodies and only understands MCP versions currently documented in [Configure MCP access control](../tasks/configure-mcp-access-control.md).
 

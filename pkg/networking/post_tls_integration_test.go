@@ -456,26 +456,27 @@ func startTLSEnvoy(t *testing.T, binary string, certificate pki.IssuedCertificat
 			internalListener = candidate
 		}
 	}
-	manager := findHCM(t, forward)
+	filterChain := findFilterChain(t, forward, forwardHTTPChain)
+	manager := &hcm.HttpConnectionManager{}
+	if err := filterChain.Filters[0].GetTypedConfig().UnmarshalTo(manager); err != nil {
+		t.Fatal(err)
+	}
 	manager.RouteSpecifier = &hcm.HttpConnectionManager_RouteConfig{
 		RouteConfig: b.buildForwardRoute(TLSConnectOriginate, config.gateway),
 	}
 	if strings.HasPrefix(mode, "connect_pinned") {
 		// A tunnel target returned by EPE must not replace the actual TLS proxy.
-		filters := []*hcm.HttpFilter{httpFilter("envoy.filters.http.set_metadata", b.pack(&metadata.Config{
+		seed := httpFilter("envoy.filters.http.set_metadata", b.pack(&metadata.Config{
 			Metadata: []*metadata.Metadata{{
 				MetadataNamespace: "agentio.route",
 				Value: b.structure(map[string]any{
 					"upstream": map[string]any{"address": "127.0.0.1:443"},
-				})}},
-		}))}
-		filters = append(filters, b.egressTargetFilters()...)
-		manager.HttpFilters = append(filters, manager.HttpFilters...)
+				}),
+			}},
+		}))
+		manager.HttpFilters = append([]*hcm.HttpFilter{seed}, manager.HttpFilters...)
 	}
-	findFilterChain(t, forward, forwardHTTPChain).Filters[0] = networkFilter(
-		"envoy.filters.network.http_connection_manager",
-		b.pack(manager),
-	)
+	filterChain.Filters[0] = networkFilter("envoy.filters.network.http_connection_manager", b.pack(manager))
 	chain := b.buildTLSTerminateChain(nil)
 	chain.TransportSocket.ConfigType = &core.TransportSocket_TypedConfig{
 		TypedConfig: b.pack(&tlsconfig.DownstreamTlsContext{
@@ -564,7 +565,7 @@ func startTLSEnvoy(t *testing.T, binary string, certificate pki.IssuedCertificat
 			Clusters: []*cluster.Cluster{
 				b.buildInternalCluster(MainInternal),
 				b.buildInternalCluster(MainForward),
-				b.buildTLSOriginateCluster(TLSProxyOriginate, nil),
+				b.buildTLSOriginateCluster(TLSProxyOriginate, b.tlsOriginateSocket(nil, b.upstreamTrustBundle)),
 				b.buildForwardCluster(TLSConnectOriginate, false, true, nil),
 				b.buildForwardCluster(TLSPassthrough, true, false, nil),
 			},

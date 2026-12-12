@@ -46,7 +46,7 @@ func TestRouteTranslation(t *testing.T) {
 				filter.CallerContext{},
 			)
 			body := translateRequestBodyResult(
-				&engine.RequestBodyResult{Disposition: engine.DispositionMutated, Route: route},
+				&engine.RequestBodyResult{Disposition: engine.DispositionMutated, Route: route}, filter.CallerContext{},
 			)
 			for _, response := range []*extProcPb.ProcessingResponse{headers[0], body[0]} {
 				if classifyResponse(response, true) != effectMutated {
@@ -67,6 +67,9 @@ func TestRouteTranslation(t *testing.T) {
 				}
 				if common.GetClearRouteCache() != clear {
 					t.Fatal("cache flag lost")
+				}
+				if clear && common.GetHeaderMutation() == nil {
+					t.Fatal("Envoy ignores clear_route_cache without a header mutation message")
 				}
 				if len(common.GetHeaderMutation().GetSetHeaders()) != 0 {
 					t.Fatal("target translation changed HTTP headers")
@@ -90,7 +93,7 @@ func TestRouteTranslationMergesWithoutAliasing(t *testing.T) {
 	}
 	original.DynamicMetadata = metadata
 	before := proto.Clone(original)
-	result := applyRouteMutation(original, upstreamRoute("192.0.2.10:443", false))
+	result := applyRouteMutation(original, upstreamRoute("192.0.2.10:443", false), filter.CallerContext{})
 	if !proto.Equal(before, original) {
 		t.Fatal("input response modified")
 	}
@@ -99,15 +102,20 @@ func TestRouteTranslationMergesWithoutAliasing(t *testing.T) {
 		result.DynamicMetadata.Fields[routeMetadataNamespace].GetStructValue().Fields["trace"].GetStringValue() != "keep" {
 		t.Fatal("unrelated metadata lost")
 	}
-	if applyRouteMutation(result, upstreamRoute("192.0.2.11:443", false)).GetImmediateResponse() == nil {
+	if applyRouteMutation(
+		result,
+		upstreamRoute("192.0.2.11:443", false),
+		filter.CallerContext{},
+	).GetImmediateResponse() ==
+		nil {
 		t.Fatal("conflicting metadata target accepted")
 	}
 	invalid := &filter.RouteMutation{Upstream: &filter.UpstreamTarget{}}
-	if applyRouteMutation(original, invalid).GetImmediateResponse() == nil {
+	if applyRouteMutation(original, invalid, filter.CallerContext{}).GetImmediateResponse() == nil {
 		t.Fatal("invalid target accepted")
 	}
 	blocked := immediateFromReply(filter.Reply{Status: 403})
-	if applyRouteMutation(blocked, upstreamRoute("192.0.2.10:443", true)) != blocked {
+	if applyRouteMutation(blocked, upstreamRoute("192.0.2.10:443", true), filter.CallerContext{}) != blocked {
 		t.Fatal("blocked response modified")
 	}
 }

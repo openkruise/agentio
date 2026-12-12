@@ -29,7 +29,7 @@ var (
 	GatewayConnectTimeout = env.Register(
 		"AGENTIO_GATEWAY_CONNECT_TIMEOUT",
 		10*time.Second,
-		"Connect timeout for passthrough and dynamic-forward-proxy gateway clusters.",
+		"Connect timeout for passthrough, dynamic-forward-proxy, and request-level HTTPS proxy tunnels.",
 	).Get()
 	GatewayRootCAPath = env.Register(
 		"AGENTIO_GATEWAY_ROOT_CA_PATH",

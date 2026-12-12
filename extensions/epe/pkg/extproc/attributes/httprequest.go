@@ -20,7 +20,6 @@ import (
 
 	log "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/logging"
 )
@@ -87,14 +86,4 @@ func parseHTTPRequest(ctx context.Context, headers httpreq.Headers) httpreq.HTTP
 	}
 
 	return info
-}
-
-// RequestAfterMutations projects routing-header replacements for final target
-// authorization without changing the original request used for rule matching.
-func RequestAfterMutations(
-	ctx context.Context,
-	request httpreq.HTTPRequest,
-	ops []filter.HeaderOp,
-) httpreq.HTTPRequest {
-	return filter.RequestAfterMutations(request, ops)
 }

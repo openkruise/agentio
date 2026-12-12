@@ -516,12 +516,7 @@ func (e *Engine) walkRequest(ctx context.Context, st *filter.Stream, units []Uni
 			if err != nil {
 				return walk, err
 			}
-			effective := *st
-			effective.Request = filter.RequestAfterMutations(st.Request, reduced.headerOps)
-			if reduced.route != nil && reduced.route.Upstream != nil {
-				effective.Upstream = reduced.route.Upstream
-			}
-			act, err := check(ctx, &effective)
+			act, err := check(ctx, st.AuthorizationView(reduced.headerOps, reduced.route))
 			if err != nil {
 				return walk, &RequestAuthorizationError{Err: err}
 			}
@@ -915,7 +910,7 @@ func validateAction(reg filter.Registration, phase filter.Phase, act filter.Acti
 			return fmt.Errorf("filter %q returned invalid route mutation: %w", reg.Name, err)
 		}
 		// Target selection belongs to request headers, before forwarding.
-		if m.Route != nil && m.Route.Upstream != nil && phase != filter.PhaseRequestHeaders {
+		if m.Route != nil && (m.Route.Upstream != nil || m.Route.Proxy != nil) && phase != filter.PhaseRequestHeaders {
 			return fmt.Errorf("filter %q returned an upstream target outside request headers", reg.Name)
 		}
 		if phase == filter.PhaseRequestBody && m.Route != nil && m.Route.ClearCache {

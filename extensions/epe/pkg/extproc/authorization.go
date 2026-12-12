@@ -16,11 +16,14 @@ package extproc
 import (
 	"context"
 	"encoding/json"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
 
 	log "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
-	"github.com/openkruise/agentio/extensions/epe/pkg/extproc/attributes"
 )
 
 // requestContext shares one budget across rule evaluation and authorization.
@@ -44,12 +47,8 @@ func (s *Server) authorize(
 	if s.authorizeRequest == nil {
 		return route, nil
 	}
-	effective := *stream
-	effective.Request = attributes.RequestAfterMutations(ctx, stream.Request, ops)
-	if route != nil && route.Upstream != nil {
-		effective.Upstream = route.Upstream
-	}
-	target, reply, err := s.authorizeRequest(ctx, &effective)
+	effective := stream.AuthorizationView(ops, route)
+	target, reply, err := s.authorizeRequest(ctx, effective)
 	if err == nil {
 		err = ctx.Err()
 	}
@@ -66,6 +65,24 @@ func (s *Server) authorize(
 			)
 		}
 		return nil, reply
+	}
+	if route != nil && route.Proxy != nil {
+		proxy := *route.Proxy
+		host := strings.ToLower(strings.TrimSuffix(effective.Request.Host, "."))
+		if ip, err := netip.ParseAddr(host); err == nil {
+			host = ip.Unmap().String()
+		}
+		proxy.OriginAuthority = net.JoinHostPort(host, strconv.Itoa(int(effective.Request.Port)))
+		if effective.Request.Scheme == "http" && effective.Request.Port == 80 {
+			wire := effective.Request.Headers.Last(":authority")
+			if wire == "" {
+				wire = effective.Request.Headers.Last("host")
+			}
+			if wire != "" && (!strings.Contains(wire, ":") || strings.HasSuffix(wire, "]")) {
+				proxy.OriginAuthority = wire
+			}
+		}
+		return &filter.RouteMutation{Proxy: &proxy, ClearCache: true}, nil
 	}
 	if target == nil {
 		return route, nil

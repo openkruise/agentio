@@ -31,6 +31,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/httpcallout"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/mcpacl"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/oauth2"
+	"github.com/openkruise/agentio/extensions/epe/pkg/filters/proxy"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform"
 	_ "github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform/signers/aliyun" // registers the AliyunSTS signer
 )
@@ -44,13 +45,12 @@ type Deps struct {
 }
 
 // BuildFilters returns the production action order used inside every rule.
-// Rules themselves always run in policy order. Bypass precedes block so a
-// malformed rule carrying both bypasses; body enforcement follows the cheap
-// header-only actions. Generic header mutations precede credential transforms
-// so a credential-derived value wins if two policy sources target the same
-// header. OAuth endpoint handling has its own filter; the remaining credential
-// transformations use the tokentransform signer registry. Invalid configuration
-// fails closed at projection time.
+// Rules themselves always run in policy order. Bypass runs last and preserves
+// the mutations from actions already evaluated. Generic header mutations precede
+// credential transforms so a credential-derived value wins if two policy sources
+// target the same header. OAuth endpoint handling has its own filter. Other
+// credential transformations use the tokentransform signer registry. Invalid
+// configuration fails closed at projection time.
 // HTTP callouts run after header mutation and before credential transformations.
 func BuildFilters(deps Deps) ([]filter.Registration, error) {
 	if deps.Providers == nil {
@@ -72,13 +72,14 @@ func buildFilters(deps Deps) ([]filter.Registration, error) {
 		ProviderSource: deps.Providers,
 	}
 	definitions := []filter.Definition{
-		bypass.Definition(),
 		block.Definition(),
 		mcpacl.Definition(),
 		headermutation.Definition(),
 		httpcallout.NewDefinition(httpcallout.Deps{Client: httpcallout.NewHTTPClient(deps.Providers)}),
 		tokentransform.NewDefinition(ttDeps),
 		oauth2.Definition(deps.Providers),
+		proxy.Definition(),
+		bypass.Definition(),
 	}
 	return filter.Build(definitions...)
 }

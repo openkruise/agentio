@@ -24,9 +24,50 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/pkg/dns"
+	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
 type authorizerFunc func(context.Context, *filter.Stream, []netip.AddrPort) ([]netip.AddrPort, error)
+
+func TestProxyWithoutTCPStillValidatesOrigin(t *testing.T) {
+	a := NewAggregate(nil)
+	for _, host := range []string{"", "bad/name", "fe80::1%lo0", "999.999.999.999"} {
+		stream := &filter.Stream{
+			RequestContext: filter.RequestContext{
+				Request: httpreq.HTTPRequest{Scheme: "https", Host: host, Port: 443},
+			},
+			StreamRuntime: filter.StreamRuntime{
+				Proxy: &filter.ProxySelection{Endpoint: upstreamproxy.Endpoint{Host: "proxy.example", Port: 8080}},
+			},
+		}
+		if _, _, err := a.Authorize(t.Context(), stream); err == nil {
+			t.Errorf("accepted invalid origin %q", host)
+		}
+	}
+}
+
+func TestTrustedProxySkipsFinalDestinationAuthorization(t *testing.T) {
+	stream := &filter.Stream{
+		RequestContext: filter.RequestContext{
+			Request: httpreq.HTTPRequest{Scheme: "https", Host: "origin.invalid", Port: 443},
+			Policies: filter.PolicySnapshot{
+				DestinationAuthorizer: authorizerFunc(
+					func(context.Context, *filter.Stream, []netip.AddrPort) ([]netip.AddrPort, error) {
+						t.Fatal("unexpected TCP authorization for a configured proxy")
+						return nil, nil
+					},
+				),
+			},
+		},
+		StreamRuntime: filter.StreamRuntime{
+			Proxy: &filter.ProxySelection{Endpoint: upstreamproxy.Endpoint{Host: "192.0.2.20", Port: 8080}},
+		},
+	}
+	target, reply, err := NewAggregate(nil).Authorize(t.Context(), stream)
+	if err != nil || reply != nil || target != nil {
+		t.Fatalf("trusted proxy: target=%v reply=%v err=%v", target, reply, err)
+	}
+}
 
 func TestCandidatesSkipRequestPolicyAndFinalAuthorizationInvokesItOnce(t *testing.T) {
 	private := netip.MustParseAddrPort("10.1.2.3:443")

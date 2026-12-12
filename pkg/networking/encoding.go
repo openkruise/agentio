@@ -33,10 +33,12 @@ import (
 // resourceBuilder belongs to one build. Nested helpers record the first encoding
 // failure; the entry points discard the entire result if any extension failed.
 type resourceBuilder struct {
+	proxyTrustBundle    string
 	legacyGateway       bool
 	upstreamTrustBundle string
 	egressAuthorization *configv1.EgressAuthorization
 	dnsCacheSettings    *configv1.DnsCacheSettings
+	tcpPolicyFilters    map[tcpDestinationMode]*listenerv3.Filter
 	extProcTLSSecrets   map[string]ExtProcTLSSecrets
 	extensions          []*corev3.TypedExtensionConfig
 	err                 error

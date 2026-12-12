@@ -36,6 +36,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/httpcallout"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/mcpacl"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/oauth2"
+	"github.com/openkruise/agentio/extensions/epe/pkg/filters/proxy"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform"
 	"github.com/openkruise/agentio/pkg/policy"
 )
@@ -146,6 +147,13 @@ func (sp *Profile) projection(i int, chain string) (RuleProjection, error) {
 // is a rule we cannot enforce, and the binder fails such a rule closed.
 func payloadsFor(rule *Rule) (map[string]json.RawMessage, error) {
 	m := map[string]json.RawMessage{}
+	if a := rule.Actions.Proxy; a != nil {
+		raw, err := json.Marshal(a)
+		if err != nil {
+			return nil, fmt.Errorf("marshal proxy action: %w", err)
+		}
+		m[proxy.FilterName] = raw
+	}
 	if a := rule.Actions.Block; a != nil {
 		raw, err := json.Marshal(a)
 		if err != nil {

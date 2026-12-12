@@ -23,11 +23,12 @@ import (
 	"sort"
 	"time"
 
-	"github.com/openkruise/agentio/test/e2e/retry"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/remotecommand"
+
+	"github.com/openkruise/agentio/test/e2e/retry"
 )
 
 // ReadyPods returns Pods matching selector that report Ready and have a Pod IP.

@@ -21,7 +21,7 @@ require (
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/howardjohn/unshare-go v0.5.0
 	github.com/miekg/dns v1.1.74
-	github.com/openkruise/agents-api v0.7.0-alpha1.0.20261125073607-b171d05056b4
+	github.com/openkruise/agents-api v0.7.0-alpha1.0.20261204111840-d78522f2db4d
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/prometheus/common v0.74.0

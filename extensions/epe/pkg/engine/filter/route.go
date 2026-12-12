@@ -17,16 +17,28 @@ package filter
 import (
 	"fmt"
 	"net/netip"
+
+	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
 // RouteMutation describes request routing changes. It and all nested values
 // must remain immutable after the filter returns them.
 type RouteMutation struct {
+	// Proxy is a pending policy decision, never a client supplied header.
+	// The first executed selection wins; it does not terminate evaluation.
+	Proxy *ProxySelection
 	// Upstream is nil when the upstream target is unchanged.
 	Upstream *UpstreamTarget
 	// ClearCache invalidates Envoy's route cache without replacing Upstream. Requests from multiple mutations
 	// are combined with OR. Setting Upstream does not imply ClearCache.
 	ClearCache bool
+}
+
+// ProxySelection records the selected proxy endpoint.
+type ProxySelection struct {
+	Endpoint upstreamproxy.Endpoint
+	// OriginAuthority is the final authorized business host and port.
+	OriginAuthority string
 }
 
 // UpstreamTarget identifies the actual connection destination without rewriting
@@ -57,6 +69,9 @@ func (r *RouteMutation) equal(other *RouteMutation) bool {
 		return r == other
 	}
 	if r.ClearCache != other.ClearCache {
+		return false
+	}
+	if (r.Proxy == nil) != (other.Proxy == nil) || (r.Proxy != nil && *r.Proxy != *other.Proxy) {
 		return false
 	}
 	if r.Upstream == nil || other.Upstream == nil {

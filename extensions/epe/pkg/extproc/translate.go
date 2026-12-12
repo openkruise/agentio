@@ -52,53 +52,44 @@ func translateRequestHeadersResult(
 	if reqHeadersRes.Disposition == engine.DispositionBlocked {
 		return []*extProcPb.ProcessingResponse{immediateFromReply(reqHeadersRes.Reply)}
 	}
+	route := reqHeadersRes.Route
 	if reqHeadersRes.NeedsBody() {
-		// Keep rule mutations pending until body checks pass. Only the authorized
-		// target is published now; Envoy continues to buffer the request.
-		return []*extProcPb.ProcessingResponse{applyRouteMutation(defaultPassThrough[0], reqHeadersRes.Route)}
-	}
-	clearCache := reqHeadersRes.Route != nil && reqHeadersRes.Route.ClearCache
-	if len(reqHeadersRes.HeaderOps) == 0 && reqHeadersRes.Body == nil && !clearCache {
-		if reqHeadersRes.Disposition == engine.DispositionPassthrough {
-			loggerD.Info(
-				"no filter produced mutations; passthrough",
-				"workload",
-				caller.Subject.Workload.String(),
-				"sandbox",
-				caller.Subject.Sandbox.String(),
-			)
+		// A direct target may be pinned while Envoy buffers. Publish a proxy
+		// verdict and clear its route cache only after body policy allows it.
+		if route != nil && route.Proxy != nil {
+			return defaultPassThrough
 		}
-		return []*extProcPb.ProcessingResponse{applyRouteMutation(defaultPassThrough[0], reqHeadersRes.Route)}
+		return []*extProcPb.ProcessingResponse{applyRouteMutation(defaultPassThrough[0], route, caller)}
 	}
-	common := commonResponse(reqHeadersRes.HeaderOps, reqHeadersRes.Body, nil,
-		clearCache, true, true)
-	return []*extProcPb.ProcessingResponse{applyRouteMutation(&extProcPb.ProcessingResponse{
-		Response: &extProcPb.ProcessingResponse_RequestHeaders{
-			RequestHeaders: &extProcPb.HeadersResponse{
-				Response: common,
-			},
-		},
-	}, reqHeadersRes.Route)}
+	response := defaultPassThrough[0]
+	if len(reqHeadersRes.HeaderOps) > 0 || reqHeadersRes.Body != nil {
+		common := commonResponse(reqHeadersRes.HeaderOps, reqHeadersRes.Body, nil, true, true)
+		response = &extProcPb.ProcessingResponse{Response: &extProcPb.ProcessingResponse_RequestHeaders{
+			RequestHeaders: &extProcPb.HeadersResponse{Response: common},
+		}}
+	} else if reqHeadersRes.Disposition == engine.DispositionPassthrough {
+		loggerD.Info("no filter produced mutations; passthrough",
+			"workload", caller.Subject.Workload.String(), "sandbox", caller.Subject.Sandbox.String())
+	}
+	return []*extProcPb.ProcessingResponse{applyRouteMutation(response, route, caller)}
 }
 
 // translateRequestBodyResult maps a RequestBodyResult to the body-phase response list.
-func translateRequestBodyResult(reqBodyRes *engine.RequestBodyResult) []*extProcPb.ProcessingResponse {
+func translateRequestBodyResult(
+	reqBodyRes *engine.RequestBodyResult,
+	caller filter.CallerContext,
+) []*extProcPb.ProcessingResponse {
 	if reqBodyRes.Disposition == engine.DispositionBlocked {
 		return []*extProcPb.ProcessingResponse{immediateFromReply(reqBodyRes.Reply)}
 	}
-	clearCache := reqBodyRes.Route != nil && reqBodyRes.Route.ClearCache
-	if len(reqBodyRes.HeaderOps) == 0 && reqBodyRes.Body == nil && !clearCache {
-		return []*extProcPb.ProcessingResponse{applyRouteMutation(defaultPassThroughBody[0], reqBodyRes.Route)}
+	response := defaultPassThroughBody[0]
+	if len(reqBodyRes.HeaderOps) > 0 || reqBodyRes.Body != nil {
+		common := commonResponse(reqBodyRes.HeaderOps, reqBodyRes.Body, nil, false, true)
+		response = &extProcPb.ProcessingResponse{Response: &extProcPb.ProcessingResponse_RequestBody{
+			RequestBody: &extProcPb.BodyResponse{Response: common},
+		}}
 	}
-	common := commonResponse(reqBodyRes.HeaderOps, reqBodyRes.Body, nil,
-		clearCache, false, true)
-	return []*extProcPb.ProcessingResponse{applyRouteMutation(&extProcPb.ProcessingResponse{
-		Response: &extProcPb.ProcessingResponse_RequestBody{
-			RequestBody: &extProcPb.BodyResponse{
-				Response: common,
-			},
-		},
-	}, reqBodyRes.Route)}
+	return []*extProcPb.ProcessingResponse{applyRouteMutation(response, reqBodyRes.Route, caller)}
 }
 
 // translateResponseHeadersResult emits a blocking reply, response mutations,
@@ -114,7 +105,7 @@ func translateResponseHeadersResult(respHeadersRes *engine.ResponseHeadersResult
 		return emptyResponseHeadersAck
 	}
 	common := commonResponse(respHeadersRes.HeaderOps, respHeadersRes.Body,
-		respHeadersRes.StatusCode, false, true, false)
+		respHeadersRes.StatusCode, true, false)
 	return []*extProcPb.ProcessingResponse{{
 		Response: &extProcPb.ProcessingResponse_ResponseHeaders{
 			ResponseHeaders: &extProcPb.HeadersResponse{
@@ -134,7 +125,7 @@ func translateResponseBodyResult(respBodyRes *engine.ResponseBodyResult) []*extP
 		return defaultPassThroughResponseBody
 	}
 	common := commonResponse(respBodyRes.HeaderOps, respBodyRes.Body,
-		respBodyRes.StatusCode, false, false, false)
+		respBodyRes.StatusCode, false, false)
 	return []*extProcPb.ProcessingResponse{{
 		Response: &extProcPb.ProcessingResponse_ResponseBody{
 			ResponseBody: &extProcPb.BodyResponse{Response: common},
@@ -150,14 +141,13 @@ func commonResponse(
 	ops []filter.HeaderOp,
 	body []byte,
 	statusCode *int,
-	clearRouteCache bool,
 	headersPhase bool,
 	requestDirection bool,
 ) *extProcPb.CommonResponse {
 	mut, routeAffecting := headerMutationFromOps(ops)
 	common := &extProcPb.CommonResponse{HeaderMutation: mut}
 	if requestDirection {
-		common.ClearRouteCache = clearRouteCache || routeAffecting
+		common.ClearRouteCache = routeAffecting
 	}
 	if statusCode != nil {
 		mut.SetHeaders = append(mut.SetHeaders, overwriteHeader(":status", strconv.Itoa(*statusCode)))

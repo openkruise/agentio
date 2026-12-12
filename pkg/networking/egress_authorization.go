@@ -44,12 +44,34 @@ func egressModuleConfig() map[string]any {
 	}
 }
 
-// RDS supplies a fresh authorization snapshot for each request on existing connections.
-func (b *resourceBuilder) egressAuthorizationRouteConfig(mode tcpDestinationMode, defaultPort uint32) *anypb.Any {
-	denied := make([]any, 0)
-	for _, cidr := range b.egressAuthorization.EffectiveDeniedCIDRs() {
-		denied = append(denied, cidr)
+func (b *resourceBuilder) egressAuthorizationSettings(mode tcpDestinationMode) map[string]any {
+	cidrs := b.egressAuthorization.EffectiveDeniedCIDRs()
+	denied := make([]any, len(cidrs))
+	for i, cidr := range cidrs {
+		denied[i] = cidr
 	}
+	settings := map[string]any{
+		"mode":         string(mode),
+		"denied_cidrs": denied,
+	}
+	if mode != tcpOriginalDst {
+		cache := b.dnsCacheConfig()
+		settings["dns"] = map[string]any{
+			"resolver":             cache.GetName(),
+			"max_hosts":            cache.GetMaxHosts().GetValue(),
+			"max_pending_requests": cache.GetDnsCacheCircuitBreaker().GetMaxPendingRequests().GetValue(),
+		}
+	}
+	return settings
+}
+
+// RDS supplies a fresh authorization snapshot for each request on existing connections.
+func (b *resourceBuilder) egressAuthorizationRouteConfig(
+	mode tcpDestinationMode,
+	defaultPort uint32,
+) *anypb.Any {
+	settings := b.egressAuthorizationSettings(mode)
+	settings["default_port"] = defaultPort
 	return b.pack(&udpatypev1.TypedStruct{
 		TypeUrl: "type.googleapis.com/envoy.extensions.filters.http.dynamic_modules.v3.DynamicModuleFilterPerRoute",
 		Value: b.structure(map[string]any{
@@ -57,12 +79,7 @@ func (b *resourceBuilder) egressAuthorizationRouteConfig(mode tcpDestinationMode
 			"filter_name":           "envoy_agentio_egress_authorization",
 			"filter_config": map[string]any{
 				"@type": "type.googleapis.com/google.protobuf.Struct",
-				"value": map[string]any{
-					"mode":         string(mode),
-					"denied_cidrs": denied,
-					"default_port": defaultPort,
-					"dns":          b.rustDNSSettings(),
-				},
+				"value": settings,
 			},
 		}),
 	})
@@ -71,17 +88,24 @@ func (b *resourceBuilder) egressAuthorizationRouteConfig(mode tcpDestinationMode
 // Empty EPE targets preserve the existing candidate; absent candidates use Host/SNI resolution.
 func (b *resourceBuilder) egressTargetFilters() []*hcm.HttpFilter {
 	if !b.legacyGateway {
-		filter := httpFilter(
-			"agentio.egress_target",
-			b.pack(&state.Config{OnRequestHeaders: []*common.FilterStateValue{{
-				Key:        &common.FilterStateValue_ObjectKey{ObjectKey: model.FilterStateRouteUpstream},
+		var candidates []*common.FilterStateValue
+		for _, target := range []struct {
+			key  string
+			path string
+		}{
+			{model.FilterStateRouteUpstream, "agentio.route:upstream:address"},
+			{model.FilterStateProxyEndpoint, "agentio.proxy:address"},
+		} {
+			candidates = append(candidates, &common.FilterStateValue{
+				Key:        &common.FilterStateValue_ObjectKey{ObjectKey: target.key},
 				FactoryKey: "envoy.string",
 				Value: &common.FilterStateValue_FormatString{
-					FormatString: formatString("%DYNAMIC_METADATA(agentio.route:upstream:address)%"),
+					FormatString: formatString("%DYNAMIC_METADATA(" + target.path + ")%"),
 				},
 				SkipIfEmpty: true,
-			}}}),
-		)
+			})
+		}
+		filter := httpFilter("agentio.egress_target", b.pack(&state.Config{OnRequestHeaders: candidates}))
 		// CONNECT authorization concerns the tunnel target; dialing still targets the proxy.
 		return []*hcm.HttpFilter{b.skipHTTPFilter(filter, b.connectMethodPredicate())}
 	}
@@ -116,13 +140,4 @@ func (b *resourceBuilder) routeUpstreamFilter() *hcm.HttpFilter {
 		},
 		SkipIfEmpty: true,
 	}}}))
-}
-
-func (b *resourceBuilder) rustDNSSettings() map[string]any {
-	cache := b.dnsCacheConfig()
-	return map[string]any{
-		"resolver":             cache.GetName(),
-		"max_hosts":            cache.GetMaxHosts().GetValue(),
-		"max_pending_requests": cache.GetDnsCacheCircuitBreaker().GetMaxPendingRequests().GetValue(),
-	}
 }

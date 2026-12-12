@@ -180,6 +180,7 @@ fn profile(case: Case, group: usize, index: usize, revision: usize) -> Profile {
         sni: Some(SniTrafficPolicy {
             rules: (0..case.sni)
                 .map(|i| SniRule {
+                    proxy: None,
                     r#match: Some(SniMatch {
                         sni: vec![
                             format!("v{revision}-g{group}-p{index}-host{i}.example.com"),

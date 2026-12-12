@@ -53,9 +53,13 @@ const (
 	ExtProcCluster          = "sandbox-ext-proc"
 	PorterCluster           = "agentio-porter"
 	DNSCacheName            = "agentio_dns_cache"
+	UpstreamProxyHTTP       = "agentio.proxy.http"
+	UpstreamProxyHTTPS      = "agentio.proxy.https"
 )
 
 type Inputs struct {
+	// ProxyTrustBundle contains the CA PEM used for SecurityProfile HTTPS proxy connections.
+	ProxyTrustBundle string
 	// LegacyGateway preserves the Istio-derived proxy wire contract during rolling upgrades.
 	LegacyGateway              bool
 	Gateway                    model.Gateway
@@ -178,6 +182,7 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 		}
 	}
 	b := &resourceBuilder{
+		proxyTrustBundle:    inputs.ProxyTrustBundle,
 		legacyGateway:       inputs.LegacyGateway,
 		upstreamTrustBundle: inputs.UpstreamTrustBundle,
 		egressAuthorization: inputs.EgressAuthorization,

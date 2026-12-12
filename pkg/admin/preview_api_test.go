@@ -230,6 +230,29 @@ spec:
 		[]string{"team-a/runner=added", "team-b/runner=added"})
 }
 
+func TestPreviewRejectsInvalidProxyRule(t *testing.T) {
+	longHost := strings.Repeat(strings.Repeat("a", 63)+".", 4) + "test"
+	draft := `apiVersion: agents.kruise.io/v1alpha1
+kind: GlobalSecurityProfile
+metadata: {name: shared}
+spec:
+  selector: {}
+  rules:
+    - name: proxy
+      match: [{domains: [origin.test]}]
+      actions:
+        proxy: {url: "http://` + longHost + `:80"}
+`
+	report := previewDraft(t, "globalsecurityprofiles", draft, http.NewServeMux())
+	if report.Coverage != nil || len(report.Issues) != 1 {
+		t.Fatalf("unexpected preview: %+v", report)
+	}
+	issue := report.Issues[0]
+	if issue.Path != "spec.rules[0]" || !strings.Contains(issue.Message, "proxy host is too long") {
+		t.Errorf("unexpected validation issue: %+v", issue)
+	}
+}
+
 func TestPreviewInvalidTrafficPolicySkipsCoverage(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

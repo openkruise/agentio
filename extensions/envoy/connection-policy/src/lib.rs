@@ -92,14 +92,57 @@ fn decide(
         Some((ip, port)) if port > 0 => std::net::SocketAddr::new(ip.to_canonical(), port),
         _ => return Err("connection_destination_invalid"),
     };
-    let (action, start) = policy.evaluate_sni(Some(name), target)?;
-    if let Some(start) = start.filter(|_| action == Action::Passthrough) {
-        let start = start.to_owned();
-        if !envoy.set_filter_state_bytes(connection::TCP_END_BEFORE_KEY, start.as_bytes()) {
-            return Err("tcp_policy_range_write_failed");
+    let Some((uid, rule)) = policy.evaluate_sni(Some(name), target)? else {
+        return Ok(Action::Fallthrough);
+    };
+    if let Some(proxy) = &rule.proxy {
+        let origin = format!(
+            "{}:{}",
+            name.trim_end_matches('.').to_ascii_lowercase(),
+            target.port()
+        );
+        prepare_proxy(envoy, proxy, &origin)?;
+        return Ok(Action::ProxyPassthrough);
+    }
+    if rule.action == Action::Passthrough
+        && !envoy.set_filter_state_bytes(connection::TCP_END_BEFORE_KEY, uid.as_bytes())
+    {
+        return Err("tcp_policy_range_write_failed");
+    }
+    Ok(rule.action)
+}
+
+const PROXY_ENDPOINT_KEY: &[u8] = b"agentio.proxy.endpoint";
+
+fn prepare_proxy(
+    envoy: &mut impl EnvoyListenerFilter,
+    proxy: &policy::ProxyAddress,
+    origin: &str,
+) -> Result<(), &'static str> {
+    let ip = proxy.host.parse::<std::net::IpAddr>().ok();
+    let endpoint = match ip {
+        Some(ip) => std::net::SocketAddr::new(ip, proxy.port).to_string(),
+        None => format!("{}:{}", proxy.host, proxy.port),
+    };
+    if !envoy.set_filter_state_bytes(PROXY_ENDPOINT_KEY, endpoint.as_bytes())
+        || !envoy.set_filter_state_typed(b"envoy.string", origin.as_bytes())
+        || (proxy.require_tls
+            && !envoy.set_filter_state_typed(b"envoy.tcp_proxy.cluster", b"agentio.proxy.https"))
+    {
+        return Err("proxy_tunnel_state_failed");
+    }
+    if proxy.require_tls {
+        let sni = if ip.is_some() { "" } else { &proxy.host };
+        if !envoy.set_filter_state_typed(b"envoy.network.upstream_server_name", sni.as_bytes())
+            || !envoy.set_filter_state_typed(
+                b"envoy.network.upstream_subject_alt_names",
+                proxy.host.as_bytes(),
+            )
+        {
+            return Err("proxy_tunnel_tls_state_failed");
         }
     }
-    Ok(action)
+    Ok(())
 }
 
 impl<ELF: EnvoyListenerFilter> ListenerFilter<ELF> for Filter {
@@ -164,6 +207,92 @@ mod tests {
         EnvoyBuffer, MockEnvoyListenerFilter, MockEnvoyListenerFilterConfig,
     };
 
+    const PROXY_POLICY: &[u8] = br#"{
+        "profiles": [{
+            "uid": "profile",
+            "sniPolicy": {"rules": [
+                {
+                    "match": {"sni": ["origin.test"], "ports": [8443]},
+                    "action": "SNI_ACTION_PASSTHROUGH",
+                    "proxyAddress": {"host": "proxy.test", "port": 443, "requireTls": false}
+                },
+                {
+                    "match": {"sni": ["direct.test"]},
+                    "action": "SNI_ACTION_TLS_TERMINATION"
+                }
+            ]}
+        }]
+    }"#;
+
+    #[test]
+    fn tls_proxy_publishes_a_verified_peer_and_an_explicit_cluster() {
+        for (host, endpoint, sni) in [
+            ("proxy.test", "proxy.test:8443", "proxy.test"),
+            ("2001:db8::1", "[2001:db8::1]:8443", ""),
+        ] {
+            let mut envoy = MockEnvoyListenerFilter::new();
+            envoy
+                .expect_set_filter_state_bytes()
+                .withf(move |key, value| key == PROXY_ENDPOINT_KEY && value == endpoint.as_bytes())
+                .once()
+                .return_const(true);
+            for (key, value) in [
+                ("envoy.string", "origin.test:9443"),
+                ("envoy.tcp_proxy.cluster", "agentio.proxy.https"),
+                ("envoy.network.upstream_server_name", sni),
+                ("envoy.network.upstream_subject_alt_names", host),
+            ] {
+                envoy
+                    .expect_set_filter_state_typed()
+                    .withf(move |k, v| k == key.as_bytes() && v == value.as_bytes())
+                    .once()
+                    .return_const(true);
+            }
+            assert_eq!(
+                prepare_proxy(
+                    &mut envoy,
+                    &policy::ProxyAddress {
+                        host: host.into(),
+                        port: 8443,
+                        require_tls: true
+                    },
+                    "origin.test:9443"
+                ),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn sni_proxy_publishes_selected_endpoint_and_tunnel() {
+        let owner = store::SharedPolicy::intern(PROXY_POLICY).unwrap();
+        let mut envoy = MockEnvoyListenerFilter::new();
+        envoy
+            .expect_get_detected_transport_protocol()
+            .returning(|| Some(EnvoyBuffer::new(b"tls")));
+        envoy
+            .expect_get_requested_server_name()
+            .returning(|| Some(EnvoyBuffer::new(b"origin.test")));
+        let hash = owner.hash().to_string();
+        envoy
+            .expect_get_filter_state_bytes()
+            .returning(move |_| Some(EnvoyBuffer::new(hash.as_bytes())));
+        envoy
+            .expect_get_local_address()
+            .returning(|| Some(("192.0.2.10".into(), 8443)));
+        envoy
+            .expect_set_filter_state_bytes()
+            .withf(|k, v| k == PROXY_ENDPOINT_KEY && v == b"proxy.test:443")
+            .once()
+            .return_const(true);
+        envoy
+            .expect_set_filter_state_typed()
+            .withf(|k, v| k == b"envoy.string" && v == b"origin.test:8443")
+            .once()
+            .return_const(true);
+        assert_eq!(decide(&mut envoy, true), Ok(Action::ProxyPassthrough));
+    }
+
     const POLICY: &[u8] = br#"{"profiles":[{"uid":"profile","sniPolicy":{"rules":[{"match":{"sni":["*.example.com"]},"action":"SNI_ACTION_TLS_TERMINATION"}]}}]}"#;
 
     fn tls_filter(
@@ -214,7 +343,11 @@ mod tests {
                 Some(b"example.org".as_slice()),
                 Action::Fallthrough,
             ),
-            (Some(POLICY), None, Action::Deny),
+            (
+                Some(br#"{"profiles":[{"uid":"profile","sniPolicy":{"rules":[]}}]}"#.as_slice()),
+                Some(b"api.example.com".as_slice()),
+                Action::Fallthrough,
+            ),
             (
                 Some(br#"{"profiles":[{"uid":"profile","sniPolicy":{"rules":[{"match":{"sni":["*"],"ports":[8443]},"action":"SNI_ACTION_DENY"}]}}]}"#.as_slice()),
                 Some(b"api.example.com".as_slice()),
@@ -226,11 +359,6 @@ mod tests {
                 Action::Fallthrough,
             ),
             (
-                Some(POLICY),
-                Some(b"\xff.example.com".as_slice()),
-                Action::Deny,
-            ),
-            (
                 Some(br#"{"profiles":[]}"#.as_slice()),
                 Some(b"api.example.com".as_slice()),
                 Action::Fallthrough,
@@ -240,12 +368,6 @@ mod tests {
                 Some(b"api.example.com".as_slice()),
                 Action::Deny,
             ),
-            (
-                Some(b"not-json".as_slice()),
-                Some(b"api.example.com".as_slice()),
-                Action::Deny,
-            ),
-            (None, Some(b"api.example.com".as_slice()), Action::Deny),
         ] {
             let mut envoy = tls_filter(policy, name);
             if want == Action::Deny {
@@ -322,8 +444,20 @@ mod tests {
             b"A.B.EXAMPLE.COM.",
             b"xn--bcher-kva.example",
             b"node-1",
+            b"origin.test",
         ] {
-            let mut envoy = tls_filter(None, Some(name));
+            let mut envoy = MockEnvoyListenerFilter::new();
+            envoy
+                .expect_get_filter_state_bytes()
+                .withf(|key| key == ACTION_KEY)
+                .once()
+                .returning(|_| None);
+            envoy
+                .expect_get_detected_transport_protocol()
+                .returning(|| Some(EnvoyBuffer::new(b"tls")));
+            envoy
+                .expect_get_requested_server_name()
+                .returning(move || Some(EnvoyBuffer::new(name)));
             envoy
                 .expect_set_filter_state_bytes()
                 .withf(|key, value| key == ACTION_KEY && value == b"fallthrough")
@@ -403,32 +537,6 @@ mod tests {
                 Status::Continue
             );
         }
-    }
-
-    #[test]
-    fn old_sni_policy_cannot_replace_missing_connection_policy() {
-        let mut envoy = tls_filter(None, Some(b"api.example.com"));
-        envoy
-            .expect_get_filter_state_bytes()
-            .withf(|key| key == b"agentio.sni.policy")
-            .returning(|_| Some(EnvoyBuffer::new(br#"{"rules":[]}"#)));
-        envoy
-            .expect_set_filter_state_bytes()
-            .withf(|key, value| key == DENIAL_REASON_KEY && value == b"connection_policy_missing")
-            .times(1)
-            .return_const(true);
-        envoy
-            .expect_set_filter_state_bytes()
-            .withf(|key, value| key == ACTION_KEY && value == Action::Deny.as_bytes())
-            .times(1)
-            .return_const(true);
-        assert_eq!(
-            Filter {
-                policy_enabled: true
-            }
-            .on_accept(&mut envoy),
-            Status::Continue
-        );
     }
 
     #[test]

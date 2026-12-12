@@ -1,7 +1,7 @@
 // Copyright 2026 The Kruise Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::wire::agentio::security::{SniAction, SniRule};
+use crate::wire::agentio::security::{SniAction, SniMatch, SniRule};
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
@@ -90,19 +90,12 @@ pub struct SecurityProfileView {
 }
 
 impl SecurityProfileView {
-    pub fn project_connection(&self, include_sni: bool) -> Value {
+    pub fn project_connection(&self) -> Value {
         object([
             ("uid".into(), string(&self.uid)),
             (
                 "sniPolicy".into(),
-                object([(
-                    "rules".into(),
-                    list(if include_sni {
-                        project_rules(&self.rules).collect()
-                    } else {
-                        Vec::new()
-                    }),
-                )]),
+                object([("rules".into(), list(project_rules(&self.rules).collect()))]),
             ),
             ("tcpPolicy".into(), self.tcp_policy.project()),
         ])
@@ -155,32 +148,58 @@ pub fn project_rules(values: &[SniRule]) -> impl Iterator<Item = Value> + '_ {
         let action = SniAction::try_from(rule.action).unwrap();
         let mut fields = BTreeMap::new();
         fields.insert("action".into(), string(action.as_str_name()));
-        if let Some(sni_match) = &rule.r#match {
-            let mut matched = BTreeMap::new();
-            if !sni_match.sni.is_empty() {
-                matched.insert(
-                    "sni".into(),
-                    list(sni_match.sni.iter().cloned().map(string).collect()),
-                );
-            }
-            if !sni_match.ports.is_empty() {
-                matched.insert(
-                    "ports".into(),
-                    list(
-                        sni_match
-                            .ports
-                            .iter()
-                            .map(|port| Value {
-                                kind: Some(Kind::NumberValue(f64::from(*port))),
-                            })
-                            .collect(),
+        if let Some(crate::wire::agentio::security::sni_rule::Proxy::ProxyAddress(proxy)) =
+            &rule.proxy
+        {
+            fields.insert(
+                "proxyAddress".into(),
+                object([
+                    ("host".into(), string(&proxy.host)),
+                    (
+                        "port".into(),
+                        Value {
+                            kind: Some(Kind::NumberValue(f64::from(proxy.port))),
+                        },
                     ),
-                );
-            }
-            fields.insert("match".into(), object(matched));
+                    (
+                        "requireTls".into(),
+                        Value {
+                            kind: Some(Kind::BoolValue(proxy.require_tls)),
+                        },
+                    ),
+                ]),
+            );
+        }
+        if let Some(sni_match) = &rule.r#match {
+            fields.insert("match".into(), project_sni_match(sni_match));
         }
         object(fields)
     })
+}
+
+fn project_sni_match(sni_match: &SniMatch) -> Value {
+    let mut matched = BTreeMap::new();
+    if !sni_match.sni.is_empty() {
+        matched.insert(
+            "sni".into(),
+            list(sni_match.sni.iter().cloned().map(string).collect()),
+        );
+    }
+    if !sni_match.ports.is_empty() {
+        matched.insert(
+            "ports".into(),
+            list(
+                sni_match
+                    .ports
+                    .iter()
+                    .map(|port| Value {
+                        kind: Some(Kind::NumberValue(f64::from(*port))),
+                    })
+                    .collect(),
+            ),
+        );
+    }
+    object(matched)
 }
 
 pub fn decode(kind: ResourceKind, value: &Any) -> Result<View> {
@@ -270,22 +289,9 @@ fn inline_profile(values: &[Any]) -> Result<Option<SecurityProfileView>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::agentio::security::SniMatch;
-    use crate::wire::agentio::security::SniPolicy as SniTrafficPolicy;
-
-    #[test]
-    fn http_json_is_not_parsed_by_porter() {
-        let profile = SecurityProfileView::compile(SecurityProfile {
-            name: "policy".into(),
-            uid: "uid".into(),
-            policy_json: b"not HTTP JSON".to_vec(),
-            tcp_policy: Some(Default::default()),
-            ..Default::default()
-        })
-        .unwrap();
-        assert_eq!(profile.uid, "uid");
-        assert!(profile.rules.is_empty());
-    }
+    use crate::wire::agentio::security::{
+        ProxyAddress, SniPolicy as SniTrafficPolicy, sni_rule::Proxy,
+    };
 
     #[test]
     fn sni_projection_preserves_action_order_and_ports() {
@@ -297,6 +303,11 @@ mod tests {
                         ports: vec![443, 8443],
                     }),
                     action: SniAction::Passthrough as i32,
+                    proxy: Some(Proxy::ProxyAddress(ProxyAddress {
+                        host: "proxy.example.com".into(),
+                        port: 3128,
+                        require_tls: true,
+                    })),
                 },
                 SniRule {
                     r#match: Some(SniMatch {
@@ -304,41 +315,72 @@ mod tests {
                         ports: vec![],
                     }),
                     action: SniAction::Deny as i32,
+                    proxy: None,
                 },
             ],
         };
-        let projected: Vec<_> = project_rules(&policy.rules).collect();
+        let profile = SecurityProfileView::compile(SecurityProfile {
+            uid: "uid".into(),
+            policy_json: b"not HTTP JSON".to_vec(),
+            sni_policy: Some(policy),
+            tcp_policy: Some(Default::default()),
+            ..Default::default()
+        })
+        .unwrap();
+        let rules = list(vec![
+            object([
+                ("action".into(), string("SNI_ACTION_PASSTHROUGH")),
+                (
+                    "match".into(),
+                    object([
+                        ("sni".into(), list(vec![string("skip.example.com")])),
+                        (
+                            "ports".into(),
+                            list(vec![
+                                Value {
+                                    kind: Some(Kind::NumberValue(443.0)),
+                                },
+                                Value {
+                                    kind: Some(Kind::NumberValue(8443.0)),
+                                },
+                            ]),
+                        ),
+                    ]),
+                ),
+                (
+                    "proxyAddress".into(),
+                    object([
+                        ("host".into(), string("proxy.example.com")),
+                        (
+                            "port".into(),
+                            Value {
+                                kind: Some(Kind::NumberValue(3128.0)),
+                            },
+                        ),
+                        (
+                            "requireTls".into(),
+                            Value {
+                                kind: Some(Kind::BoolValue(true)),
+                            },
+                        ),
+                    ]),
+                ),
+            ]),
+            object([
+                ("action".into(), string("SNI_ACTION_DENY")),
+                (
+                    "match".into(),
+                    object([("sni".into(), list(vec![string("*")]))]),
+                ),
+            ]),
+        ]);
         assert_eq!(
-            projected,
-            vec![
-                object([
-                    ("action".into(), string("SNI_ACTION_PASSTHROUGH")),
-                    (
-                        "match".into(),
-                        object([
-                            ("sni".into(), list(vec![string("skip.example.com")])),
-                            (
-                                "ports".into(),
-                                list(vec![
-                                    Value {
-                                        kind: Some(Kind::NumberValue(443.0))
-                                    },
-                                    Value {
-                                        kind: Some(Kind::NumberValue(8443.0))
-                                    },
-                                ])
-                            ),
-                        ])
-                    ),
-                ]),
-                object([
-                    ("action".into(), string("SNI_ACTION_DENY")),
-                    (
-                        "match".into(),
-                        object([("sni".into(), list(vec![string("*")]))])
-                    ),
-                ]),
-            ]
+            profile.project_connection(),
+            object([
+                ("uid".into(), string("uid")),
+                ("sniPolicy".into(), object([("rules".into(), rules)])),
+                ("tcpPolicy".into(), profile.tcp_policy.project()),
+            ])
         );
     }
 }

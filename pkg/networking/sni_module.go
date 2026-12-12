@@ -32,11 +32,9 @@ func (b *resourceBuilder) sniPolicyListenerFilter() *listenerv3.ListenerFilter {
 		},
 		"filter_name": "envoy_agentio_sni_policy",
 	}
-	if !features.EnableSNITrafficPolicy {
-		settings["filter_config"] = map[string]any{
-			"@type": "type.googleapis.com/google.protobuf.Struct",
-			"value": map[string]any{"policy_enabled": false},
-		}
+	settings["filter_config"] = map[string]any{
+		"@type": "type.googleapis.com/google.protobuf.Struct",
+		"value": map[string]any{"policy_enabled": features.EnableSNITrafficPolicy},
 	}
 	fields := b.structure(settings)
 	return &listenerv3.ListenerFilter{

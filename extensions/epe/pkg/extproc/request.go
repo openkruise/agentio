@@ -111,7 +111,8 @@ func (s *Server) HandleRequestHeaders(
 
 	// Resolve identity-dependent profiles only when a source identity is known.
 	// Empty resolution still passes through the independent authorizer below.
-	if caller.Subject.Workload.HasIdentity() && s.resolveContext != nil {
+	if caller.Subject.Workload.HasIdentity() &&
+		s.resolveContext != nil {
 		resolved, err := s.resolveContext(ctx, st.RequestContext)
 		if err != nil {
 			return policyUnavailableDeny, err
@@ -135,7 +136,6 @@ func (s *Server) HandleRequestHeaders(
 		// A policy lookup failure must not become an ext_proc transport fail-open.
 		return policyUnavailableDeny, err
 	}
-
 	// Single DEBUG summary line per request — subject identity, request
 	// identity, and resolved unit count.
 	if loggerV := logger.V(logging.DEBUG); loggerV.Enabled() {
@@ -218,6 +218,9 @@ func (s *Server) requestHeadersResponse(
 	}
 	state.responseScope = reqHeadersRes.ResponseScope
 	responses := translateRequestHeadersResult(reqHeadersRes, loggerD, state.stream.Caller)
+	if len(responses) == 1 && responses[0].GetImmediateResponse() != nil {
+		reqHeadersRes.Disposition = engine.DispositionBlocked
+	}
 
 	// ModeOverride must restate both body modes because Envoy copies them
 	// unconditionally. A blocked result must not carry an override.

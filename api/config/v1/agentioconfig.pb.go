@@ -374,8 +374,9 @@ type EgressGateway struct {
 	Tcp *TcpSettings `protobuf:"bytes,11,opt,name=tcp,proto3" json:"tcp,omitempty"`
 	// TLS origination settings. TLS interception remains in tls_termination.
 	Tls *GatewayTlsSettings `protobuf:"bytes,12,opt,name=tls,proto3" json:"tls,omitempty"`
-	// Additional CA sources for destination and HTTPS proxy TLS verification.
-	// The built-in public CA package is always retained.
+	// Additional CA sources for destination TLS and application-supplied HTTPS
+	// CONNECT. Proxies selected by SecurityProfile actions.proxy.url use
+	// proxy_trust_bundle. The public CA package is always retained.
 	UpstreamTrustBundle *UpstreamTrustBundle `protobuf:"bytes,13,opt,name=upstream_trust_bundle,json=upstreamTrustBundle,proto3" json:"upstream_trust_bundle,omitempty"`
 	// Connections matching any entry are forwarded to the original CONNECT
 	// destination as TCP, without HTTP/TLS inspection or application processing.
@@ -386,9 +387,13 @@ type EgressGateway struct {
 	// Dynamic forward proxy DNS cache settings, shared by all Sandbox traffic
 	// and DFP consumers in each gateway process. Omitted fields use Agentio defaults.
 	// Changes require a rolling restart of gateway Pods.
-	DnsCache      *DnsCacheSettings `protobuf:"bytes,15,opt,name=dns_cache,json=dnsCache,proto3" json:"dns_cache,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	DnsCache *DnsCacheSettings `protobuf:"bytes,15,opt,name=dns_cache,json=dnsCache,proto3" json:"dns_cache,omitempty"`
+	// Additional CAs for verifying HTTPS forward proxies selected by
+	// SecurityProfile actions.proxy.url on this native gateway. The built-in
+	// public CA package is retained. Origin TLS and workload trust are independent.
+	ProxyTrustBundle *UpstreamTrustBundle `protobuf:"bytes,16,opt,name=proxy_trust_bundle,json=proxyTrustBundle,proto3" json:"proxy_trust_bundle,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *EgressGateway) Reset() {
@@ -526,11 +531,18 @@ func (x *EgressGateway) GetDnsCache() *DnsCacheSettings {
 	return nil
 }
 
+func (x *EgressGateway) GetProxyTrustBundle() *UpstreamTrustBundle {
+	if x != nil {
+		return x.ProxyTrustBundle
+	}
+	return nil
+}
+
 // Configures the gateway's upstream CA union, independently of client trust.
 type UpstreamTrustBundle struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Omitted or empty adds no extra CAs. Referenced ConfigMaps and Secrets are
-	// watched; invalid updates retain the last valid gateway output.
+	// watched. Invalid updates retain the last valid trust configuration.
 	AdditionalSources []*UpstreamTrustSource `protobuf:"bytes,1,rep,name=additional_sources,json=additionalSources,proto3" json:"additional_sources,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
@@ -2955,7 +2967,7 @@ const file_api_config_v1_agentioconfig_proto_rawDesc = "" +
 	"\x16trusted_epe_identities\x18\x06 \x03(\tR\x14trustedEPEIdentities\x12Y\n" +
 	"\x14egress_authorization\x18\a \x01(\v2&.agentio.config.v1.EgressAuthorizationR\x13egressAuthorization\x12U\n" +
 	"\x13extension_providers\x18\b \x03(\v2$.agentio.config.v1.ExtensionProviderR\x12extensionProviders\x12Y\n" +
-	"\x11default_providers\x18\t \x01(\v2,.agentio.config.v1.DefaultExtensionProvidersR\x10defaultProviders\"\xa5\b\n" +
+	"\x11default_providers\x18\t \x01(\v2,.agentio.config.v1.DefaultExtensionProvidersR\x10defaultProviders\"\xfb\b\n" +
 	"\rEgressGateway\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1c\n" +
 	"\tnamespace\x18\x02 \x01(\tR\tnamespace\x12P\n" +
@@ -2972,7 +2984,8 @@ const file_api_config_v1_agentioconfig_proto_rawDesc = "" +
 	"\x03tls\x18\f \x01(\v2%.agentio.config.v1.GatewayTlsSettingsR\x03tls\x12Z\n" +
 	"\x15upstream_trust_bundle\x18\r \x01(\v2&.agentio.config.v1.UpstreamTrustBundleR\x13upstreamTrustBundle\x12O\n" +
 	"\x0ftcp_passthrough\x18\x0e \x03(\v2&.agentio.config.v1.TcpPassthroughMatchR\x0etcpPassthrough\x12@\n" +
-	"\tdns_cache\x18\x0f \x01(\v2#.agentio.config.v1.DnsCacheSettingsR\bdnsCache\"l\n" +
+	"\tdns_cache\x18\x0f \x01(\v2#.agentio.config.v1.DnsCacheSettingsR\bdnsCache\x12T\n" +
+	"\x12proxy_trust_bundle\x18\x10 \x01(\v2&.agentio.config.v1.UpstreamTrustBundleR\x10proxyTrustBundle\"l\n" +
 	"\x13UpstreamTrustBundle\x12U\n" +
 	"\x12additional_sources\x18\x01 \x03(\v2&.agentio.config.v1.UpstreamTrustSourceR\x11additionalSources\"\xba\x01\n" +
 	"\x13UpstreamTrustSource\x12O\n" +
@@ -3240,59 +3253,60 @@ var file_api_config_v1_agentioconfig_proto_depIdxs = []int32{
 	5,  // 17: agentio.config.v1.EgressGateway.upstream_trust_bundle:type_name -> agentio.config.v1.UpstreamTrustBundle
 	41, // 18: agentio.config.v1.EgressGateway.tcp_passthrough:type_name -> agentio.config.v1.TcpPassthroughMatch
 	42, // 19: agentio.config.v1.EgressGateway.dns_cache:type_name -> agentio.config.v1.DnsCacheSettings
-	6,  // 20: agentio.config.v1.UpstreamTrustBundle.additional_sources:type_name -> agentio.config.v1.UpstreamTrustSource
-	7,  // 21: agentio.config.v1.UpstreamTrustSource.config_map_ref:type_name -> agentio.config.v1.TrustSourceReference
-	7,  // 22: agentio.config.v1.UpstreamTrustSource.secret_ref:type_name -> agentio.config.v1.TrustSourceReference
-	11, // 23: agentio.config.v1.ConnectConcurrencyLimitSettings.rate_limits:type_name -> agentio.config.v1.NetworkLimitRule
-	9,  // 24: agentio.config.v1.ConnectConcurrencyLimitSettings.descriptors:type_name -> agentio.config.v1.ConnectConcurrencyDescriptor
-	16, // 25: agentio.config.v1.ConnectConcurrencyDescriptor.entries:type_name -> agentio.config.v1.NetworkLimitDescriptorEntry
-	11, // 26: agentio.config.v1.BandwidthLimitSettings.rate_limits:type_name -> agentio.config.v1.NetworkLimitRule
-	15, // 27: agentio.config.v1.BandwidthLimitSettings.descriptors:type_name -> agentio.config.v1.BandwidthDescriptor
-	12, // 28: agentio.config.v1.NetworkLimitRule.actions:type_name -> agentio.config.v1.NetworkLimitAction
-	13, // 29: agentio.config.v1.NetworkLimitAction.filter_state:type_name -> agentio.config.v1.NetworkLimitFilterStateAction
-	14, // 30: agentio.config.v1.NetworkLimitAction.generic_key:type_name -> agentio.config.v1.NetworkLimitGenericKeyAction
-	16, // 31: agentio.config.v1.BandwidthDescriptor.entries:type_name -> agentio.config.v1.NetworkLimitDescriptorEntry
-	17, // 32: agentio.config.v1.BandwidthDescriptor.bandwidth_limit:type_name -> agentio.config.v1.BandwidthRates
-	48, // 33: agentio.config.v1.AccessLogFormat.json:type_name -> google.protobuf.Struct
-	1,  // 34: agentio.config.v1.UpstreamTlsSettings.min_protocol_version:type_name -> agentio.config.v1.UpstreamTlsSettings.ProtocolVersion
-	1,  // 35: agentio.config.v1.UpstreamTlsSettings.max_protocol_version:type_name -> agentio.config.v1.UpstreamTlsSettings.ProtocolVersion
-	21, // 36: agentio.config.v1.EgressServiceEntry.endpoints:type_name -> agentio.config.v1.EgressServiceEntryEndpoint
-	30, // 37: agentio.config.v1.ExtProcProvider.request:type_name -> agentio.config.v1.ProcessingModeOptions
-	30, // 38: agentio.config.v1.ExtProcProvider.response:type_name -> agentio.config.v1.ProcessingModeOptions
-	28, // 39: agentio.config.v1.ExtProcProvider.cluster_settings:type_name -> agentio.config.v1.ClusterSettings
-	25, // 40: agentio.config.v1.ExtProcProvider.tls:type_name -> agentio.config.v1.ExtProcTLSSettings
-	24, // 41: agentio.config.v1.ExtProcProvider.service_ref:type_name -> agentio.config.v1.ServiceReference
-	2,  // 42: agentio.config.v1.ExtProcTLSSettings.mode:type_name -> agentio.config.v1.ExtProcTLSSettings.Mode
-	26, // 43: agentio.config.v1.ExtProcTLSSettings.client_certificate:type_name -> agentio.config.v1.ExtProcClientCertificate
-	27, // 44: agentio.config.v1.ExtProcTLSSettings.trust_bundle:type_name -> agentio.config.v1.ExtProcTrustBundle
-	44, // 45: agentio.config.v1.ExtProcTLSSettings.gateway_client_certificate_secret_refs:type_name -> agentio.config.v1.ExtProcTLSSettings.GatewayClientCertificateSecretRefsEntry
-	49, // 46: agentio.config.v1.ExtProcClientCertificate.secret_ref:type_name -> agentio.config.v1.TargetReference
-	49, // 47: agentio.config.v1.ExtProcTrustBundle.config_map_ref:type_name -> agentio.config.v1.TargetReference
-	49, // 48: agentio.config.v1.ExtProcTrustBundle.secret_ref:type_name -> agentio.config.v1.TargetReference
-	29, // 49: agentio.config.v1.ClusterSettings.http:type_name -> agentio.config.v1.HttpSettings
-	0,  // 50: agentio.config.v1.ProcessingModeOptions.header_mode:type_name -> agentio.config.v1.HeaderSendMode
-	50, // 51: agentio.config.v1.TcpSettings.idle_timeout:type_name -> google.protobuf.Duration
-	50, // 52: agentio.config.v1.TcpSettings.max_connection_duration:type_name -> google.protobuf.Duration
-	34, // 53: agentio.config.v1.HttpRoutingSettings.fallback:type_name -> agentio.config.v1.HttpRouteSettings
-	33, // 54: agentio.config.v1.HttpRoutingSettings.host_overrides:type_name -> agentio.config.v1.HttpRouteOverride
-	34, // 55: agentio.config.v1.HttpRouteOverride.settings:type_name -> agentio.config.v1.HttpRouteSettings
-	50, // 56: agentio.config.v1.HttpRouteSettings.timeout:type_name -> google.protobuf.Duration
-	51, // 57: agentio.config.v1.HttpRouteSettings.retries:type_name -> istio.networking.v1alpha3.HTTPRetry
-	36, // 58: agentio.config.v1.LocalRateLimitSettings.token_bucket:type_name -> agentio.config.v1.TokenBucket
-	37, // 59: agentio.config.v1.LocalRateLimitSettings.descriptors:type_name -> agentio.config.v1.RateLimitDescriptor
-	11, // 60: agentio.config.v1.LocalRateLimitSettings.rate_limits:type_name -> agentio.config.v1.NetworkLimitRule
-	50, // 61: agentio.config.v1.TokenBucket.fill_interval:type_name -> google.protobuf.Duration
-	38, // 62: agentio.config.v1.RateLimitDescriptor.entries:type_name -> agentio.config.v1.RateLimitEntry
-	36, // 63: agentio.config.v1.RateLimitDescriptor.token_bucket:type_name -> agentio.config.v1.TokenBucket
-	50, // 64: agentio.config.v1.GatewayHttpSettings.stream_idle_timeout:type_name -> google.protobuf.Duration
-	32, // 65: agentio.config.v1.GatewayHttpSettings.routing:type_name -> agentio.config.v1.HttpRoutingSettings
-	19, // 66: agentio.config.v1.GatewayTlsSettings.origination:type_name -> agentio.config.v1.UpstreamTlsSettings
-	49, // 67: agentio.config.v1.ExtProcTLSSettings.GatewayClientCertificateSecretRefsEntry.value:type_name -> agentio.config.v1.TargetReference
-	68, // [68:68] is the sub-list for method output_type
-	68, // [68:68] is the sub-list for method input_type
-	68, // [68:68] is the sub-list for extension type_name
-	68, // [68:68] is the sub-list for extension extendee
-	0,  // [0:68] is the sub-list for field type_name
+	5,  // 20: agentio.config.v1.EgressGateway.proxy_trust_bundle:type_name -> agentio.config.v1.UpstreamTrustBundle
+	6,  // 21: agentio.config.v1.UpstreamTrustBundle.additional_sources:type_name -> agentio.config.v1.UpstreamTrustSource
+	7,  // 22: agentio.config.v1.UpstreamTrustSource.config_map_ref:type_name -> agentio.config.v1.TrustSourceReference
+	7,  // 23: agentio.config.v1.UpstreamTrustSource.secret_ref:type_name -> agentio.config.v1.TrustSourceReference
+	11, // 24: agentio.config.v1.ConnectConcurrencyLimitSettings.rate_limits:type_name -> agentio.config.v1.NetworkLimitRule
+	9,  // 25: agentio.config.v1.ConnectConcurrencyLimitSettings.descriptors:type_name -> agentio.config.v1.ConnectConcurrencyDescriptor
+	16, // 26: agentio.config.v1.ConnectConcurrencyDescriptor.entries:type_name -> agentio.config.v1.NetworkLimitDescriptorEntry
+	11, // 27: agentio.config.v1.BandwidthLimitSettings.rate_limits:type_name -> agentio.config.v1.NetworkLimitRule
+	15, // 28: agentio.config.v1.BandwidthLimitSettings.descriptors:type_name -> agentio.config.v1.BandwidthDescriptor
+	12, // 29: agentio.config.v1.NetworkLimitRule.actions:type_name -> agentio.config.v1.NetworkLimitAction
+	13, // 30: agentio.config.v1.NetworkLimitAction.filter_state:type_name -> agentio.config.v1.NetworkLimitFilterStateAction
+	14, // 31: agentio.config.v1.NetworkLimitAction.generic_key:type_name -> agentio.config.v1.NetworkLimitGenericKeyAction
+	16, // 32: agentio.config.v1.BandwidthDescriptor.entries:type_name -> agentio.config.v1.NetworkLimitDescriptorEntry
+	17, // 33: agentio.config.v1.BandwidthDescriptor.bandwidth_limit:type_name -> agentio.config.v1.BandwidthRates
+	48, // 34: agentio.config.v1.AccessLogFormat.json:type_name -> google.protobuf.Struct
+	1,  // 35: agentio.config.v1.UpstreamTlsSettings.min_protocol_version:type_name -> agentio.config.v1.UpstreamTlsSettings.ProtocolVersion
+	1,  // 36: agentio.config.v1.UpstreamTlsSettings.max_protocol_version:type_name -> agentio.config.v1.UpstreamTlsSettings.ProtocolVersion
+	21, // 37: agentio.config.v1.EgressServiceEntry.endpoints:type_name -> agentio.config.v1.EgressServiceEntryEndpoint
+	30, // 38: agentio.config.v1.ExtProcProvider.request:type_name -> agentio.config.v1.ProcessingModeOptions
+	30, // 39: agentio.config.v1.ExtProcProvider.response:type_name -> agentio.config.v1.ProcessingModeOptions
+	28, // 40: agentio.config.v1.ExtProcProvider.cluster_settings:type_name -> agentio.config.v1.ClusterSettings
+	25, // 41: agentio.config.v1.ExtProcProvider.tls:type_name -> agentio.config.v1.ExtProcTLSSettings
+	24, // 42: agentio.config.v1.ExtProcProvider.service_ref:type_name -> agentio.config.v1.ServiceReference
+	2,  // 43: agentio.config.v1.ExtProcTLSSettings.mode:type_name -> agentio.config.v1.ExtProcTLSSettings.Mode
+	26, // 44: agentio.config.v1.ExtProcTLSSettings.client_certificate:type_name -> agentio.config.v1.ExtProcClientCertificate
+	27, // 45: agentio.config.v1.ExtProcTLSSettings.trust_bundle:type_name -> agentio.config.v1.ExtProcTrustBundle
+	44, // 46: agentio.config.v1.ExtProcTLSSettings.gateway_client_certificate_secret_refs:type_name -> agentio.config.v1.ExtProcTLSSettings.GatewayClientCertificateSecretRefsEntry
+	49, // 47: agentio.config.v1.ExtProcClientCertificate.secret_ref:type_name -> agentio.config.v1.TargetReference
+	49, // 48: agentio.config.v1.ExtProcTrustBundle.config_map_ref:type_name -> agentio.config.v1.TargetReference
+	49, // 49: agentio.config.v1.ExtProcTrustBundle.secret_ref:type_name -> agentio.config.v1.TargetReference
+	29, // 50: agentio.config.v1.ClusterSettings.http:type_name -> agentio.config.v1.HttpSettings
+	0,  // 51: agentio.config.v1.ProcessingModeOptions.header_mode:type_name -> agentio.config.v1.HeaderSendMode
+	50, // 52: agentio.config.v1.TcpSettings.idle_timeout:type_name -> google.protobuf.Duration
+	50, // 53: agentio.config.v1.TcpSettings.max_connection_duration:type_name -> google.protobuf.Duration
+	34, // 54: agentio.config.v1.HttpRoutingSettings.fallback:type_name -> agentio.config.v1.HttpRouteSettings
+	33, // 55: agentio.config.v1.HttpRoutingSettings.host_overrides:type_name -> agentio.config.v1.HttpRouteOverride
+	34, // 56: agentio.config.v1.HttpRouteOverride.settings:type_name -> agentio.config.v1.HttpRouteSettings
+	50, // 57: agentio.config.v1.HttpRouteSettings.timeout:type_name -> google.protobuf.Duration
+	51, // 58: agentio.config.v1.HttpRouteSettings.retries:type_name -> istio.networking.v1alpha3.HTTPRetry
+	36, // 59: agentio.config.v1.LocalRateLimitSettings.token_bucket:type_name -> agentio.config.v1.TokenBucket
+	37, // 60: agentio.config.v1.LocalRateLimitSettings.descriptors:type_name -> agentio.config.v1.RateLimitDescriptor
+	11, // 61: agentio.config.v1.LocalRateLimitSettings.rate_limits:type_name -> agentio.config.v1.NetworkLimitRule
+	50, // 62: agentio.config.v1.TokenBucket.fill_interval:type_name -> google.protobuf.Duration
+	38, // 63: agentio.config.v1.RateLimitDescriptor.entries:type_name -> agentio.config.v1.RateLimitEntry
+	36, // 64: agentio.config.v1.RateLimitDescriptor.token_bucket:type_name -> agentio.config.v1.TokenBucket
+	50, // 65: agentio.config.v1.GatewayHttpSettings.stream_idle_timeout:type_name -> google.protobuf.Duration
+	32, // 66: agentio.config.v1.GatewayHttpSettings.routing:type_name -> agentio.config.v1.HttpRoutingSettings
+	19, // 67: agentio.config.v1.GatewayTlsSettings.origination:type_name -> agentio.config.v1.UpstreamTlsSettings
+	49, // 68: agentio.config.v1.ExtProcTLSSettings.GatewayClientCertificateSecretRefsEntry.value:type_name -> agentio.config.v1.TargetReference
+	69, // [69:69] is the sub-list for method output_type
+	69, // [69:69] is the sub-list for method input_type
+	69, // [69:69] is the sub-list for extension type_name
+	69, // [69:69] is the sub-list for extension extendee
+	0,  // [0:69] is the sub-list for field type_name
 }
 
 func init() { file_api_config_v1_agentioconfig_proto_init() }

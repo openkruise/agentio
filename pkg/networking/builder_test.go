@@ -199,7 +199,9 @@ func TestBuildProducesProductionGatewayGraph(t *testing.T) {
 	if len(tlsRoute.GetVirtualHosts()) != 2 || tlsRoute.GetVirtualHosts()[0].GetDomains()[0] != "api.example.com" {
 		t.Fatalf("TLS route virtual hosts = %+v", tlsRoute.GetVirtualHosts())
 	}
-	if got := tlsRoute.GetVirtualHosts()[0].GetRoutes()[1].GetRoute().GetTimeout().AsDuration(); got != 4*time.Second {
+	if got := ordinaryRoutes(tlsRoute.GetVirtualHosts()[0])[1].GetRoute().
+		GetTimeout().
+		AsDuration(); got != 4*time.Second {
 		t.Fatalf("route override timeout = %s", got)
 	}
 
@@ -316,7 +318,14 @@ func TestBuildInstallsTelemetryOnForwardAndConnectTerminationPaths(t *testing.T)
 			filters[0] != "envoy.filters.http.dynamic_modules" {
 			t.Fatalf("%s HTTP telemetry = %v", listenerName, hcm)
 		}
-		if listenerName == MainForward && slices.Index(filters, connectProxyTLSIdentityFilter) != routerIndex-2 {
+		if listenerName == MainForward &&
+			slices.Index(
+				filters,
+				connectProxyTLSIdentityFilter,
+			) != slices.Index(
+				filters,
+				"agentio.egress_authorization",
+			)-1 {
 			t.Fatal("proxy TLS identity must precede authorization")
 		}
 	}
@@ -704,7 +713,7 @@ func TestBuildSupportsDeployedSandboxConnectPatch(t *testing.T) {
 		model.RouteType,
 		func() *routev3.RouteConfiguration { return &routev3.RouteConfiguration{} },
 	)
-	got := routes[HTTPForwardProxy].GetVirtualHosts()[0].GetRoutes()
+	got := ordinaryRoutes(routes[HTTPForwardProxy].GetVirtualHosts()[0])
 	if len(got) != 3 || got[0].GetName() != "sandbox-connect" || got[1].GetName() != "sandbox-connect" ||
 		got[2].GetName() != "default" {
 		t.Fatalf("HTTP DFP routes = %+v", got)

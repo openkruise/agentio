@@ -217,7 +217,7 @@ data:
 					return err
 				}
 				for _, failure := range snapshot.Failures {
-					if failure.Key == "Gateway/"+namespace+"/egress-gateway" &&
+					if failure.Key == "GatewayUpstreamTrust/"+namespace+"/egress-gateway" &&
 						strings.Contains(
 							failure.Message,
 							"upstream-tls-ca",

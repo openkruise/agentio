@@ -212,20 +212,127 @@ func (b *resourceBuilder) buildRoutes(gateway *configv1.EgressGateway) ([]*route
 	return []*routev3.RouteConfiguration{connect, http, tls}, nil
 }
 
+// Forward routes inherit the host's timeouts. They have no retries because a
+// retry must not establish a second tunnel for the same request.
+func proxyRoutes(fallback *routev3.RouteAction, terminatedTLS bool) []*routev3.Route {
+	exact := func(value string) *matcherv3.StringMatcher {
+		return &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: value}}
+	}
+	nonempty := &matcherv3.ValueMatcher{MatchPattern: &matcherv3.ValueMatcher_StringMatch{
+		StringMatch: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_SafeRegex{
+			SafeRegex: &matcherv3.RegexMatcher{Regex: ".+"},
+		}},
+	}}
+	var routes []*routev3.Route
+	for _, hop := range []struct {
+		origin       string
+		proxy        string
+		cluster      string
+		requestState *anypb.Any
+	}{
+		{"https", "http", UpstreamProxyTunnel, proxyTunnelRequestState},
+		{"https", "https", UpstreamProxyTunnel, proxyTunnelRequestState},
+		{"http", "http", UpstreamProxyHTTP, nil},
+		{"http", "https", UpstreamProxyHTTPS, proxyHTTPSRequestState},
+	} {
+		if (hop.origin == "https") != terminatedTLS {
+			continue
+		}
+		scheme := &matcherv3.ValueMatcher{
+			MatchPattern: &matcherv3.ValueMatcher_StringMatch{StringMatch: exact(hop.proxy)},
+		}
+		match := &routev3.RouteMatch{
+			PathSpecifier: &routev3.RouteMatch_Prefix{Prefix: "/"},
+			DynamicMetadata: []*matcherv3.MetadataMatcher{proxyMetadataMatch("scheme", scheme),
+				proxyMetadataMatch("address", nonempty), proxyMetadataMatch("origin_authority", nonempty)},
+		}
+		if !terminatedTLS {
+			match.Headers = []*routev3.HeaderMatcher{{
+				Name:                 ":scheme",
+				HeaderMatchSpecifier: &routev3.HeaderMatcher_StringMatch{StringMatch: exact(hop.origin)},
+			}}
+		}
+		if hop.proxy == "https" {
+			match.DynamicMetadata = append(match.DynamicMetadata, proxyMetadataMatch("server_name", nonempty))
+		}
+		action := &routev3.RouteAction{
+			ClusterSpecifier:  &routev3.RouteAction_Cluster{Cluster: hop.cluster},
+			Timeout:           fallback.Timeout,
+			MaxGrpcTimeout:    fallback.MaxGrpcTimeout,
+			MaxStreamDuration: fallback.MaxStreamDuration,
+		}
+		if hop.origin == "http" {
+			action.HostRewriteSpecifier = &routev3.RouteAction_HostRewrite{
+				HostRewrite: "%DYNAMIC_METADATA(agentio.proxy:origin_authority)%",
+			}
+		}
+		r := &routev3.Route{
+			Name:                   "proxy-" + hop.origin + "-via-" + hop.proxy,
+			Match:                  match,
+			Action:                 &routev3.Route_Route{Route: action},
+			RequestHeadersToRemove: []string{"proxy-authorization", "proxy-connection"},
+		}
+		if hop.requestState != nil {
+			r.TypedPerFilterConfig = map[string]*anypb.Any{
+				proxyUpstreamStateFilterName: hop.requestState,
+			}
+		}
+		routes = append(routes, r)
+	}
+	// A partial verdict from the primary processor must not fall through to a direct route.
+	present := &matcherv3.ValueMatcher{MatchPattern: &matcherv3.ValueMatcher_PresentMatch{PresentMatch: true}}
+	for _, key := range []string{"scheme", "address"} {
+		routes = append(routes, &routev3.Route{
+			Name: "invalid-proxy",
+			Match: &routev3.RouteMatch{
+				PathSpecifier:   &routev3.RouteMatch_Prefix{Prefix: "/"},
+				DynamicMetadata: []*matcherv3.MetadataMatcher{proxyMetadataMatch(key, present)},
+			},
+			Action: &routev3.Route_DirectResponse{DirectResponse: &routev3.DirectResponseAction{Status: 503}},
+		})
+	}
+	return routes
+}
+
+func proxyMetadataMatch(key string, value *matcherv3.ValueMatcher) *matcherv3.MetadataMatcher {
+	return &matcherv3.MetadataMatcher{
+		Filter: "agentio.proxy",
+		Path: []*matcherv3.MetadataMatcher_PathSegment{
+			{Segment: &matcherv3.MetadataMatcher_PathSegment_Key{Key: key}},
+		},
+		Value: value,
+	}
+}
+
 func (b *resourceBuilder) buildForwardRoute(name string, gateway *configv1.EgressGateway) *routev3.RouteConfiguration {
 	result := &routev3.RouteConfiguration{
 		Name:                     name,
 		ValidateClusters:         wrapperspb.Bool(false),
 		IgnorePortInHostMatching: true,
 	}
+	terminatedTLS := name == TLSConnectOriginate
+	connectCluster, defaultPort := PassthroughCluster, uint32(80)
+	if terminatedTLS {
+		connectCluster, defaultPort = TLSProxyOriginate, 443
+	}
 	if !b.legacyGateway {
-		defaultPort := uint32(80)
-		if name == TLSConnectOriginate {
-			defaultPort = 443
-		}
 		result.TypedPerFilterConfig = map[string]*anypb.Any{
 			"agentio.egress_authorization": b.egressAuthorizationRouteConfig(tcpDynamicForward, defaultPort),
 		}
+	}
+	routesForHost := func(settings *configv1.HttpRouteSettings) []*routev3.Route {
+		forward := forwardRoute(name, settings)
+		connect := forwardProxyConnectRoute(connectCluster)
+		if b.legacyGateway {
+			return []*routev3.Route{connect, forward}
+		}
+		if !terminatedTLS {
+			forward.GetRoute().ClusterSpecifier = &routev3.RouteAction_Cluster{Cluster: PassthroughCluster}
+			connect.TypedPerFilterConfig = map[string]*anypb.Any{
+				"agentio.egress_authorization": b.egressAuthorizationRouteConfig(tcpOriginalDst, defaultPort),
+			}
+		}
+		return append(proxyRoutes(forward.GetRoute(), terminatedTLS), connect, forward)
 	}
 	settings := gateway.GetHttp().GetRouting()
 	defaultSettings := settings.GetFallback()
@@ -244,32 +351,14 @@ func (b *resourceBuilder) buildForwardRoute(name string, gateway *configv1.Egres
 		result.VirtualHosts = append(result.VirtualHosts, &routev3.VirtualHost{
 			Name:    fmt.Sprintf("sandbox|override|%d", index),
 			Domains: domains,
-			Routes:  []*routev3.Route{forwardRoute(name, override.GetSettings())},
+			Routes:  routesForHost(override.GetSettings()),
 		})
 	}
 	result.VirtualHosts = append(result.VirtualHosts, &routev3.VirtualHost{
 		Name:    "sandbox|default|0",
 		Domains: []string{"*"},
-		Routes:  []*routev3.Route{forwardRoute(name, defaultSettings)},
+		Routes:  routesForHost(defaultSettings),
 	})
-	connectCluster := PassthroughCluster
-	if name == TLSConnectOriginate {
-		connectCluster = TLSProxyOriginate
-	}
-	for _, virtualHost := range result.VirtualHosts {
-		if !b.legacyGateway && name == HTTPForwardProxy {
-			for _, route := range virtualHost.Routes {
-				route.GetRoute().ClusterSpecifier = &routev3.RouteAction_Cluster{Cluster: PassthroughCluster}
-			}
-		}
-		connect := forwardProxyConnectRoute(connectCluster)
-		if !b.legacyGateway && name != TLSConnectOriginate {
-			connect.TypedPerFilterConfig = map[string]*anypb.Any{
-				"agentio.egress_authorization": b.egressAuthorizationRouteConfig(tcpOriginalDst, 80),
-			}
-		}
-		virtualHost.Routes = append([]*routev3.Route{connect}, virtualHost.Routes...)
-	}
 	return result
 }
 

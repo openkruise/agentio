@@ -1,23 +1,23 @@
 // Copyright 2026 The Kruise Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{destination, dns, tcp::Prefix};
+use crate::{
+    PROXY_ENDPOINT_KEY,
+    destination::{self, PIN_KEY, Target, UPSTREAM_KEY, target},
+    dns,
+    tcp::Prefix,
+};
 use envoy_proxy_dynamic_modules_rust_sdk::{
     EnvoyHttpFilter, EnvoyHttpFilterConfig, EnvoyHttpFilterScheduler, HttpFilter, HttpFilterConfig,
     abi::envoy_dynamic_module_type_on_http_filter_request_headers_status as Status,
     envoy_log_error,
 };
 use serde::Deserialize;
-use std::{
-    cell::RefCell,
-    net::{IpAddr, SocketAddr},
-    sync::Arc,
-};
+use std::{cell::RefCell, net::SocketAddr, sync::Arc};
 
 pub const FILTER_NAME: &str = "envoy_agentio_egress_authorization";
 const SNI_KEY: &[u8] = b"agentio.tls.outer_sni";
 const ORIGINAL_KEY: &[u8] = b"envoy.filters.listener.original_dst.local_ip";
-use crate::destination::{PIN_KEY, UPSTREAM_KEY};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -98,49 +98,6 @@ fn reject(envoy: &mut impl EnvoyHttpFilter, status: u32, reason: &str) -> Status
     Status::StopIteration
 }
 
-#[derive(Debug, PartialEq)]
-enum Target {
-    Address(SocketAddr),
-    Hostname(String, u16),
-}
-
-// Embedded ports override the fallback, matching DFP's host normalization.
-fn target(value: &str, fallback: u16) -> Result<Target, &'static str> {
-    if let Ok(ip) = value.parse::<IpAddr>() {
-        return Ok(Target::Address(SocketAddr::new(ip, fallback)));
-    }
-    if let Ok(addr) = value.parse::<SocketAddr>() {
-        if addr.port() == 0 {
-            return Err("zero port");
-        }
-        return Ok(Target::Address(addr));
-    }
-    if let Some(ip) = value.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        return ip
-            .parse::<std::net::Ipv6Addr>()
-            .map(|ip| Target::Address(SocketAddr::new(ip.into(), fallback)))
-            .map_err(|_| "invalid IPv6 address");
-    }
-    let (host, port) = match value.rsplit_once(':') {
-        Some((host, port)) => (
-            host,
-            port.parse::<u16>()
-                .ok()
-                .filter(|p| *p > 0)
-                .ok_or("invalid port")?,
-        ),
-        None => (value, fallback),
-    };
-    if host.is_empty()
-        || host
-            .bytes()
-            .any(|b| !b.is_ascii_alphanumeric() && !b"-._".contains(&b))
-    {
-        return Err("invalid hostname");
-    }
-    Ok(Target::Hostname(host.into(), port))
-}
-
 impl Filter {
     fn authorize(
         envoy: &mut impl EnvoyHttpFilter,
@@ -175,6 +132,11 @@ impl RouteConfig {
             return Ok(Target::Address(addr));
         }
 
+        if let Some(endpoint) = envoy.get_filter_state_bytes(PROXY_ENDPOINT_KEY) {
+            let endpoint =
+                std::str::from_utf8(endpoint.as_slice()).map_err(|_| "invalid proxy endpoint")?;
+            return target(endpoint, 0);
+        }
         if let Some(value) = envoy.get_filter_state_bytes(UPSTREAM_KEY) {
             let addr: SocketAddr = std::str::from_utf8(value.as_slice())
                 .map_err(|_| "invalid upstream address")?
@@ -409,20 +371,32 @@ mod tests {
     }
 
     #[test]
-    fn explicit_endpoint_overrides_authority_and_default_port() {
-        let mut envoy = MockEnvoyHttpFilter::new();
-        envoy
-            .expect_get_filter_state_bytes()
-            .withf(|key| key == UPSTREAM_KEY)
-            .returning(|_| Some(EnvoyBuffer::new(b"127.0.0.1:8443")));
-        let route = new_route_config(FILTER_NAME, br#"{"mode":"DYNAMIC_FORWARD"}"#).unwrap();
-        assert_eq!(
-            route
-                .downcast_ref::<Arc<RouteConfig>>()
-                .unwrap()
-                .target(&envoy),
-            Ok(Target::Address("127.0.0.1:8443".parse().unwrap()))
-        );
+    fn proxy_endpoint_overrides_the_numeric_upstream() {
+        let config = new_route_config(FILTER_NAME, br#"{"mode":"DYNAMIC_FORWARD"}"#).unwrap();
+        let route = config.downcast_ref::<Arc<RouteConfig>>().unwrap();
+        for (proxy, upstream, expected) in [
+            (
+                Some("proxy.test:3128"),
+                "192.0.2.1:8443",
+                Ok(Target::Hostname("proxy.test".into(), 3128)),
+            ),
+            (
+                None,
+                "192.0.2.1:8443",
+                Ok(Target::Address("192.0.2.1:8443".parse().unwrap())),
+            ),
+            (None, "origin.test:8443", Err("invalid upstream address")),
+        ] {
+            let mut envoy = MockEnvoyHttpFilter::new();
+            envoy
+                .expect_get_filter_state_bytes()
+                .returning(move |key| match key {
+                    PROXY_ENDPOINT_KEY => proxy.map(|value| EnvoyBuffer::new(value.as_bytes())),
+                    UPSTREAM_KEY => Some(EnvoyBuffer::new(upstream.as_bytes())),
+                    _ => panic!("unexpected filter state"),
+                });
+            assert_eq!(route.target(&envoy), expected);
+        }
     }
 
     #[test]
@@ -447,7 +421,7 @@ mod tests {
         let mut envoy = MockEnvoyHttpFilter::new();
         envoy
             .expect_get_filter_state_bytes()
-            .withf(|key| key == UPSTREAM_KEY)
+            .withf(|key| key == PROXY_ENDPOINT_KEY || key == UPSTREAM_KEY)
             .returning(|_| None);
         envoy
             .expect_get_filter_state_typed()
@@ -491,7 +465,7 @@ mod tests {
             ("192.0.2.1:8080", "192.0.2.1", 8080),
             ("192.0.2.1", "192.0.2.1", 443),
         ] {
-            let expected = match host.parse::<IpAddr>() {
+            let expected = match host.parse::<std::net::IpAddr>() {
                 Ok(ip) => Target::Address(SocketAddr::new(ip, port)),
                 Err(_) => Target::Hostname(host.into(), port),
             };

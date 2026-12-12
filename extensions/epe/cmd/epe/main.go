@@ -414,7 +414,12 @@ func run() error {
 
 	// Assemble the ext-proc gRPC server around the shared filter chain built
 	// above.
-	resolve := securityprofile.NewResolver(matcher, registrations, auditRouter, authorize)
+	resolve := securityprofile.NewResolver(
+		matcher,
+		registrations,
+		auditRouter,
+		authorize,
+	)
 	extProcServer := runserver.New(runserver.Config{
 		GrpcPort:                    *grpcPort,
 		PluginBudget:                *pluginBudget,

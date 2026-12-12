@@ -37,8 +37,7 @@ func NewAggregate(client *dns.Client) *Aggregate {
 	return &Aggregate{client: client}
 }
 
-// Authorize applies the request-bound policy and pins a surviving address. Selection is random within the first
-// surviving candidate's address family; explicit and original targets stay fixed.
+// Authorize validates proxied requests and pins direct destinations.
 func (a *Aggregate) Authorize(
 	ctx context.Context,
 	stream *filter.Stream,
@@ -48,6 +47,11 @@ func (a *Aggregate) Authorize(
 	}
 	if stream == nil {
 		return nil, nil, fmt.Errorf("request stream is required")
+	}
+	if stream.Proxy != nil {
+		// TCP rules do not apply to a trusted proxy, including on final recheck.
+		// Envoy resolves the proxy and enforces the gateway's mandatory CIDRs.
+		return nil, nil, validateProxyOrigin(&stream.Request)
 	}
 	candidates, err := a.Candidates(ctx, stream)
 	if err != nil {
@@ -68,6 +72,7 @@ func (a *Aggregate) Authorize(
 			return denied()
 		}
 	}
+
 	selected := selectRandomCandidate(candidates)
 	stream.Info.RecordAuthorizedDestination(selected)
 	if stream.Upstream != nil {
@@ -76,7 +81,7 @@ func (a *Aggregate) Authorize(
 	return &filter.UpstreamTarget{Address: &selected}, nil, nil
 }
 
-// Candidates resolves the current target without invoking the request-bound policy.
+// Candidates resolves a direct destination for TCP policy.
 func (a *Aggregate) Candidates(ctx context.Context, stream *filter.Stream) ([]netip.AddrPort, error) {
 	return resolveCandidates(ctx, a.client, stream)
 }
@@ -112,6 +117,9 @@ func resolveCandidates(
 	client *dns.Client,
 	stream *filter.Stream,
 ) ([]netip.AddrPort, error) {
+	if stream == nil {
+		return nil, fmt.Errorf("request stream is required")
+	}
 	if stream.Upstream != nil {
 		if err := (&filter.RouteMutation{Upstream: stream.Upstream}).Validate(); err != nil {
 			return nil, fmt.Errorf("egressauthz upstream: %w", err)

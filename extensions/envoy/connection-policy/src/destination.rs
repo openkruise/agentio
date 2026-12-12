@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::tcp::Prefix;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 pub const UPSTREAM_KEY: &[u8] = b"agentio.route.upstream";
 pub const PIN_KEY: &[u8] = b"envoy.network.transport_socket.original_dst_address";
@@ -15,6 +15,51 @@ pub fn select(
     candidates.into_iter().find(|target| {
         !denied.iter().any(|prefix| prefix.contains(target.ip())) && permits(*target)
     })
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Target {
+    Address(SocketAddr),
+    Hostname(String, u16),
+}
+
+// Embedded ports override the fallback, matching DFP's host normalization.
+pub fn target(value: &str, fallback: u16) -> Result<Target, &'static str> {
+    if let Ok(addr) = value.parse::<SocketAddr>() {
+        if addr.port() == 0 {
+            return Err("zero port");
+        }
+        return Ok(Target::Address(addr));
+    }
+    let unbracketed = value
+        .strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'))
+        .unwrap_or(value);
+    if let Ok(ip) = unbracketed.parse::<IpAddr>() {
+        if fallback == 0 {
+            return Err("explicit port required");
+        }
+        return Ok(Target::Address(SocketAddr::new(ip, fallback)));
+    }
+    let (host, port) = match value.rsplit_once(':') {
+        Some((host, port)) => (
+            host,
+            port.parse::<u16>()
+                .ok()
+                .filter(|p| *p > 0)
+                .ok_or("invalid port")?,
+        ),
+        None if fallback > 0 => (value, fallback),
+        None => return Err("explicit port required"),
+    };
+    if host.is_empty()
+        || host
+            .bytes()
+            .any(|b| !b.is_ascii_alphanumeric() && !b"-._".contains(&b))
+    {
+        return Err("invalid hostname");
+    }
+    Ok(Target::Hostname(host.into(), port))
 }
 
 #[cfg(test)]
