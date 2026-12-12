@@ -40,6 +40,7 @@ const DenialReasonFilterStateKey = model.FilterStateDenialReason
 // can differ (for example, an explicit proxy CONNECT target). Envoy disables CEL
 // string() conversion by default, but its CEL formatter prints bytes directly.
 var defaultAccessLogLabels = map[string]string{
+	"logger":                         "access",
 	"scheme":                         "%REQ(:SCHEME)%",
 	"original_destination":           "%DOWNSTREAM_LOCAL_ADDRESS%",
 	"upstream_host":                  "%UPSTREAM_HOST%",

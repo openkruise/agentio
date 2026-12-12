@@ -80,6 +80,7 @@ func TestDefaultProviders(t *testing.T) {
 		}
 		fields := fileLog.GetLogFormat().GetJsonFormat().GetFields()
 		want := map[string]string{
+			"logger":                         "access",
 			"scheme":                         "%REQ(:SCHEME)%",
 			"original_destination":           "%DOWNSTREAM_LOCAL_ADDRESS%",
 			"upstream_host":                  "%UPSTREAM_HOST%",
