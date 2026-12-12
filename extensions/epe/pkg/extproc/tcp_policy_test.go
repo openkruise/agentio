@@ -16,7 +16,6 @@ package extproc
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -24,8 +23,6 @@ import (
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
-
-	securityv1 "github.com/openkruise/agentio/api/security/v1"
 
 	agents "github.com/openkruise/agents-api/agents/v1alpha1"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -40,112 +37,102 @@ import (
 	proxyfilter "github.com/openkruise/agentio/extensions/epe/pkg/filters/proxy"
 	"github.com/openkruise/agentio/extensions/epe/pkg/policy/profilestore"
 	"github.com/openkruise/agentio/extensions/epe/pkg/policy/securityprofile"
-	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 	"github.com/openkruise/agentio/pkg/dns"
-	"github.com/openkruise/agentio/pkg/model"
-	"github.com/openkruise/agentio/pkg/policy"
 )
 
-type fixedProxyProfiles []*securityprofile.Profile
-
-func (p fixedProxyProfiles) ResolveProfiles(context.Context, subject.Subject) ([]*securityprofile.Profile, error) {
-	return p, nil
-}
-
-func TestSecurityProfileTCPRulesCheckProxyRequestOrigin(t *testing.T) {
+func TestProxySkipsTCPRulesButContinuesHTTPPolicy(t *testing.T) {
 	regs, err := filter.Build(proxyfilter.Definition(), block.Definition())
 	if err != nil {
 		t.Fatal(err)
 	}
-	lower, err := securityprofile.FromXDS(&securityv1.SecurityProfile{
-		Name:      "lower-block",
-		Namespace: "ns",
-		Uid:       "lower-block",
-		PolicyJson: []byte(
-			`{"rules":[{"name":"block","match":[{"domains":["*"]}],"actions":{"block":{"statusCode":451}}}]}`,
-		),
-	}, "", regs)
-	if err != nil {
-		t.Fatal(err)
+	tcp := func(action agents.TCPActionType, cidr string) []agents.TCPRule {
+		return []agents.TCPRule{{Name: "target", Action: action, Match: []agents.TCPMatch{{CIDRs: []string{cidr}}}}}
 	}
-	for _, originAllowed := range []bool{true, false} {
-		t.Run(fmt.Sprint(originAllowed), func(t *testing.T) {
-			proxyAction, originAction := agents.TCPActionAllow, agents.TCPActionDeny
-			if originAllowed {
-				proxyAction, originAction = originAction, proxyAction
+	denyAll := tcp(agents.TCPActionDeny, "0.0.0.0/0")
+	for _, tc := range []struct {
+		name       string
+		prior      []agents.TCPRule
+		current    []agents.TCPRule
+		laterBlock bool
+		status     int
+	}{
+		{name: "current and later TCP deny", current: denyAll},
+		{name: "earlier unmatched TCP deny is not reapplied to proxy", prior: tcp(agents.TCPActionDeny, "192.0.2.0/24")},
+		{name: "earlier terminal TCP deny stands", prior: denyAll, status: 403},
+		{
+			name:       "TCP allow cannot bypass later HTTP block",
+			current:    tcp(agents.TCPActionAllow, "0.0.0.0/0"),
+			laterBlock: true,
+			status:     451,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := profilestore.MakeFakeStore(regs...)
+			add := func(name string, priority int32, rules []agents.SecurityRule, targets []agents.TCPRule) {
+				store.ProfileSet(&agents.SecurityProfile{
+					ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns"},
+					Spec:       agents.SecurityProfileSpec{Priority: &priority, Rules: rules, TCPRules: targets},
+				})
 			}
-			spec := agents.SecurityProfileSpec{
-				Rules: []agents.SecurityRule{{
-					Name:    "proxy",
-					Match:   []agents.RuleMatch{{Domains: []string{"203.0.113.10"}}},
-					Actions: agents.SecurityRuleActions{Proxy: &agents.ProxyAction{URL: "http://192.0.2.20:8080"}},
-				}},
-				TCPRules: []agents.TCPRule{
-					{
-						Name:   "origin",
-						Action: originAction,
-						Match:  []agents.TCPMatch{{CIDRs: []string{"203.0.113.10/32"}, Ports: []int32{80}}},
-					},
-					{
-						Name:   "proxy",
-						Action: proxyAction,
-						Match:  []agents.TCPMatch{{CIDRs: []string{"192.0.2.20/32"}, Ports: []int32{8080}}},
-					},
-				},
+			if tc.prior != nil {
+				add("prior", 100, nil, tc.prior)
 			}
-			policyJSON, err := json.Marshal(model.HTTPPolicyFor(&spec))
-			if err != nil {
-				t.Fatal(err)
+			match := []agents.RuleMatch{{Domains: []string{"origin.invalid"}}}
+			add("proxy", 200, []agents.SecurityRule{{
+				Name:    "proxy",
+				Match:   match,
+				Actions: agents.SecurityRuleActions{Proxy: &agents.ProxyAction{URL: "https://proxy.example:8443"}},
+			}}, tc.current)
+			var later []agents.SecurityRule
+			if tc.laterBlock {
+				later = []agents.SecurityRule{{
+					Name:    "block",
+					Match:   match,
+					Actions: agents.SecurityRuleActions{Block: &agents.BlockAction{StatusCode: 451}},
+				}}
 			}
-			profile := securityv1.SecurityProfile{
-				Name:       "profile",
-				Namespace:  "ns",
-				Uid:        "proxy-profile",
-				PolicyJson: policyJSON,
-			}
-			profile.TcpPolicy, err = policy.CompileTCPRules(spec.TCPRules)
-			if err != nil {
-				t.Fatal(err)
-			}
-			compiled, err := securityprofile.FromXDS(&profile, "", regs)
-			if err != nil {
-				t.Fatal(err)
-			}
-			targets := egressauthz.NewAggregate(dns.NewClient(nil, 0))
+			add("later", 300, later, denyAll)
+			lookup := dns.LookupFunc(func(_ context.Context, host string, _ dns.Family) (dns.LookupResult, error) {
+				t.Errorf("unexpected EPE lookup for %q", host)
+				return dns.LookupResult{}, dns.ErrNoAddresses
+			})
+			targets := egressauthz.NewAggregate(dns.NewClient(lookup, 0))
 			server := NewServer(ServerDeps{
 				Registrations:    regs,
-				Resolve:          securityprofile.NewResolver(fixedProxyProfiles{compiled, lower}, regs, nil, targets),
+				Resolve:          securityprofile.NewResolver(store, regs, nil, targets),
 				AuthorizeRequest: targets.Authorize,
 			})
-			headers := makeRequestHeaders("203.0.113.10", "/", "GET")
+			headers := makeRequestHeaders("origin.invalid", "/", "GET")
 			headers.Headers.Headers = append(
 				headers.Headers.Headers,
-				&corev3.HeaderValue{Key: ":scheme", RawValue: []byte("http")},
+				&corev3.HeaderValue{Key: ":scheme", RawValue: []byte("https")},
 			)
 			attrs := makeAttrsWithLabels("ns", "pod", "")
 			fields := attrs[attributes.ExtProcAttrsKey].Fields
 			fields[attributes.FilterStateWorkloadUID] = structpb.NewStringValue("workload")
-			fields[attributes.AttrDestinationAddress] = structpb.NewStringValue("203.0.113.10:80")
-			state := newStreamState()
-			responses, err := server.HandleRequestHeaders(t.Context(), headers, attrs, state)
+			// A ServiceEntry fixes the direct target before proxy selection.
+			fields[attributes.FilterStateRouteUpstream] = structpb.NewStringValue("10.0.0.1:443")
+			responses, err := server.HandleRequestHeaders(t.Context(), headers, attrs, newStreamState())
 			if err != nil {
 				t.Fatal(err)
 			}
 			response := responses[0]
-			if !originAllowed {
-				if got := response.GetImmediateResponse().GetDetails(); got != "epe_egress_denied" {
-					t.Fatalf("expected origin denial: %v (evaluation error: %s)", response, state.stream.Info.Error)
+			status := int(response.GetImmediateResponse().GetStatus().GetCode())
+			if status != tc.status || responseUpstream(response) != nil {
+				t.Fatalf("unexpected response: %v", response)
+			}
+			if tc.status != 0 {
+				if response.GetDynamicMetadata() != nil {
+					t.Fatal("denial published routing metadata")
 				}
 				return
 			}
-			proxyFields := response.GetDynamicMetadata().GetFields()["agentio.proxy"].GetStructValue().GetFields()
-			if proxyFields["address"].GetStringValue() != "192.0.2.20:8080" {
-				t.Fatalf(
-					"unexpected proxy metadata: %v (%v, evaluation error: %s)",
-					proxyFields,
-					response,
-					state.stream.Info.Error,
-				)
+			proxy := response.GetDynamicMetadata().GetFields()["agentio.proxy"].GetStructValue().GetFields()
+			if proxy["address"].GetStringValue() != "proxy.example:8443" ||
+				proxy["origin_authority"].GetStringValue() != "origin.invalid:443" ||
+				proxy["sni"].GetStringValue() != "proxy.example" ||
+				proxy["server_name"].GetStringValue() != "proxy.example" {
+				t.Fatalf("unexpected proxy metadata: %v", proxy)
 			}
 		})
 	}

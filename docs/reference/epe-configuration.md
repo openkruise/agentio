@@ -86,16 +86,18 @@ Unavailable policies and missing or incomplete workload identity fail closed. `-
 
 Helm registers the managed EPE identity automatically; external deployments must register their identities explicitly in `AgentioConfig.trustedEPEIdentities`. See [Trusted EPE identities](agentio-configuration.md#trusted-epe-identities). Set `--domain` to the Kubernetes cluster DNS suffix used in the default node ID; `--xds-node-id` overrides the full ID.
 
-EPE no longer accepts `--enable-egressauthz` or `--enable-xds-egressauthz`; remove these arguments when upgrading. EPE destination resolution and selection always apply; mandatory destination restrictions run in the gateway. EPE must be able to resolve the destination names previously resolved by the gateway; DNS failure rejects the request.
+EPE no longer accepts `--enable-egressauthz` or `--enable-xds-egressauthz`. Remove these arguments when upgrading. EPE resolves direct destinations and rejects requests when required DNS lookups fail. The gateway enforces mandatory destination restrictions.
 
 Keep gateway request header processing at `SEND` and `failureModeAllow: false`, and upgrade gateway and EPE together so the gateway consumes the pinned IP. EPE evaluates HTTP and terminated HTTPS requests. Gateway destination restrictions also apply to TCP/TLS forwarding and requests that bypass EPE.
 
 On community gateways, primary EPE resolves HTTP policy for each request and
 holds that policy through request processing. For allowed requests that select
-a proxy, EPE publishes the upstream proxy scheme, host and port, and the
-authorized origin authority. For an HTTPS proxy it also supplies the certificate
-verification name and, for DNS names, SNI. Envoy resolves and checks the proxy
-address before dialing. The ext_proc provider's
+a proxy, EPE preserves the origin authority for the proxy to resolve.
+Once a rule selects a configured proxy, EPE skips `tcpRules` and sends
+the configured proxy host and port in `agentio.proxy.address`. Envoy resolves
+the proxy and enforces gateway CIDR restrictions before dialing.
+For HTTPS proxies the configured hostname still
+provides the verification name and SNI. The ext_proc provider's
 failure mode governs what happens when an EPE call fails.
 
 EPE validates the shape of TLS passthrough rules. The gateway evaluates those

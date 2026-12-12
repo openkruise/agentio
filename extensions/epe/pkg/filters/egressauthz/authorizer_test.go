@@ -17,7 +17,6 @@ package egressauthz
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/netip"
 	"slices"
 	"testing"
@@ -30,50 +29,43 @@ import (
 
 type authorizerFunc func(context.Context, *filter.Stream, []netip.AddrPort) ([]netip.AddrPort, error)
 
-func TestProxyAuthorizationChecksOnlyTheOrigin(t *testing.T) {
-	origin := netip.MustParseAddrPort("203.0.113.10:443")
-	client := dns.NewClient(
-		dns.LookupFunc(func(_ context.Context, host string, _ dns.Family) (dns.LookupResult, error) {
-			switch host {
-			case "origin.example":
-				return dns.LookupResult{Addresses: []netip.Addr{origin.Addr()}}, nil
-			default:
-				return dns.LookupResult{}, fmt.Errorf("unexpected DNS lookup for %q", host)
-			}
-		}),
-		0,
-	)
-	a := NewAggregate(client)
-	override := netip.MustParseAddrPort("10.0.0.1:8443")
+func TestProxyWithoutTCPStillValidatesOrigin(t *testing.T) {
+	a := NewAggregate(nil)
+	for _, host := range []string{"", "bad/name", "fe80::1%lo0", "999.999.999.999"} {
+		stream := &filter.Stream{
+			RequestContext: filter.RequestContext{
+				Request: httpreq.HTTPRequest{Scheme: "https", Host: host, Port: 443},
+			},
+			StreamRuntime: filter.StreamRuntime{
+				Proxy: &filter.ProxySelection{Endpoint: upstreamproxy.Endpoint{Host: "proxy.example", Port: 8080}},
+			},
+		}
+		if _, _, err := a.Authorize(t.Context(), stream); err == nil {
+			t.Errorf("accepted invalid origin %q", host)
+		}
+	}
+}
+
+func TestTrustedProxySkipsFinalDestinationAuthorization(t *testing.T) {
 	stream := &filter.Stream{
 		RequestContext: filter.RequestContext{
-			Request: httpreq.HTTPRequest{Scheme: "https", Host: "origin.example", Port: 443, Method: "GET"},
+			Request: httpreq.HTTPRequest{Scheme: "https", Host: "origin.invalid", Port: 443},
+			Policies: filter.PolicySnapshot{
+				DestinationAuthorizer: authorizerFunc(
+					func(context.Context, *filter.Stream, []netip.AddrPort) ([]netip.AddrPort, error) {
+						t.Fatal("unexpected TCP authorization for a configured proxy")
+						return nil, nil
+					},
+				),
+			},
 		},
 		StreamRuntime: filter.StreamRuntime{
-			Proxy:    &filter.ProxySelection{Endpoint: upstreamproxy.Endpoint{Host: "proxy.example", Port: 8080}},
-			Upstream: &filter.UpstreamTarget{Address: &override},
+			Proxy: &filter.ProxySelection{Endpoint: upstreamproxy.Endpoint{Host: "192.0.2.20", Port: 8080}},
 		},
 	}
-	stream.Policies.DestinationAuthorizer = authorizerFunc(
-		func(_ context.Context, _ *filter.Stream, candidates []netip.AddrPort) ([]netip.AddrPort, error) {
-			if !slices.Equal(candidates, []netip.AddrPort{origin}) {
-				t.Fatalf("authorized %v instead of %v", candidates, origin)
-			}
-			return candidates, nil
-		},
-	)
-	target, reply, err := a.Authorize(t.Context(), stream)
+	target, reply, err := NewAggregate(nil).Authorize(t.Context(), stream)
 	if err != nil || reply != nil || target != nil {
-		t.Fatalf("unexpected proxy dial target: %v %v %v", target, reply, err)
-	}
-	stream.Policies.DestinationAuthorizer = authorizerFunc(
-		func(context.Context, *filter.Stream, []netip.AddrPort) ([]netip.AddrPort, error) {
-			return nil, nil
-		},
-	)
-	target, reply, err = a.Authorize(t.Context(), stream)
-	if err != nil || reply == nil || reply.Status != 403 || target != nil {
-		t.Fatalf("denied origin accepted: %v %v %v", target, reply, err)
+		t.Fatalf("trusted proxy: target=%v reply=%v err=%v", target, reply, err)
 	}
 }
 

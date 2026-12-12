@@ -92,10 +92,9 @@ business paths, queries, and fragments are forbidden; a root slash is accepted.
 
 For HTTP and terminated HTTPS, EPE resolves the current request policy from its
 configured source. For allowed requests that select a proxy, EPE sends the
-proxy scheme, host and port, and the authorized origin authority in dynamic
-metadata. Envoy resolves, checks and pins the proxy's dial address for
-forwarding. Policy changes can take effect on
-later requests over the same connection.
+proxy scheme, dial address and final request authority in dynamic
+metadata. Envoy checks the proxy address before forwarding.
+Policy changes can take effect on later requests over the same connection.
 
 Porter supplies the connection-level SNI and TCP policy. TLS traffic reaches
 HTTP proxy rules only after TLS termination. A TLS passthrough rule may select
@@ -117,15 +116,21 @@ plus any CAs in the gateway's [`proxyTrustBundle`](agentio-configuration.md#http
 Origin TLS uses the gateway's `upstreamTrustBundle`. Route traffic that requires
 a proxy through native gateways during a mixed-version rollout.
 
-TCP rules for HTTP proxy requests check the origin at each reached checkpoint
-in profile order. TLS passthrough proxy rules use the original destination
-during SNI policy evaluation. Gateway CIDR restrictions apply to the proxy's
-actual dial address, including when a bypass skips later HTTP or TCP checkpoints.
-The request retains the origin
-authority, which the proxy resolves when needed. The gateway pins the
-authorized proxy IP and port for forwarding and verifies HTTPS proxy
-certificates against the configured proxy name. HTTPS request-level proxy rules
-require TLS termination for the requested host and a primary EPE that receives
+A configured forward proxy is a trusted destination. Once a rule selects it,
+the gateway skips `tcpRules` for both the origin and the proxy, including
+on TLS passthrough tunnels. Earlier terminal decisions still stand. For HTTP
+and terminated HTTPS, later HTTP rules can still inspect or block the request.
+Selecting a proxy does not imply `bypass: true`.
+
+Envoy resolves the proxy hostname, applies the gateway's mandatory
+`egressAuthorization.deniedCIDRs` to the dial address and verifies HTTPS
+proxy certificates against the configured proxy name. The forward proxy
+resolves the origin hostname and opens the connection to the origin.
+The gateway cannot verify or control which origin IP the proxy uses.
+Enforce restrictions on that connection at the forward proxy.
+
+HTTPS request-level proxy rules require TLS termination for the requested
+host and a primary EPE that receives
 request headers. The gateway selects hosts for TLS termination using SNI traffic
 policy when enabled or `tlsTermination.includeHosts` when disabled.
 If `tlsTermination.excludeHosts` matches an SNI selected for termination, the
@@ -137,9 +142,7 @@ disabled, connections follow the gateway's static TLS routing and TCP policy,
 which can allow direct connections to origins.
 The gateway's Rust module evaluates that rule at connection level and Envoy
 tunnels the client TLS stream through the authorized proxy without HTTP policy
-processing. For request-level proxy rules, EPE must be able to resolve the
-origin hostname for destination authorization. Envoy must be able to resolve
-and reach the selected proxy. Proxy failures reject the request or close the connection.
+processing. Proxy failures reject the request or close the connection.
 
 ### Allow one database endpoint for one Sandbox
 
@@ -203,7 +206,7 @@ Invalid regexes reject the whole profile version rather than silently making a r
 
 ## TCP destination rules
 
-Use `spec.tcpRules` for traffic routed through the native egress gateway. For raw TCP, the gateway checks the original destination IP and port. For HTTP, EPE checks the resolved forwarding IP and port. Both `Allow` and `Deny` stop evaluation of later profile rules. If every applicable profile passes without a decision, the default is allow. Independent TrafficPolicy and gateway restrictions still apply.
+Use `spec.tcpRules` for traffic routed through the native egress gateway. For raw TCP, the gateway checks the original destination IP and port. For direct HTTP forwarding, EPE checks the resolved forwarding IP and port. Selecting a [forward proxy](#upstream-proxy-rules) skips subsequent TCP checks. Both `Allow` and `Deny` stop evaluation of later profile rules. If every applicable profile passes without a decision, the default is allow. Independent TrafficPolicy and gateway restrictions still apply.
 
 ### Block SSH to a management subnet
 

@@ -20,8 +20,25 @@ import (
 	"net/netip"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/pkg/dns"
 )
+
+// The forward proxy resolves and connects to the origin. Validate the authority
+// without assuming that a local DNS answer describes that connection.
+func validateProxyOrigin(req *httpreq.HTTPRequest) error {
+	if (req.Scheme != "http" && req.Scheme != "https") || req.Port <= 0 || req.Port > 65535 {
+		return fmt.Errorf("unsupported proxy request")
+	}
+	ip, err := netip.ParseAddr(req.Host)
+	if err != nil {
+		return dns.ValidateHost(req.Host)
+	}
+	if ip.Zone() != "" {
+		return fmt.Errorf("scoped upstream address is not supported")
+	}
+	return nil
+}
 
 // resolveDNS resolves hostnames as IPv4-only to match the gateway's V4_ONLY
 // DNS cache. IPv4 and IPv6 literals remain direct authorization candidates.

@@ -159,16 +159,15 @@ func TestExplicitCONNECTWithProxySelection(t *testing.T) {
 	}
 }
 
-func TestFinalProxyVerdictUsesTheAuthorizedOriginAndSelectedEndpoint(t *testing.T) {
+func TestProxyWithoutTCPChecksPreservesAuthorityWithoutDNS(t *testing.T) {
 	regs, err := filter.Build(proxyfilter.Definition())
 	if err != nil {
 		t.Fatal(err)
 	}
-	var resolvedHost string
 	client := dns.NewClient(
 		dns.LookupFunc(func(_ context.Context, host string, _ dns.Family) (dns.LookupResult, error) {
-			resolvedHost = host
-			return dns.LookupResult{Addresses: []netip.Addr{netip.MustParseAddr("203.0.113.10")}}, nil
+			t.Errorf("unexpected EPE DNS lookup for %q", host)
+			return dns.LookupResult{}, dns.ErrNoAddresses
 		}),
 		0,
 	)
@@ -180,7 +179,7 @@ func TestFinalProxyVerdictUsesTheAuthorizedOriginAndSelectedEndpoint(t *testing.
 				Units: []filter.Unit{
 					{
 						Cfgs: []any{
-							upstreamproxy.Endpoint{Host: "192.0.2.20", Port: 8080},
+							upstreamproxy.Endpoint{Host: "proxy.example", Port: 8080},
 						},
 					},
 				},
@@ -212,15 +211,12 @@ func TestFinalProxyVerdictUsesTheAuthorizedOriginAndSelectedEndpoint(t *testing.
 	if responses[0].GetImmediateResponse() != nil {
 		t.Fatalf("proxy request refused: %v", responses)
 	}
-	if resolvedHost != "target.invalid" {
-		t.Fatalf("resolved host = %q, want the request origin", resolvedHost)
-	}
 	metadata := responses[0].GetDynamicMetadata()
 	if metadata.GetFields()["agentio.route"] != nil {
 		t.Fatalf("ServiceEntry IP escaped proxy path: %v", metadata)
 	}
 	fields := metadata.GetFields()["agentio.proxy"].GetStructValue().GetFields()
-	if fields["address"].GetStringValue() != "192.0.2.20:8080" ||
+	if fields["address"].GetStringValue() != "proxy.example:8080" ||
 		fields["scheme"].GetStringValue() != "http" || fields["origin_authority"].GetStringValue() != "target.invalid:8443" || !responses[0].GetRequestHeaders().GetResponse().GetClearRouteCache() {
 		t.Fatalf("unexpected proxy: %v", fields)
 	}
