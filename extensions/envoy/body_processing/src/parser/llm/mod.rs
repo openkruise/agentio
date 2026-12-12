@@ -133,7 +133,9 @@ pub(crate) fn tool_call(id: &Value, name: &Value, arguments: &Value) -> Value {
 }
 
 fn tool_result(id: &Value, content: Vec<Value>, error: bool) -> Value {
-    json!({"type":"tool_result","toolCallId":id,"content":content,"isError":error})
+    let mut result = json!({"type":"tool_result","toolCallId":id,"isError":error});
+    result["content"] = content.into();
+    result
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
@@ -288,16 +290,17 @@ fn responses_blocks(v: &Value) -> Result<Vec<Value>, BodyError> {
             if let Some(key) = responses_text_key(item) {
                 optional_string(&item["text"])?;
                 optional_string(&item["refusal"])?;
-                let text = item[key].as_str().ok_or(BodyError::InvalidContent)?;
+                item[key].as_str().ok_or(BodyError::InvalidContent)?;
                 let mut b = item.clone();
-                b.as_object_mut().unwrap().remove(key);
+                if key == "refusal" {
+                    b["text"] = b.as_object_mut().unwrap().remove("refusal").unwrap();
+                }
                 b["type"] = if item["type"] == "refusal" {
                     "refusal"
                 } else {
                     "text"
                 }
                 .into();
-                b["text"] = text.into();
                 Ok(b)
             } else {
                 Ok(attachment::content_part(item, RESPONSES))

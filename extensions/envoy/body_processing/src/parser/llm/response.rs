@@ -113,9 +113,7 @@ pub(crate) fn metadata(format: &str, doc: &Value) -> Result<Value> {
         return Err(BodyError::InvalidContent);
     }
     let mut view = json!({"format":format});
-    if let Some(error) = doc.get("error")
-        && (format != RESPONSES || !error.is_null())
-    {
+    if let Some(error) = doc.get("error").filter(|v| !v.is_null()) {
         view["error"] = error.clone();
         if format != RESPONSES {
             return Ok(view);

@@ -16,6 +16,7 @@ pub(super) struct Stream {
     stop: Option<String>,
     usage: Option<Value>,
     error: Option<Value>,
+    pub(super) incomplete_tool_input: bool,
 }
 
 struct Block {
@@ -109,10 +110,15 @@ impl Stream {
                 if kind == "content_block_stop" {
                     block.closed = true;
                     if !block.input.is_empty() && !block.work.clipped && !b.partial {
-                        let input: Value = serde_json::from_str(&block.input)
-                            .map_err(|_| BodyError::InvalidContent)?;
-                        obj(&input)?;
-                        block.source["input"] = input;
+                        // Fine-grained tool streaming can stop mid-argument at max_tokens.
+                        // Never publish the initial {} placeholder as the actual input.
+                        match serde_json::from_str(&block.input) {
+                            Ok(input @ Value::Object(_)) => block.source["input"] = input,
+                            _ => {
+                                self.incomplete_tool_input = true;
+                                block.source = Value::Null;
+                            }
+                        }
                     }
                     block.input = String::new();
                     let source = block.source.take();

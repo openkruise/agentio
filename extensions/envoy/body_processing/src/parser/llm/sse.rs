@@ -124,6 +124,8 @@ impl Framer {
                     self.name.push_str(value);
                 }
                 "data" => {
+                    // Reserve the newline too, so a large single line only grows once.
+                    self.data.reserve(value.len() + 1);
                     self.data.push_str(value);
                     self.data.push('\n');
                 }

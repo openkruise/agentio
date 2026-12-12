@@ -35,6 +35,19 @@ pub(super) fn json_response() -> String {
     .to_string()
 }
 
+pub(super) fn responses_large_frame() -> String {
+    let event = json!({
+        "type": "response.completed",
+        "response": {
+            "id":"resp_large", "model":"bench", "status":"completed",
+            "output":[{"type":"message", "role":"assistant",
+                "content":[{"type":"output_text","text":"x".repeat(4 << 20)}]}],
+            "usage":{"input_tokens":5, "output_tokens":3, "total_tokens":8}
+        },
+    });
+    format!("data: {event}\n\n")
+}
+
 pub(super) fn chat_stream() -> String {
     let mut body = String::new();
     let mut frame = |value| {

@@ -42,7 +42,7 @@ pub(super) enum Field {
 }
 
 impl Field {
-    /// Messages and system instructions were bounded while reading parser events.
+    /// Messages, the question and system instructions were bounded while reading parser events.
     /// Move them into the row without measuring or cloning them again.
     pub(super) fn value(
         self,
@@ -76,7 +76,7 @@ impl Field {
             Self::ConversationId => doc.get("conversationId")?,
             Self::Status => doc.get("status")?,
             Self::IncompleteReason => doc.get("incompleteReason")?,
-            Self::Question => doc.get("question")?,
+            Self::Question => return doc.as_object_mut()?.remove("question"),
             Self::Answer => doc.get("answer")?,
             Self::FinishReasons => doc.get("finishReasons")?,
             Self::RetainedText => doc.get("retainedText")?,

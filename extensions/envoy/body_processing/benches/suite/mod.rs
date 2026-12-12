@@ -158,6 +158,31 @@ fn benchmark_stream(
             b.iter(|| replay.capture(selected).into_json_lines().unwrap())
         });
     }
+    if matches!(name, "request_text_8k" | "request_escaped_8k") {
+        let audit = Audit::compile(BTreeMap::from([
+            ("question".into(), "%EVENT(llm.question):2048%".into()),
+            (
+                "messages".into(),
+                "%EVENT(llm.request.messages):8192%".into(),
+            ),
+            ("status".into(), "%CAPTURE_STATUS(request)%".into()),
+        ]))
+        .unwrap();
+        let selected = std::slice::from_ref(audit.request.as_ref().unwrap());
+        let run = || replay.capture(selected).into_json_lines().unwrap();
+        let row: Value = serde_json::from_slice(&run()).unwrap();
+        assert_eq!(row["status"], "truncated");
+        let question = row["question"].as_str().unwrap();
+        assert!(!question.is_empty());
+        assert!(serde_json::to_vec(question).unwrap().len() <= 2048 + 2);
+        assert!(
+            row["messages"][0]["parts"][0]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with(question)
+        );
+        group.bench_function("question_and_messages", |b| b.iter(run));
+    }
     if sse {
         let usage = Audit::compile(BTreeMap::from([(
             "tokens".into(),
@@ -400,8 +425,14 @@ pub fn body_processing_benchmarks(c: &mut Criterion) {
         &workloads::json_response(),
     );
     let chat_stream = workloads::chat_stream();
+    let terminal = workloads::responses_large_frame();
     for (name, protocol, wire) in [
         ("sse_chat_64x128", chat, chat_stream.as_str()),
+        (
+            "sse_responses_frame_4m",
+            Protocol::OpenaiResponses,
+            terminal.as_str(),
+        ),
         (
             "sse_responses_tools",
             Protocol::OpenaiResponses,

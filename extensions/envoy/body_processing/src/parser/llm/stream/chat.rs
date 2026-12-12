@@ -117,7 +117,15 @@ impl Stream {
             obj(d)?;
             b.partial |= unknown(
                 d,
-                &["role", "content", "refusal", "function_call", "tool_calls"],
+                // Reasoning is separate from the visible answer.
+                &[
+                    "role",
+                    "content",
+                    "refusal",
+                    "function_call",
+                    "tool_calls",
+                    "reasoning_content",
+                ],
                 true,
             );
             if !row["finish_reason"].is_null()
@@ -289,7 +297,9 @@ impl Choice {
     fn message(self, index: u32, reason: Option<&str>) -> Value {
         let mut blocks = vec![];
         if !self.text.is_empty() {
-            blocks.push(json!({"type":"text","text":self.text}));
+            let mut block = json!({"type":"text"});
+            block["text"] = self.text.into();
+            blocks.push(block);
         }
         for (idx, t) in self.tools {
             if reason.is_none() || self.text_clipped || self.tool_cut.is_some_and(|cut| idx >= cut)
@@ -324,7 +334,9 @@ impl Choice {
         {
             blocks.push(json!({"type":"refusal","text":self.refusal}));
         }
-        let mut message = json!({"index":index,"role":self.role.as_deref().unwrap_or("assistant"),"content":blocks});
+        let mut message =
+            crate::parser::llm::message(self.role.as_deref().unwrap_or("assistant"), blocks);
+        message["index"] = index.into();
         if let Some(reason) = reason {
             message["finishReason"] = reason.into();
         }

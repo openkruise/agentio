@@ -200,6 +200,8 @@ impl Stream {
             self.trailers = trailers;
             let (provider, budget) = self.active.take().unwrap();
             let keep = !budget.partial;
+            let partial = budget.partial
+                || matches!(&provider, Provider::Anthropic(s) if s.incomplete_tool_input);
             let mut view = match provider {
                 Provider::Chat(s) => s.finish(keep)?,
                 Provider::Anthropic(s) => s.finish(keep)?,
@@ -219,7 +221,7 @@ impl Stream {
                 view: &LlmView {
                     document: view,
                     tool_refs: budget.tools.finish(),
-                    partial: budget.partial,
+                    partial,
                     ..Default::default()
                 },
                 truncated: budget.truncated,

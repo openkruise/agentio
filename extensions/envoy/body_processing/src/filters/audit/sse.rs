@@ -246,52 +246,64 @@ impl Projection {
                 truncated,
                 answer,
             } => {
-                self.pending = None;
-                let mut result = response_view(view, fields, limit);
-                if let Some(usage) = self.usage.take() {
-                    result.document["usage"] = usage;
-                }
-                let saved = std::mem::take(&mut self.answer);
-                let mut clipped = truncated && fields.output_messages;
-                if fields.output_messages && view.document.get("outputMessages").is_some() {
-                    clipped |= self.publish_messages(&mut result, limit);
-                }
-                if fields.retained_text {
-                    let mut text = TextPreview::default();
-                    for part in saved.parts.values() {
-                        text.push(part, limit);
-                    }
-                    text.clipped |= saved.clipped_from().is_some();
-                    clipped |= text.publish(&mut result.document);
-                }
-                let answer = match (fields.answer, answer) {
-                    (true, AnswerStatus::Visible) => Some(saved),
-                    (true, AnswerStatus::Empty) => Some(Answer::default()),
-                    _ => None,
-                };
-                if let Some(answer) = answer {
-                    clipped |= answer
-                        .clipped_from()
-                        .is_some_and(|(output, _)| output.answer_candidate);
-                    result.document["answer"] = answer
-                        .parts
-                        .into_iter()
-                        .filter(|((output, _), _)| output.answer_candidate)
-                        .map(|(_, text)| text)
-                        .collect::<String>()
-                        .into();
-                }
-                if clipped {
-                    result.document["truncated"] = true.into();
-                }
+                let (truncated, result) = self.finish(view, truncated, answer, fields, limit);
                 return Some(ParsedBody {
-                    truncated: clipped,
+                    truncated,
                     content: Content::Llm(result),
                 });
             }
             _ => {}
         }
         None
+    }
+
+    pub(super) fn finish(
+        &mut self,
+        view: &LlmView,
+        truncated: bool,
+        answer: AnswerStatus,
+        fields: Fields,
+        limit: usize,
+    ) -> (bool, LlmView) {
+        self.pending = None;
+        let mut result = response_view(view, fields, limit);
+        if let Some(usage) = self.usage.take() {
+            result.document["usage"] = usage;
+        }
+        let saved = std::mem::take(&mut self.answer);
+        let mut clipped = truncated && fields.output_messages;
+        if fields.output_messages && view.document.get("outputMessages").is_some() {
+            clipped |= self.publish_messages(&mut result, limit);
+        }
+        if fields.retained_text {
+            let mut text = TextPreview::default();
+            for part in saved.parts.values() {
+                text.push(part, limit);
+            }
+            text.clipped |= saved.clipped_from().is_some();
+            clipped |= text.publish(&mut result.document);
+        }
+        let answer = match (fields.answer, answer) {
+            (true, AnswerStatus::Visible) => Some(saved),
+            (true, AnswerStatus::Empty) => Some(Answer::default()),
+            _ => None,
+        };
+        if let Some(answer) = answer {
+            clipped |= answer
+                .clipped_from()
+                .is_some_and(|(output, _)| output.answer_candidate);
+            result.document["answer"] = answer
+                .parts
+                .into_iter()
+                .filter(|((output, _), _)| output.answer_candidate)
+                .map(|(_, text)| text)
+                .collect::<String>()
+                .into();
+        }
+        if clipped {
+            result.document["truncated"] = true.into();
+        }
+        (clipped, result)
     }
 
     fn publish_messages(&mut self, result: &mut LlmView, limit: usize) -> bool {

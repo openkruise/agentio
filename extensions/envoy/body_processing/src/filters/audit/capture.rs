@@ -237,24 +237,19 @@ impl BodyFilter for Capture {
                         } else {
                             llm::stream::AnswerStatus::Unavailable
                         };
-                        let event = llm::stream::Event::Completed {
+                        let (clipped, mut result) = state.sse.finish(
                             view,
-                            truncated: loss.document,
-                            answer: status,
-                        };
-                        let body = state
-                            .sse
-                            .observe(&event, group.fields, group.limit)
-                            .unwrap();
-                        let Content::Llm(mut result) = body.content else {
-                            unreachable!()
-                        };
+                            loss.document,
+                            status,
+                            group.fields,
+                            group.limit,
+                        );
                         if group.fields.tool_call_refs && loss.references {
                             result.tool_refs.entries.clear();
                             result.tool_refs.truncated = true;
                         }
                         Ok((
-                            body.truncated
+                            clipped
                                 || group.fields.error && loss.error
                                 || group.finish_reasons && loss.finish_reasons,
                             result,

@@ -361,6 +361,83 @@ mod tests {
     }
 
     #[test]
+    fn chat_null_error_and_reasoning_deltas_preserve_the_visible_answer() {
+        let fields: FormatFields = &[
+            ("status", "%CAPTURE_STATUS(response)%"),
+            ("model", "%EVENT(llm.response.model)%"),
+            ("answer", "%EVENT(llm.answer)%"),
+            ("messages", "%EVENT(llm.response.messages)%"),
+            ("tokens", "%EVENT(llm.usage.totalTokens)%"),
+        ];
+        let reply = json!({"model":"m","error":null,"usage":{"total_tokens":8},
+            "choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]});
+        let reasoning = json!({"model":"m","choices":[{"index":0,
+            "delta":{"role":"assistant","reasoning_content":"private reasoning"}}]});
+        let answer = json!({"model":"m","choices":[{"index":0,
+            "delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"total_tokens":8}});
+        let stream = format!("data: {reasoning}\n\ndata: {answer}\n\ndata: [DONE]\n\n");
+        for (media, body) in [
+            ("application/json", reply.to_string()),
+            ("text/event-stream", stream),
+        ] {
+            let rows = protocol_records(
+                Format::Llm(Protocol::OpenaiChatCompletions),
+                media,
+                &body,
+                ParserDirection::Response(Default::default()),
+                &[fields],
+                "",
+            );
+            assert_eq!(
+                read(&rows[0]),
+                json!({"status":"complete","model":"m","answer":"ok","tokens":8,
+                "messages":[{"index":0,"role":"assistant","finish_reason":"stop","parts":[{"type":"text","content":"ok"}]}]})
+            );
+        }
+    }
+
+    #[test]
+    fn anthropic_incomplete_tool_input_keeps_text_and_final_usage_for_both_audits() {
+        let frames = [
+            json!({"type":"message_start","message":{"model":"claude","content":[],"usage":{"input_tokens":5}}}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}),
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t","name":"f","input":{}}}),
+            json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"a\":"}}),
+            json!({"type":"content_block_stop","index":1}),
+            json!({"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":7}}),
+            json!({"type":"message_stop"}),
+        ];
+        let stream: String = frames
+            .iter()
+            .map(|v| format!("event: {}\ndata: {v}\n\n", v["type"].as_str().unwrap()))
+            .collect();
+        let rows = protocol_records(
+            Format::Llm(Protocol::AnthropicMessages),
+            "text/event-stream",
+            &stream,
+            ParserDirection::Response(Default::default()),
+            &[
+                &[
+                    ("status", "%CAPTURE_STATUS(response)%"),
+                    ("answer", "%EVENT(llm.answer)%"),
+                    ("messages", "%EVENT(llm.response.messages)%"),
+                    ("stop", "%EVENT(llm.finishReasons)%"),
+                ],
+                &[("tokens", "%EVENT(llm.usage.totalTokens)%")],
+            ],
+            "",
+        );
+        assert_eq!(
+            read(&rows[0]),
+            json!({"status":"partial","answer":"ok","stop":["max_tokens"],
+            "messages":[{"index":0,"role":"assistant","finish_reason":"max_tokens","parts":[{"type":"text","content":"ok"}]}]})
+        );
+        assert_eq!(read(&rows[1]), json!({"tokens":12}));
+    }
+
+    #[test]
     fn event_aliases_read_typed_values_with_independent_limits() {
         let fields: FormatFields = &[
             ("id", "%EVENT(llm.responseId)%"),
