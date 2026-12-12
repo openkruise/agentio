@@ -79,7 +79,17 @@ agentiod:
         rhel: /etc/pki/tls/certs/ca-bundle.crt
 ```
 
-On the Pod, map exact container names to preset names in a JSON annotation. For a Deployment, put the annotation under `spec.template.metadata.annotations`.
+Set the Pod annotation to a single YAML or JSON object that maps exact container names to preset names. For a Deployment, put the annotation under `spec.template.metadata.annotations`. Use a block scalar (`|`) to keep a multiline YAML value as a string.
+
+```yaml
+metadata:
+  annotations:
+    sidecar.agentio.kruise.io/client-trust-system-bundle: |
+      app: debian
+      worker: alpine
+```
+
+The equivalent JSON form fits on one line.
 
 ```yaml
 metadata:

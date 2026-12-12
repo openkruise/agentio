@@ -243,6 +243,30 @@ func TestSystemBundleMounts(t *testing.T) {
 	}
 }
 
+func TestSystemBundleAnnotationFormats(t *testing.T) {
+	s := parsed(t)
+	s.Client.SystemBundlePaths = map[string]string{
+		"debian": "/etc/ssl/certs/ca-certificates.crt",
+		"alpine": "/etc/ssl/cert.pem",
+	}
+	pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}, {Name: "worker"}}}}
+	var want *corev1.Pod
+	for _, raw := range []string{
+		`{"app":"debian","worker":"alpine"}`,
+		"app: debian\nworker: alpine # second container\n",
+	} {
+		pod.Annotations = map[string]string{SystemBundleAnnotation: raw}
+		out := pod.DeepCopy()
+		if _, err := Apply(pod, out, s, excludeProxy); err != nil {
+			t.Fatal(err)
+		}
+		if want != nil && !reflect.DeepEqual(out.Spec, want.Spec) {
+			t.Fatal("JSON and YAML produced different Pod specs")
+		}
+		want = out
+	}
+}
+
 func TestSystemBundleUsesProjectedFile(t *testing.T) {
 	s := parsed(t)
 	s.Client.Mounts = append(s.Client.Mounts, Mount{
@@ -284,7 +308,13 @@ func TestSystemBundleRejections(t *testing.T) {
 	}{
 		{"malformed", "{", "", SystemBundleAnnotation},
 		{"null", "null", "", SystemBundleAnnotation},
-		{"duplicate", `{"app":"os","app":"os"}`, "", "duplicate"},
+		{"duplicate", `{"app":"os","app":"os"}`, "", "already defined"},
+		{"duplicate-yaml", "app: os\napp: os", "", "already defined"},
+		{"multiple-documents", "app: os\n---\nworker: os", "", SystemBundleAnnotation},
+		{"array", "- app: os", "", SystemBundleAnnotation},
+		{"non-string-json", `{"app":true}`, "", "string"},
+		{"non-string-yaml", "app: true", "", "string"},
+		{"unknown-yaml", "app: missing", "", "unknown preset"},
 		{"pattern", `{"app*":"os"}`, "", "invalid container name"},
 		{"unknown", `{"app":"unknown"}`, "", "unknown preset"},
 		{"raw-path", `{"app":"/etc/ssl/cert.pem"}`, "", "unknown preset"},

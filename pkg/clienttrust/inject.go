@@ -15,15 +15,17 @@
 package clienttrust
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"path"
 	"reflect"
 	"slices"
 	"strings"
 
+	"go.yaml.in/yaml/v3"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
-	strictjson "sigs.k8s.io/json"
 
 	"istio.io/istio/pkg/util/sets"
 )
@@ -109,16 +111,15 @@ func (c Config) systemBundleMounts(annotations map[string]string) (map[string]co
 	if !ok {
 		return nil, nil
 	}
-	var presets map[string]string
-	strictErrors, err := strictjson.UnmarshalStrict([]byte(raw), &presets)
-	if err != nil {
+	// Decode both formats without coercing numbers or booleans into preset names.
+	decoder := yaml.NewDecoder(strings.NewReader(raw))
+	var document any
+	if err := decoder.Decode(&document); err != nil {
 		return nil, fmt.Errorf("%s: %w", SystemBundleAnnotation, err)
 	}
-	if len(strictErrors) > 0 {
-		return nil, fmt.Errorf("%s: %w", SystemBundleAnnotation, strictErrors[0])
-	}
-	if presets == nil {
-		return nil, fmt.Errorf("%s must be a JSON object mapping container names to presets", SystemBundleAnnotation)
+	presets, ok := document.(map[string]any)
+	if !ok || !errors.Is(decoder.Decode(new(any)), io.EOF) {
+		return nil, fmt.Errorf("%s must contain one JSON or YAML object", SystemBundleAnnotation)
 	}
 
 	// Validation guarantees that exactly one directory mount contains files.caBundle.
@@ -131,9 +132,13 @@ func (c Config) systemBundleMounts(annotations map[string]string) (map[string]co
 		}
 	}
 	result := make(map[string]corev1.VolumeMount, len(presets))
-	for container, preset := range presets {
+	for container, value := range presets {
 		if len(validation.IsDNS1123Label(container)) > 0 {
 			return nil, fmt.Errorf("%s: invalid container name %q", SystemBundleAnnotation, container)
+		}
+		preset, ok := value.(string)
+		if !ok {
+			return nil, fmt.Errorf("%s: preset for container %q must be a string", SystemBundleAnnotation, container)
 		}
 		target, ok := c.SystemBundlePaths[preset]
 		if !ok {
