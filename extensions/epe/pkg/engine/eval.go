@@ -516,15 +516,7 @@ func (e *Engine) walkRequest(ctx context.Context, st *filter.Stream, units []Uni
 			if err != nil {
 				return walk, err
 			}
-			effective := *st
-			effective.Request = filter.RequestAfterMutations(st.Request, reduced.headerOps)
-			if reduced.route != nil {
-				if reduced.route.Upstream != nil {
-					effective.Upstream = reduced.route.Upstream
-				}
-				effective.Proxy = reduced.route.Proxy
-			}
-			act, err := check(ctx, &effective)
+			act, err := check(ctx, st.AuthorizationView(reduced.headerOps, reduced.route))
 			if err != nil {
 				return walk, &RequestAuthorizationError{Err: err}
 			}

@@ -24,7 +24,6 @@ import (
 	log "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
-	"github.com/openkruise/agentio/extensions/epe/pkg/extproc/attributes"
 )
 
 // requestContext shares one budget across rule evaluation and authorization.
@@ -48,15 +47,8 @@ func (s *Server) authorize(
 	if s.authorizeRequest == nil {
 		return route, nil
 	}
-	effective := *stream
-	effective.Request = attributes.RequestAfterMutations(ctx, stream.Request, ops)
-	if route != nil && route.Upstream != nil {
-		effective.Upstream = route.Upstream
-	}
-	if route != nil {
-		effective.Proxy = route.Proxy
-	}
-	target, reply, err := s.authorizeRequest(ctx, &effective)
+	effective := stream.AuthorizationView(ops, route)
+	target, reply, err := s.authorizeRequest(ctx, effective)
 	if err == nil {
 		err = ctx.Err()
 	}

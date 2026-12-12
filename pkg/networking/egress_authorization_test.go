@@ -264,7 +264,8 @@ func TestHTTPAuthorizationUsesRouteSnapshots(t *testing.T) {
 			t.Fatalf("default port = %v", settings)
 		}
 		for _, host := range route.VirtualHosts {
-			override := host.Routes[0].TypedPerFilterConfig["agentio.egress_authorization"]
+			connect := ordinaryRoutes(host)[0]
+			override := connect.TypedPerFilterConfig["agentio.egress_authorization"]
 			if name == TLSConnectOriginate {
 				if override != nil {
 					t.Fatal("HTTPS proxy CONNECT must inherit dynamic forwarding")

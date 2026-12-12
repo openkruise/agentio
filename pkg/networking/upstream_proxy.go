@@ -42,11 +42,18 @@ const proxyUpstreamStateFilterName = "agentio.proxy.upstream_state"
 
 var proxyUpstreamStateFilter = httpFilter(proxyUpstreamStateFilterName, mustPack(&state.Config{}))
 
-var proxyTunnelState = [...]struct {
+type proxyStateField struct {
 	source  string
 	relayTo string // Empty when the shared key is consumed directly by tcp_proxy.
 	format  string
-}{
+}
+
+var proxyTLSIdentity = []proxyStateField{
+	{"agentio.proxy.expected_san", upstreamSubjectAltNamesKey, "%DYNAMIC_METADATA(agentio.proxy:server_name)%"},
+	{"agentio.proxy.sni", upstreamServerNameKey, "%DYNAMIC_METADATA(agentio.proxy:sni)%"},
+}
+
+var proxyTunnelState = append([]proxyStateField{
 	{"envoy.string", "", "%DYNAMIC_METADATA(agentio.proxy:origin_authority)%"},
 	{
 		"agentio.proxy.dial_address",
@@ -54,9 +61,7 @@ var proxyTunnelState = [...]struct {
 		"%FILTER_STATE(envoy.network.transport_socket.original_dst_address:PLAIN)%",
 	},
 	{"envoy.tcp_proxy.cluster", "", "agentio.proxy.%DYNAMIC_METADATA(agentio.proxy:scheme)%"},
-	{"agentio.proxy.expected_san", upstreamSubjectAltNamesKey, "%DYNAMIC_METADATA(agentio.proxy:server_name)%"},
-	{"agentio.proxy.sni", upstreamServerNameKey, "%DYNAMIC_METADATA(agentio.proxy:sni)%"},
-}
+}, proxyTLSIdentity...)
 
 var proxyTunnelRequestState = func() *anypb.Any {
 	cfg := &state.Config{}
@@ -91,7 +96,7 @@ var proxyTunnelRequestState = func() *anypb.Any {
 // The origin is plaintext. The TLS peer on this route is the proxy.
 var proxyHTTPSRequestState = func() *anypb.Any {
 	cfg := &state.Config{}
-	for _, field := range proxyTunnelState[3:] {
+	for _, field := range proxyTLSIdentity {
 		cfg.OnRequestHeaders = append(cfg.OnRequestHeaders, &common.FilterStateValue{
 			Key:   &common.FilterStateValue_ObjectKey{ObjectKey: field.relayTo},
 			Value: &common.FilterStateValue_FormatString{FormatString: formatString(field.format)},

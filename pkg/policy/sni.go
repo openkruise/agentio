@@ -35,11 +35,22 @@ import (
 func CompileSNIRules(rules []agentsv1alpha1.SecurityRule) (*securityv1.SNIPolicy, error) {
 	var result *securityv1.SNIPolicy
 	for ruleIndex, rule := range rules {
-		matches, action, proxy, err := compileSNIRule(ruleIndex, rule)
+		endpoint, err := ValidateTLSAndProxyRule(rule)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("rules[%d]: %w", ruleIndex, err)
 		}
-		for _, matched := range matches {
+		action, proxy := compileSNIRuleAction(rule, endpoint)
+		for matchIndex, match := range rule.Match {
+			if rule.Actions.TLS == nil && !MayMatchHTTPS(match.Schemes) {
+				continue
+			}
+			matched, err := compileSNIMatch(ruleIndex, matchIndex, match)
+			if err != nil {
+				return nil, err
+			}
+			if matched == nil {
+				continue
+			}
 			if result == nil {
 				result = &securityv1.SNIPolicy{}
 			}
@@ -47,42 +58,6 @@ func CompileSNIRules(rules []agentsv1alpha1.SecurityRule) (*securityv1.SNIPolicy
 		}
 	}
 	return result, nil
-}
-
-func compileSNIRule(
-	ruleIndex int,
-	rule agentsv1alpha1.SecurityRule,
-) ([]*securityv1.SniMatch, securityv1.SniAction, *securityv1.ProxyAddress, error) {
-	endpoint, err := ValidateTLSAndProxyRule(rule)
-	if err != nil {
-		return nil, 0, nil, fmt.Errorf("rules[%d]: %w", ruleIndex, err)
-	}
-	action, proxy := compileSNIRuleAction(rule, endpoint)
-	matches, err := compileSNIRuleMatches(ruleIndex, rule)
-	if err != nil {
-		return nil, 0, nil, err
-	}
-	return matches, action, proxy, nil
-}
-
-func compileSNIRuleMatches(
-	ruleIndex int,
-	rule agentsv1alpha1.SecurityRule,
-) ([]*securityv1.SniMatch, error) {
-	var matches []*securityv1.SniMatch
-	for matchIndex, match := range rule.Match {
-		if rule.Actions.TLS == nil && !MayMatchHTTPS(match.Schemes) {
-			continue
-		}
-		matched, err := compileSNIMatch(ruleIndex, matchIndex, match)
-		if err != nil {
-			return nil, err
-		}
-		if matched != nil {
-			matches = append(matches, matched)
-		}
-	}
-	return matches, nil
 }
 
 func compileSNIRuleAction(
@@ -149,12 +124,6 @@ func appendOrMergeSNIRule(
 	action securityv1.SniAction,
 	proxy *securityv1.ProxyAddress,
 ) {
-	compiled := &securityv1.SniRule{Match: matched, Action: action}
-	if proxy != nil {
-		compiled.Proxy = &securityv1.SniRule_ProxyAddress{
-			ProxyAddress: proxy,
-		}
-	}
 	if n := len(result.Rules); n > 0 {
 		last := result.Rules[n-1]
 		if last.Action == action &&
@@ -167,6 +136,10 @@ func appendOrMergeSNIRule(
 			}
 			return
 		}
+	}
+	compiled := &securityv1.SniRule{Match: matched, Action: action}
+	if proxy != nil {
+		compiled.Proxy = &securityv1.SniRule_ProxyAddress{ProxyAddress: proxy}
 	}
 	result.Rules = append(result.Rules, compiled)
 }

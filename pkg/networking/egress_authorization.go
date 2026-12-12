@@ -44,23 +44,34 @@ func egressModuleConfig() map[string]any {
 	}
 }
 
+func (b *resourceBuilder) egressAuthorizationSettings(mode tcpDestinationMode) map[string]any {
+	cidrs := b.egressAuthorization.EffectiveDeniedCIDRs()
+	denied := make([]any, len(cidrs))
+	for i, cidr := range cidrs {
+		denied[i] = cidr
+	}
+	settings := map[string]any{
+		"mode":         string(mode),
+		"denied_cidrs": denied,
+	}
+	if mode != tcpOriginalDst {
+		cache := b.dnsCacheConfig()
+		settings["dns"] = map[string]any{
+			"resolver":             cache.GetName(),
+			"max_hosts":            cache.GetMaxHosts().GetValue(),
+			"max_pending_requests": cache.GetDnsCacheCircuitBreaker().GetMaxPendingRequests().GetValue(),
+		}
+	}
+	return settings
+}
+
 // RDS supplies a fresh authorization snapshot for each request on existing connections.
 func (b *resourceBuilder) egressAuthorizationRouteConfig(
 	mode tcpDestinationMode,
 	defaultPort uint32,
 ) *anypb.Any {
-	denied := make([]any, 0)
-	for _, cidr := range b.egressAuthorization.EffectiveDeniedCIDRs() {
-		denied = append(denied, cidr)
-	}
-	settings := map[string]any{
-		"mode":         string(mode),
-		"denied_cidrs": denied,
-		"default_port": defaultPort,
-	}
-	if mode != tcpOriginalDst {
-		settings["dns"] = b.rustDNSSettings()
-	}
+	settings := b.egressAuthorizationSettings(mode)
+	settings["default_port"] = defaultPort
 	return b.pack(&udpatypev1.TypedStruct{
 		TypeUrl: "type.googleapis.com/envoy.extensions.filters.http.dynamic_modules.v3.DynamicModuleFilterPerRoute",
 		Value: b.structure(map[string]any{
@@ -129,13 +140,4 @@ func (b *resourceBuilder) routeUpstreamFilter() *hcm.HttpFilter {
 		},
 		SkipIfEmpty: true,
 	}}}))
-}
-
-func (b *resourceBuilder) rustDNSSettings() map[string]any {
-	cache := b.dnsCacheConfig()
-	return map[string]any{
-		"resolver":             cache.GetName(),
-		"max_hosts":            cache.GetMaxHosts().GetValue(),
-		"max_pending_requests": cache.GetDnsCacheCircuitBreaker().GetMaxPendingRequests().GetValue(),
-	}
 }

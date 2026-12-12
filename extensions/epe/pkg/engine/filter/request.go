@@ -22,6 +22,19 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 )
 
+// AuthorizationView applies the routing changes visible at a TCP checkpoint or final authorization.
+func (s *Stream) AuthorizationView(ops []HeaderOp, route *RouteMutation) *Stream {
+	view := *s
+	view.Request = RequestAfterMutations(s.Request, ops)
+	if route != nil {
+		if route.Upstream != nil {
+			view.Upstream = route.Upstream
+		}
+		view.Proxy = route.Proxy
+	}
+	return &view
+}
+
 // RequestAfterMutations projects routing headers without changing the matching input.
 func RequestAfterMutations(request httpreq.HTTPRequest, ops []HeaderOp) httpreq.HTTPRequest {
 	var headers httpreq.Headers
