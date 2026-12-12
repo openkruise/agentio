@@ -56,6 +56,10 @@ func TestParseAndValidate(t *testing.T) {
 		{"unknown", map[string]any{"clientTrust": map[string]any{"presets": map[string]any{"python": true}}}, true},
 		{"invalid-mode", map[string]any{"clientTrust": map[string]any{"enabled": "yes"}}, true},
 		{"invalid-pattern", map[string]any{"clientTrust": map[string]any{"containers": map[string]any{"include": []string{"app?"}}}}, true},
+		{"invalid-preset", map[string]any{"clientTrust": Config{SystemBundlePaths: map[string]string{"/ca": "/etc/ca"}}}, true},
+		{"relative-path", map[string]any{"clientTrust": Config{SystemBundlePaths: map[string]string{"os": "ca.pem"}}}, true},
+		{"root-path", map[string]any{"clientTrust": Config{SystemBundlePaths: map[string]string{"os": "/"}}}, true},
+		{"unclean-path", map[string]any{"clientTrust": Config{SystemBundlePaths: map[string]string{"os": "/a/../b"}}}, true},
 		{"empty-mounts", map[string]any{"clientTrust": map[string]any{"mounts": []any{}}}, true},
 		{"explicit-default-mount-without-path", map[string]any{"clientTrust": map[string]any{"mounts": defaultMounts}}, true},
 		{"explicit-default-mount-with-path", map[string]any{"clientTrust": map[string]any{
@@ -180,6 +184,183 @@ func TestEnvironmentUsesCustomBundlePath(t *testing.T) {
 	s.Client.Files.CABundle = "/unmounted.pem"
 	if s.Validate() == nil {
 		t.Fatal("accepted an unmounted bundle path")
+	}
+}
+
+func TestSystemBundleMounts(t *testing.T) {
+	const debian = "/etc/ssl/certs/ca-certificates.crt"
+	const alpine = "/etc/ssl/cert.pem"
+	s := parsed(t)
+	s.Client.SystemBundlePaths = map[string]string{"debian": debian, "alpine": alpine}
+	s.Client.Containers.IncludeInitContainers = true
+	original := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+			SystemBundleAnnotation: `{"app":"debian","setup":"alpine","excluded":"debian","agentio-proxy":"alpine"}`,
+			ExcludeAnnotation:      "excluded",
+		}},
+		Spec: corev1.PodSpec{
+			Containers:     []corev1.Container{{Name: "app"}, {Name: "metrics"}, {Name: "excluded"}},
+			InitContainers: []corev1.Container{{Name: "setup"}, {Name: "agentio-proxy"}},
+		},
+	}
+	pod := original.DeepCopy()
+	if _, err := Apply(original, pod, s, excludeProxy); err != nil {
+		t.Fatal(err)
+	}
+	if len(pod.Spec.Volumes) != 1 {
+		t.Fatalf("expected a shared CA volume, got %v", pod.Spec.Volumes)
+	}
+	targets := map[string]string{"app": debian, "setup": alpine}
+	for _, c := range []corev1.Container{pod.Spec.Containers[0], pod.Spec.InitContainers[0]} {
+		target := targets[c.Name]
+		want := corev1.VolumeMount{
+			Name:      "agentio-client-ca-bundle",
+			MountPath: target,
+			SubPath:   "ca-bundle.pem",
+			ReadOnly:  true,
+		}
+		if len(c.VolumeMounts) != 2 || c.VolumeMounts[0].MountPath != DefaultMountPath ||
+			!reflect.DeepEqual(c.VolumeMounts[1], want) {
+			t.Fatalf("%s mounts = %+v", c.Name, c.VolumeMounts)
+		}
+		for _, name := range []string{BundleEnvName, "SSL_CERT_FILE"} {
+			if v := env(c, name); v == nil || v.Value != target {
+				t.Fatalf("%s %s = %v, want %s", c.Name, name, v, target)
+			}
+		}
+	}
+	metrics := pod.Spec.Containers[1]
+	variable := env(metrics, BundleEnvName)
+	if len(metrics.VolumeMounts) != 1 || variable == nil || variable.Value != s.Client.Files.CABundle {
+		t.Fatal("unlisted container lost its standard CA configuration")
+	}
+	if len(pod.Spec.Containers[2].VolumeMounts) != 0 || len(pod.Spec.InitContainers[1].VolumeMounts) != 0 {
+		t.Fatal("system bundle annotation overrode container selection")
+	}
+	again := pod.DeepCopy()
+	if _, err := Apply(pod, again, s, excludeProxy); err != nil || !reflect.DeepEqual(again, pod) {
+		t.Fatalf("reapplying system mounts changed the Pod: %v", err)
+	}
+}
+
+func TestSystemBundleAnnotationFormats(t *testing.T) {
+	s := parsed(t)
+	s.Client.SystemBundlePaths = map[string]string{
+		"debian": "/etc/ssl/certs/ca-certificates.crt",
+		"alpine": "/etc/ssl/cert.pem",
+	}
+	pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}, {Name: "worker"}}}}
+	var want *corev1.Pod
+	for _, raw := range []string{
+		`{"app":"debian","worker":"alpine"}`,
+		"app: debian\nworker: alpine # second container\n",
+	} {
+		pod.Annotations = map[string]string{SystemBundleAnnotation: raw}
+		out := pod.DeepCopy()
+		if _, err := Apply(pod, out, s, excludeProxy); err != nil {
+			t.Fatal(err)
+		}
+		if want != nil && !reflect.DeepEqual(out.Spec, want.Spec) {
+			t.Fatal("JSON and YAML produced different Pod specs")
+		}
+		want = out
+	}
+}
+
+func TestSystemBundleUsesProjectedFile(t *testing.T) {
+	s := parsed(t)
+	s.Client.Mounts = append(s.Client.Mounts, Mount{
+		Name:      "company",
+		MountPath: "/trust",
+		Secret: &corev1.SecretVolumeSource{
+			SecretName: "company",
+			Items:      []corev1.KeyToPath{{Key: "ca", Path: "nested/roots.pem"}},
+		},
+	})
+	s.Client.Files.CABundle = "/trust/nested/roots.pem"
+	s.Client.SystemBundlePaths = map[string]string{"custom": "/etc/ca.pem"}
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{SystemBundleAnnotation: `{"app":"custom"}`}},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
+	}
+	out := pod.DeepCopy()
+	if _, err := Apply(pod, out, s, excludeProxy); err != nil {
+		t.Fatal(err)
+	}
+	mounts := out.Spec.Containers[0].VolumeMounts
+	if len(mounts) != 3 || mounts[2].Name != "agentio-client-ca-company" || mounts[2].SubPath != "nested/roots.pem" {
+		t.Fatalf("wrong system bundle source: %+v", mounts)
+	}
+}
+
+func TestSystemBundleRejections(t *testing.T) {
+	s := parsed(t)
+	s.Client.SystemBundlePaths = map[string]string{"os": "/etc/ssl/cert.pem"}
+	const valid = `{"app":"os"}`
+	for _, tc := range []struct {
+		name         string
+		annotation   string
+		existingPath string
+		want         string
+	}{
+		{"malformed", "{", "", SystemBundleAnnotation},
+		{"null", "null", "", SystemBundleAnnotation},
+		{"duplicate", `{"app":"os","app":"os"}`, "", "already defined"},
+		{"duplicate-yaml", "app: os\napp: os", "", "already defined"},
+		{"multiple-documents", "app: os\n---\nworker: os", "", SystemBundleAnnotation},
+		{"array", "- app: os", "", SystemBundleAnnotation},
+		{"non-string-json", `{"app":true}`, "", "string"},
+		{"non-string-yaml", "app: true", "", "string"},
+		{"unknown-yaml", "app: missing", "", "unknown preset"},
+		{"pattern", `{"app*":"os"}`, "", "invalid container name"},
+		{"unknown", `{"app":"unknown"}`, "", "unknown preset"},
+		{"raw-path", `{"app":"/etc/ssl/cert.pem"}`, "", "unknown preset"},
+		{"file", valid, "/etc/ssl/cert.pem", "conflicts"},
+		{"equivalent-path", valid, "/etc/ssl/cert.pem/", "conflicts"},
+		{"relative-file", valid, "etc/ssl/cert.pem", "conflicts"},
+		{"parent", valid, "/etc/ssl", "overlaps"},
+		{"relative-parent", valid, "etc/ssl", "overlaps"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{SystemBundleAnnotation: tc.annotation}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
+			}
+			if tc.existingPath != "" {
+				original.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{
+					{Name: "user", MountPath: tc.existingPath},
+				}
+			}
+			_, err := Apply(original, original.DeepCopy(), s, excludeProxy)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Apply error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSystemBundleAllExcluded(t *testing.T) {
+	s := parsed(t)
+	s.Client.SystemBundlePaths = map[string]string{"alpine": "/etc/ssl/cert.pem"}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{ExcludeAnnotation: "app"}},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
+	}
+	for _, raw := range []string{"{", `{"app":"missing"}`} {
+		pod.Annotations[SystemBundleAnnotation] = raw
+		_, err := Apply(pod, pod.DeepCopy(), s, excludeProxy)
+		if err == nil || !strings.Contains(err.Error(), SystemBundleAnnotation) {
+			t.Errorf("expected annotation error for %q, got %v", raw, err)
+		}
+	}
+	pod.Annotations[SystemBundleAnnotation] = `{"app":"alpine"}`
+	out := pod.DeepCopy()
+	warnings, err := Apply(pod, out, s, excludeProxy)
+	if err != nil || len(warnings) != 0 || !reflect.DeepEqual(pod, out) {
+		t.Fatalf("expected no injection for excluded app, got warnings %v, error %v, pod %+v", warnings, err, out)
 	}
 }
 

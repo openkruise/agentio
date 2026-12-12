@@ -208,6 +208,52 @@ func TestClientTrustEnvironment(t *testing.T) {
 	}
 }
 
+func TestClientTrustSystemBundle(t *testing.T) {
+	s := newScenario(t)
+	const systemPath = "/etc/ssl/certs/ca-certificates.crt"
+	settings := baseSettings()
+	settings["env"] = []string{}
+	settings["systemBundlePaths"] = map[string]string{"debian": systemPath}
+	s.configure(t, settings)
+
+	for _, tc := range []struct {
+		name       string
+		annotation string
+	}{
+		{"no-annotation", ""},
+		{"json", `{"app-main":"debian"}`},
+		{"yaml", "app-main: debian\n"},
+	} {
+		if !t.Run(tc.name, func(t *testing.T) {
+			pod := s.pod("system-bundle-" + tc.name)
+			pod.Spec.InitContainers = nil
+			if tc.annotation != "" {
+				pod.Annotations[annotationPrefix+"client-trust-system-bundle"] = tc.annotation
+			}
+			ready := s.createPod(t, pod)
+			for _, name := range []string{"app-main", "app-metrics"} {
+				trust := tc.annotation != "" && name == "app-main"
+				// Without SSL_CERT_FILE, Python uses the image's system trust paths.
+				harness.RetryAssertion(t, 2*time.Minute, time.Second, func() error {
+					result := s.probe(t, ready, name, "example.com")
+					if result.Env["SSL_CERT_FILE"] != nil {
+						return fmt.Errorf("%s unexpectedly received SSL_CERT_FILE", name)
+					}
+					if trust && !strings.Contains(fmt.Sprint(result.TLS.Issuer), "Agentio MITM Root CA") {
+						return fmt.Errorf("%s did not verify the MITM issuer: %+v", name, result.TLS)
+					}
+					if !trust && !strings.Contains(result.TLS.Error, "CERTIFICATE_VERIFY_FAILED") {
+						return fmt.Errorf("%s did not reject the MITM certificate: %+v", name, result.TLS)
+					}
+					return nil
+				})
+			}
+		}) {
+			return
+		}
+	}
+}
+
 func TestClientTrustGlobalOverrides(t *testing.T) {
 	s := newScenario(t)
 	settings := baseSettings()

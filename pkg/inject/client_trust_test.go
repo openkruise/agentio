@@ -17,6 +17,7 @@ package inject
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -72,6 +73,7 @@ func TestClientTrustOnlyEndpoint(t *testing.T) {
 }
 
 func TestClientTrustLabels(t *testing.T) {
+	const systemPath = "/etc/ssl/certs/ca-certificates.crt"
 	for _, tc := range []struct {
 		name          string
 		namespaceMode string
@@ -120,7 +122,10 @@ func TestClientTrustLabels(t *testing.T) {
 			}
 			wh := newTestWebhook(t, NativeSidecarModeDisabled)
 			wh.namespaces = namespaces
-			setClientTrustEnabled(t, wh, !tc.disabled)
+			setClientTrustConfig(t, wh, map[string]any{
+				"enabled":           !tc.disabled,
+				"systemBundlePaths": map[string]string{"debian": systemPath},
+			})
 			pod := testPod()
 			pod.Spec.HostNetwork = tc.hostNetwork
 			if tc.podMode != "" {
@@ -129,7 +134,7 @@ func TestClientTrustLabels(t *testing.T) {
 			if tc.pod != "" {
 				pod.Labels[clienttrust.InjectLabel] = tc.pod
 			}
-			pod.Annotations = map[string]string{}
+			pod.Annotations = map[string]string{clienttrust.SystemBundleAnnotation: `{"hello":"debian"}`}
 			if tc.annotation != "" {
 				pod.Annotations[clienttrust.EnableAnnotation] = tc.annotation
 			}
@@ -142,6 +147,12 @@ func TestClientTrustLabels(t *testing.T) {
 				t.Fatalf("CA=%v, want %v", got, tc.wantCA)
 			}
 			app := FindContainer("hello", out.Spec.Containers)
+			systemMount := slices.ContainsFunc(app.VolumeMounts, func(m corev1.VolumeMount) bool {
+				return m.MountPath == systemPath && m.ReadOnly && m.SubPath == "ca-bundle.pem"
+			})
+			if systemMount != tc.wantCA {
+				t.Fatalf("system bundle mount=%v, want %v", systemMount, tc.wantCA)
+			}
 			count := 0
 			for _, variable := range app.Env {
 				if variable.Name == clienttrust.BundleEnvName {
@@ -376,11 +387,16 @@ func TestClientTrustSupportedTemplates(t *testing.T) {
 
 func setClientTrustEnabled(t *testing.T, wh *Webhook, enabled bool) {
 	t.Helper()
+	setClientTrustConfig(t, wh, map[string]any{"enabled": enabled})
+}
+
+func setClientTrustConfig(t *testing.T, wh *Webhook, config map[string]any) {
+	t.Helper()
 	values := map[string]any{}
 	if err := json.Unmarshal([]byte(wh.valuesConfig.raw), &values); err != nil {
 		t.Fatal(err)
 	}
-	values["clientTrust"] = map[string]any{"enabled": enabled}
+	values["clientTrust"] = config
 	raw, err := json.Marshal(values)
 	if err != nil {
 		t.Fatal(err)

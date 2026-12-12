@@ -47,6 +47,7 @@ verify that CA injection does not depend on its host lists.
 | `TestClientTrustHTTPS` | Namespace and Pod-only enrollment; native/classic sidecars; Python, Node, curl and custom-client verified HTTPS; disabled/excluded clients reject MITM while public HTTPS succeeds |
 | `TestClientTrustContainerSelection` | Default/exact/glob selectors, exclusions, opt-out, no-match warnings, invalid annotations and mount overlap rejection |
 | `TestClientTrustEnvironment` | Explicit variable names, builtin deduplication, literal `env: []`, Preserve/Overwrite with existing `valueFrom`, custom client loading the builtin bundle |
+| `TestClientTrustSystemBundle` | With a preset configured and `SSL_CERT_FILE` unset, both containers reject the MITM certificate by default. JSON and YAML annotations enable trust only in the named container. |
 | `TestClientTrustGlobalOverrides` | Master disable blocks Pod opt-in; re-enable and explicit empty selector override |
 | `TestClientTrustCustomMount` | Readonly custom mount, key remapping, custom environment variables and actual business init completion |
 | `TestClientTrustSupportedTemplates` | Built-in ztunnel support, aliases, multiple templates, unsupported custom names, Pod opt-out and real HTTPS through a template alias |
