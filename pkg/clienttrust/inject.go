@@ -22,6 +22,8 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+	strictjson "sigs.k8s.io/json"
 
 	"istio.io/istio/pkg/util/sets"
 )
@@ -37,14 +39,23 @@ func Apply(original, pod *corev1.Pod, s Settings, excluded func(string) bool) ([
 	if err != nil {
 		return nil, err
 	}
-	variables := s.Client.variables()
+	systemMounts, err := s.Client.systemBundleMounts(original.Annotations, mounts)
+	if err != nil {
+		return nil, err
+	}
+	defaultVariables := s.Client.variables(s.Client.Files.CABundle)
 	for _, containers := range [][]corev1.Container{pod.Spec.Containers, pod.Spec.InitContainers} {
 		for i := range containers {
 			container := &containers[i]
 			if !selected.Contains(container.Name) {
 				continue
 			}
-			if err := installMounts(container, mounts); err != nil {
+			containerMounts, variables := mounts, defaultVariables
+			if system, ok := systemMounts[container.Name]; ok {
+				containerMounts = append(mounts, system)
+				variables = s.Client.variables(system.MountPath)
+			}
+			if err := installMounts(container, containerMounts); err != nil {
 				return nil, err
 			}
 			warnings = append(warnings, installEnv(container, variables, s.Client.EnvConflictPolicy)...)
@@ -93,14 +104,57 @@ func selectContainers(pod *corev1.Pod, c Containers, excluded func(string) bool)
 	return selected, nil, nil
 }
 
-func (c Config) variables() []corev1.EnvVar {
+func (c Config) systemBundleMounts(
+	annotations map[string]string, mounts []corev1.VolumeMount,
+) (map[string]corev1.VolumeMount, error) {
+	raw, ok := annotations[SystemBundleAnnotation]
+	if !ok {
+		return nil, nil
+	}
+	var presets map[string]string
+	strictErrors, err := strictjson.UnmarshalStrict([]byte(raw), &presets)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", SystemBundleAnnotation, err)
+	}
+	if len(strictErrors) > 0 {
+		return nil, fmt.Errorf("%s: %w", SystemBundleAnnotation, strictErrors[0])
+	}
+	if presets == nil {
+		return nil, fmt.Errorf("%s must be a JSON object mapping container names to presets", SystemBundleAnnotation)
+	}
+
+	// Validation guarantees that exactly one directory mount contains files.caBundle.
+	var file corev1.VolumeMount
+	for _, mount := range mounts {
+		if subPath, found := strings.CutPrefix(c.Files.CABundle, mount.MountPath+"/"); found {
+			file = mount
+			file.SubPath = subPath
+			break
+		}
+	}
+	result := make(map[string]corev1.VolumeMount, len(presets))
+	for container, preset := range presets {
+		if len(validation.IsDNS1123Label(container)) > 0 {
+			return nil, fmt.Errorf("%s: invalid container name %q", SystemBundleAnnotation, container)
+		}
+		target, ok := c.SystemBundlePaths[preset]
+		if !ok {
+			return nil, fmt.Errorf("%s: unknown preset %q for container %q", SystemBundleAnnotation, preset, container)
+		}
+		file.MountPath = target
+		result[container] = file
+	}
+	return result, nil
+}
+
+func (c Config) variables(bundlePath string) []corev1.EnvVar {
 	result := make([]corev1.EnvVar, 0, len(c.Env)+1)
-	result = append(result, corev1.EnvVar{Name: BundleEnvName, Value: c.Files.CABundle})
+	result = append(result, corev1.EnvVar{Name: BundleEnvName, Value: bundlePath})
 	for _, name := range c.Env {
 		if name == BundleEnvName {
 			continue
 		}
-		result = append(result, corev1.EnvVar{Name: name, Value: c.Files.CABundle})
+		result = append(result, corev1.EnvVar{Name: name, Value: bundlePath})
 	}
 	return result
 }
@@ -133,7 +187,11 @@ func installMounts(container *corev1.Container, mounts []corev1.VolumeMount) err
 	for _, mount := range mounts {
 		found := false
 		for _, existing := range container.VolumeMounts {
-			if existing.MountPath == mount.MountPath || existing.Name == mount.Name {
+			// Only the planned directory and single-file mounts may share a volume.
+			unexpected := existing.Name == mount.Name && !slices.ContainsFunc(mounts, func(m corev1.VolumeMount) bool {
+				return m.MountPath == existing.MountPath
+			})
+			if path.Clean(existing.MountPath) == mount.MountPath || unexpected {
 				if !reflect.DeepEqual(existing, mount) {
 					return fmt.Errorf("client trust mount %s conflicts in container %s", mount.MountPath, container.Name)
 				}

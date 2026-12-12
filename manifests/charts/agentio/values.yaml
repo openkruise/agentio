@@ -146,6 +146,9 @@ agentiod:
         includeInitContainers: false
       # Omit mounts/files to use the automatically distributed bundle.
       # Custom mounts require explicit items and files.caBundle.
+      # Map allowed preset names to system CA files, e.g. debian: /etc/ssl/certs/ca-certificates.crt.
+      # Pods opt in per container with sidecar.agentio.kruise.io/client-trust-system-bundle.
+      systemBundlePaths: {}
       # AGENTIO_TRUST_BUNDLE is always injected with the CA bundle path.
       # These additional names receive the same path; use [] to omit them.
       env:

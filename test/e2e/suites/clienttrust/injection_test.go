@@ -208,6 +208,31 @@ func TestClientTrustEnvironment(t *testing.T) {
 	}
 }
 
+func TestClientTrustSystemBundle(t *testing.T) {
+	s := newScenario(t)
+	settings := baseSettings()
+	settings["env"] = []string{}
+	settings["systemBundlePaths"] = map[string]string{"debian": "/etc/ssl/certs/ca-certificates.crt"}
+	s.configure(t, settings)
+	pod := s.pod("system-bundle")
+	pod.Spec.InitContainers = nil
+	pod.Annotations[annotationPrefix+"client-trust-system-bundle"] = `{"app-main":"debian"}`
+	ready := s.createPod(t, pod)
+
+	// Python's default SSL context uses the image's system trust paths when SSL_CERT_FILE is unset.
+	harness.RetryAssertion(t, 2*time.Minute, time.Second, func() error {
+		app := s.probe(t, ready, "app-main", "example.com")
+		if app.Env["SSL_CERT_FILE"] != nil || !strings.Contains(fmt.Sprint(app.TLS.Issuer), "Agentio MITM Root CA") {
+			return fmt.Errorf("system bundle did not verify the MITM issuer: %+v", app)
+		}
+		metrics := s.probe(t, ready, "app-metrics", "example.com")
+		if !strings.Contains(metrics.TLS.Error, "CERTIFICATE_VERIFY_FAILED") {
+			return fmt.Errorf("unlisted container did not reject the MITM certificate: %+v", metrics.TLS)
+		}
+		return nil
+	})
+}
+
 func TestClientTrustGlobalOverrides(t *testing.T) {
 	s := newScenario(t)
 	settings := baseSettings()

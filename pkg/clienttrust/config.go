@@ -43,6 +43,8 @@ const (
 	PackageAnnotation = "client-trust.agentio.kruise.io/package"
 	DefaultMountPath  = "/etc/agentio/client-ca"
 	BundleEnvName     = "AGENTIO_TRUST_BUNDLE"
+
+	SystemBundleAnnotation = "sidecar.agentio.kruise.io/client-trust-system-bundle"
 )
 
 // Config selects business containers and their client trust configuration.
@@ -53,6 +55,9 @@ type Config struct {
 	Files             Files      `json:"files,omitempty"`
 	Env               []string   `json:"env"`
 	EnvConflictPolicy string     `json:"envConflictPolicy,omitempty"`
+
+	// SystemBundlePaths maps preset names to system CA files that Pods may opt into.
+	SystemBundlePaths map[string]string `json:"systemBundlePaths,omitempty"`
 }
 
 // Containers selects original business containers by name patterns.
@@ -70,7 +75,7 @@ type Mount struct {
 	Secret    *corev1.SecretVolumeSource    `json:"secret,omitempty"`
 }
 
-// Files supplies the mounted bundle path injected into every configured environment variable.
+// Files identifies the mounted bundle used for client trust.
 type Files struct {
 	CABundle string `json:"caBundle,omitempty"`
 }
@@ -196,6 +201,14 @@ func (s Settings) Validate() error {
 	}
 	if !files.Contains(c.Files.CABundle) {
 		return fmt.Errorf("AGENTIO_TRUST_BUNDLE requires files.caBundle pointing to a mounted file")
+	}
+	for preset, file := range c.SystemBundlePaths {
+		if len(validation.IsDNS1123Label(preset)) > 0 {
+			return fmt.Errorf("invalid systemBundlePaths preset %q", preset)
+		}
+		if !cleanAbsolute(file) || file == "/" {
+			return fmt.Errorf("systemBundlePaths[%q] must be a clean absolute file path, got %q", preset, file)
+		}
 	}
 	return validateEnv(c.Env)
 }
