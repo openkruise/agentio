@@ -183,7 +183,9 @@ func TestClientTrustWebhookSelection(t *testing.T) {
 }
 
 func TestClientTrustChartContract(t *testing.T) {
-	manifest := renderAgentio(t, "--set", "profile=sidecar", "--set", "agentiod.injector.clientTrust.enabled=true")
+	const systemPath = "/etc/ssl/certs/ca-certificates.crt"
+	manifest := renderAgentio(t, "--set", "profile=sidecar", "--set", "agentiod.injector.clientTrust.enabled=true",
+		"--set", "agentiod.injector.clientTrust.systemBundlePaths.debian="+systemPath)
 	foundDeployment, foundConfig := false, false
 	for _, document := range bytes.Split([]byte(manifest), []byte("\n---")) {
 		var object renderedObject
@@ -222,6 +224,9 @@ func TestClientTrustChartContract(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if settings.Client.SystemBundlePaths["debian"] != systemPath {
+				t.Fatalf("system bundle presets = %v", settings.Client.SystemBundlePaths)
+			}
 			if !settings.Client.Enabled || !reflect.DeepEqual(settings.Client.Env, []string{"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE"}) {
 				t.Fatal("incorrect defaults")
 			}
@@ -239,6 +244,9 @@ func TestClientTrustChartRejectsInvalidConfiguration(t *testing.T) {
 		{"--set-string", "agentiod.injector.clientTrust.enabled=true"},
 		{"--set-string", "agentiod.injector.clientTrust.enabled=false"},
 		{"--set", "agentiod.injector.clientTrust.presets.python=true"},
+		{"--set", "agentiod.injector.clientTrust.systemBundlePaths.debian=relative.pem"},
+		{"--set", "agentiod.injector.clientTrust.systemBundlePaths.debian=/etc/../ca.pem"},
+		{"--set-json", `agentiod.injector.clientTrust.systemBundlePaths={"/ca.pem":"/etc/ca.pem"}`},
 		{"--set-json", `agentiod.injector.clientTrust.env=[{"name":"SSL_CERT_FILE","value":"/ca.pem"}]`},
 		{"--set-json", `agentiod.injector.clientTrust.env=[{"name":"SSL_CERT_FILE","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}}]`},
 		{"--set-json", `agentiod.injector.clientTrust.env=["SSL_CERT_FILE","SSL_CERT_FILE"]`},
