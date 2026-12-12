@@ -321,7 +321,8 @@ func TestSystemBundleAllExcluded(t *testing.T) {
 	}
 	for _, raw := range []string{"{", `{"app":"missing"}`} {
 		pod.Annotations[SystemBundleAnnotation] = raw
-		if _, err := Apply(pod, pod.DeepCopy(), s, excludeProxy); err == nil || !strings.Contains(err.Error(), SystemBundleAnnotation) {
+		_, err := Apply(pod, pod.DeepCopy(), s, excludeProxy)
+		if err == nil || !strings.Contains(err.Error(), SystemBundleAnnotation) {
 			t.Errorf("expected annotation error for %q, got %v", raw, err)
 		}
 	}

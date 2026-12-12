@@ -166,7 +166,10 @@ func installVolumes(pod *corev1.Pod, s Settings) ([]corev1.VolumeMount, bool, er
 	managed := false
 	for _, m := range s.Client.Mounts {
 		mount := m.volumeMount()
-		desired := corev1.Volume{Name: mount.Name, VolumeSource: corev1.VolumeSource{ConfigMap: m.ConfigMap, Secret: m.Secret}}
+		desired := corev1.Volume{
+			Name:         mount.Name,
+			VolumeSource: corev1.VolumeSource{ConfigMap: m.ConfigMap, Secret: m.Secret},
+		}
 		index := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == mount.Name })
 		if index < 0 {
 			pod.Spec.Volumes = append(pod.Spec.Volumes, *desired.DeepCopy())
