@@ -33,61 +33,55 @@ import (
 )
 
 func TestEgressTargetFilterStateWritersCompatible(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		for _, terminatedTLS := range []bool{false, true} {
-			t.Run(fmt.Sprintf("legacy=%t/tls=%t", legacy, terminatedTLS), func(t *testing.T) {
-				b := &resourceBuilder{legacyGateway: legacy}
-				h, err := b.buildForwardHCM(HTTPForwardProxy, effectiveConfig{
-					gateway: &configv1.EgressGateway{ServiceEntries: []*configv1.EgressServiceEntry{{
-						Hosts:     []string{"test.invalid"},
-						Endpoints: []*configv1.EgressServiceEntryEndpoint{{Address: "192.0.2.1"}},
-					}}},
-					extProc: &configv1.ExtProcProvider{Service: "epe", Port: 9002},
-				}, terminatedTLS)
-				if err != nil {
-					t.Fatal(err)
-				}
-				writes := map[string]bool{}
-				lastWriter := map[string]string{}
-				for _, filter := range h.HttpFilters {
-					cfg := &state.Config{}
-					typed := filter.GetTypedConfig()
-					if typed.MessageIs(&matching.ExtensionWithMatcher{}) {
-						wrapped := &matching.ExtensionWithMatcher{}
-						if err := typed.UnmarshalTo(wrapped); err != nil {
-							t.Fatal(err)
-						}
-						typed = wrapped.GetExtensionConfig().GetTypedConfig()
-					}
-					if !typed.MessageIs(cfg) {
-						continue
-					}
-					if err := typed.UnmarshalTo(cfg); err != nil {
+	for _, terminatedTLS := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tls=%t", terminatedTLS), func(t *testing.T) {
+			b := &resourceBuilder{}
+			h, err := b.buildForwardHCM(HTTPForwardProxy, effectiveConfig{
+				gateway: &configv1.EgressGateway{ServiceEntries: []*configv1.EgressServiceEntry{{
+					Hosts:     []string{"test.invalid"},
+					Endpoints: []*configv1.EgressServiceEntryEndpoint{{Address: "192.0.2.1"}},
+				}}},
+				extProc: &configv1.ExtProcProvider{Service: "epe", Port: 9002},
+			}, terminatedTLS)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writes := map[string]bool{}
+			lastWriter := map[string]string{}
+			for _, filter := range h.HttpFilters {
+				cfg := &state.Config{}
+				typed := filter.GetTypedConfig()
+				if typed.MessageIs(&matching.ExtensionWithMatcher{}) {
+					wrapped := &matching.ExtensionWithMatcher{}
+					if err := typed.UnmarshalTo(wrapped); err != nil {
 						t.Fatal(err)
 					}
-					for _, value := range cfg.OnRequestHeaders {
-						key := value.GetObjectKey()
-						if key != dynamicHostKey && key != dynamicPortKey && key != model.FilterStateRouteUpstream {
-							continue
-						}
-						if previous, exists := writes[key]; exists && (previous || previous != value.ReadOnly) {
-							t.Fatalf(
-								"%s conflicts with %s writing %s: readOnly=%t -> %t",
-								filter.Name, lastWriter[key], key, previous, value.ReadOnly,
-							)
-						}
-						writes[key], lastWriter[key] = value.ReadOnly, filter.Name
+					typed = wrapped.GetExtensionConfig().GetTypedConfig()
+				}
+				if !typed.MessageIs(cfg) {
+					continue
+				}
+				if err := typed.UnmarshalTo(cfg); err != nil {
+					t.Fatal(err)
+				}
+				for _, value := range cfg.OnRequestHeaders {
+					key := value.GetObjectKey()
+					if key != model.FilterStateRouteUpstream {
+						continue
 					}
+					if previous, exists := writes[key]; exists && (previous || previous != value.ReadOnly) {
+						t.Fatalf(
+							"%s conflicts with %s writing %s: readOnly=%t -> %t",
+							filter.Name, lastWriter[key], key, previous, value.ReadOnly,
+						)
+					}
+					writes[key], lastWriter[key] = value.ReadOnly, filter.Name
 				}
-				if legacy && (lastWriter[dynamicHostKey] != "agentio.egress_target" ||
-					lastWriter[dynamicPortKey] != "agentio.egress_target") {
-					t.Fatal("EPE must select the final DFP address")
-				}
-				if !legacy && lastWriter[model.FilterStateRouteUpstream] != "agentio.egress_target" {
-					t.Fatal("missing native upstream writer")
-				}
-			})
-		}
+			}
+			if lastWriter[model.FilterStateRouteUpstream] != "agentio.egress_target" {
+				t.Fatal("missing native upstream writer")
+			}
+		})
 	}
 }
 
@@ -103,8 +97,7 @@ func TestEgressAuthorizationPinsOriginalDstTarget(t *testing.T) {
 				},
 			},
 		),
-		DiscoveryAddress: "agentiod:15012",
-		TrustDomain:      "cluster.local",
+		TrustDomain: "cluster.local",
 	}
 	if _, err := Build(in); err != nil {
 		t.Fatal(err)

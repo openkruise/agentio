@@ -31,78 +31,73 @@ import (
 )
 
 func TestGatewayRouteOverridesUseOneWildcardAndIgnoreRequestPort(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		resources, err := Build(Inputs{
-			LegacyGateway:    legacy,
-			DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-			TrustDomain:      "cluster.local",
-			Gateway: testGateway(&configv1.EgressGateway{
-				Http: &configv1.GatewayHttpSettings{
-					Routing: &configv1.HttpRoutingSettings{
-						Fallback: &configv1.HttpRouteSettings{Timeout: durationpb.New(time.Second)},
-						HostOverrides: []*configv1.HttpRouteOverride{
-							{
-								Hosts:    []string{"*", "api.example.com"},
-								Settings: &configv1.HttpRouteSettings{Timeout: durationpb.New(2 * time.Second)},
-							},
-							{
-								Hosts:    []string{"*.example.org"},
-								Settings: &configv1.HttpRouteSettings{Timeout: durationpb.New(3 * time.Second)},
-							},
+	resources, err := Build(Inputs{
+		TrustDomain: "cluster.local",
+		Gateway: testGateway(&configv1.EgressGateway{
+			Http: &configv1.GatewayHttpSettings{
+				Routing: &configv1.HttpRoutingSettings{
+					Fallback: &configv1.HttpRouteSettings{Timeout: durationpb.New(time.Second)},
+					HostOverrides: []*configv1.HttpRouteOverride{
+						{
+							Hosts:    []string{"*", "api.example.com"},
+							Settings: &configv1.HttpRouteSettings{Timeout: durationpb.New(2 * time.Second)},
+						},
+						{
+							Hosts:    []string{"*.example.org"},
+							Settings: &configv1.HttpRouteSettings{Timeout: durationpb.New(3 * time.Second)},
 						},
 					},
 				},
-			}),
-		})
-		if err != nil {
-			t.Fatal(err)
+			},
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := messagesOf(
+		t,
+		resources,
+		model.RouteType,
+		func() *routev3.RouteConfiguration { return &routev3.RouteConfiguration{} },
+	)
+	for _, name := range []string{HTTPForwardProxy, TLSConnectOriginate} {
+		rc := routes[name]
+		if !rc.GetIgnorePortInHostMatching() {
+			t.Fatalf("%s must match api.example.com:8443 and api.example.com identically", name)
 		}
-		routes := messagesOf(
-			t,
-			resources,
-			model.RouteType,
-			func() *routev3.RouteConfiguration { return &routev3.RouteConfiguration{} },
-		)
-		for _, name := range []string{(&resourceBuilder{legacyGateway: legacy}).httpForwardName(), TLSConnectOriginate} {
-			rc := routes[name]
-			if !rc.GetIgnorePortInHostMatching() {
-				t.Fatalf("%s must match api.example.com:8443 and api.example.com identically", name)
+		seen := map[string]bool{}
+		for _, vh := range rc.GetVirtualHosts() {
+			forward := vh.GetRoutes()[1]
+			wantCluster := name
+			if name == HTTPForwardProxy {
+				wantCluster = PassthroughCluster
 			}
-			seen := map[string]bool{}
-			for _, vh := range rc.GetVirtualHosts() {
-				forward := vh.GetRoutes()[1]
-				wantCluster := name
-				if !legacy && name == HTTPForwardProxy {
-					wantCluster = PassthroughCluster
+			if forward.GetRoute().GetCluster() != wantCluster || forward.GetDecorator().GetOperation() != name {
+				t.Fatalf("%s must use %s without changing its trace operation", name, wantCluster)
+			}
+			for _, domain := range vh.GetDomains() {
+				if seen[domain] {
+					t.Fatalf("duplicate virtual-host domain %q", domain)
 				}
-				if forward.GetRoute().GetCluster() != wantCluster || forward.GetDecorator().GetOperation() != name {
-					t.Fatalf("%s must use %s without changing its trace operation", name, wantCluster)
+				seen[domain] = true
+				want := 2 * time.Second
+				if domain == "*.example.org" {
+					want = 3 * time.Second
 				}
-				for _, domain := range vh.GetDomains() {
-					if seen[domain] {
-						t.Fatalf("duplicate virtual-host domain %q", domain)
-					}
-					seen[domain] = true
-					want := 2 * time.Second
-					if domain == "*.example.org" {
-						want = 3 * time.Second
-					}
-					if got := vh.GetRoutes()[1].GetRoute().GetTimeout().AsDuration(); got != want {
-						t.Fatalf("domain %s timeout = %v, want %v", domain, got, want)
-					}
+				if got := vh.GetRoutes()[1].GetRoute().GetTimeout().AsDuration(); got != want {
+					t.Fatalf("domain %s timeout = %v, want %v", domain, got, want)
 				}
 			}
-			if len(seen) != 3 || !seen["*"] || !seen["api.example.com"] || !seen["*.example.org"] {
-				t.Fatalf("unexpected domains: %v", seen)
-			}
+		}
+		if len(seen) != 3 || !seen["*"] || !seen["api.example.com"] || !seen["*.example.org"] {
+			t.Fatalf("unexpected domains: %v", seen)
 		}
 	}
 }
 
 func TestGatewayRoutesUseSupportedAgentioRetries(t *testing.T) {
 	resources, err := Build(Inputs{
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
+		TrustDomain: "cluster.local",
 		Gateway: testGateway(&configv1.EgressGateway{
 			Http: &configv1.GatewayHttpSettings{
 				Routing: &configv1.HttpRoutingSettings{

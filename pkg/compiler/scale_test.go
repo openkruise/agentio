@@ -54,9 +54,6 @@ func TestCompileMixedEndpointsAtScale(t *testing.T) {
 	if got := len(snapshot.List(model.SandboxType)); got != 2_500 {
 		t.Fatalf("Sandbox resources = %d, want 2500", got)
 	}
-	if got := len(snapshot.List(model.SniTrafficPolicyType)); got != 0 {
-		t.Fatalf("independent SNI policy resources = %d, want 0", got)
-	}
 	for _, resource := range snapshot.List(model.AddressType) {
 		if facts := resource.Facts.Workload; facts != nil {
 			if len(facts.AuthorizationRefs) != scalePolicies || len(facts.TrafficPolicyRefs) != scalePolicies {

@@ -267,7 +267,7 @@ func gatewayResourceName(typeURL, gateway, xdsName string) string {
 
 func gatewayGraphHashes(snapshot model.ResourceSet, gatewayKey string) map[string]string {
 	result := map[string]string{}
-	for _, typeURL := range []string{model.ClusterType, model.ListenerType, model.RouteType, model.ExtensionConfigurationType, model.ProxyConfigType} {
+	for _, typeURL := range []string{model.ClusterType, model.ListenerType, model.RouteType, model.ExtensionConfigurationType} {
 		for _, resource := range snapshot.ListResourcesOwnedByGateway(typeURL, gatewayKey) {
 			result[resource.ResourceName()] = resource.Hash
 		}
@@ -501,7 +501,6 @@ func validCompilerInputs(stop <-chan struct{}) Inputs {
 		SandboxMode:                true,
 		ClusterID:                  "cluster",
 		RootNamespace:              "agentio-system",
-		DiscoveryAddress:           "agentiod.agentio-system.svc:15012",
 		TrustDomain:                "cluster.local",
 		Sandboxes:                  krt.NewStaticCollection[model.Sandbox](nil, nil, options...),
 		Workloads:                  krt.NewStaticCollection[model.Workload](nil, nil, options...),
@@ -658,7 +657,7 @@ func resourceValue(t testing.TB, resource model.Resource) *anypb.Any {
 	if resource.Value != nil {
 		return resource.Value
 	}
-	encoded, err := resource.Generate(model.ClientScope{Class: model.ClientEgressGateway}, resource.Key.TypeURL)
+	encoded, err := resource.Generate(model.ClientScope{Class: model.ClientAgentioEgress}, resource.Key.TypeURL)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -66,7 +66,7 @@ func TestTrafficPolicyBodyUpdateDoesNotRecomputeWorkloadPolicies(t *testing.T) {
 			builder.WithName,
 			builder,
 		)
-		workloads := newWorkloadPolicies(inputs, policies, nil, failures, builder.WithName)
+		workloads := newWorkloadPolicies(inputs, policies, failures, builder.WithName)
 		if !workloads.WaitUntilSynced(stop) {
 			t.Fatal("Workload policies did not sync")
 		}
@@ -141,7 +141,7 @@ func TestSecurityProfileBodyUpdateDoesNotRecomputeWorkloadPolicies(t *testing.T)
 		failures := newFailureRecorder()
 		policies := newPolicyCollections(inputs, newConfiguration(inputs, failures, builder.WithName),
 			newTrafficPolicyInputs(inputs), failures, builder.WithName, builder)
-		workloads := newWorkloadPolicies(inputs, policies, nil, failures, builder.WithName)
+		workloads := newWorkloadPolicies(inputs, policies, failures, builder.WithName)
 		bodies := newSecurityProfileResources(policies.securityProfiles, failures, builder.WithName)
 		if !workloads.WaitUntilSynced(stop) || !bodies.WaitUntilSynced(stop) {
 			t.Fatal("profile and Workload collections did not sync")
@@ -188,12 +188,12 @@ func TestSecurityProfileBodyUpdateDoesNotRecomputeWorkloadPolicies(t *testing.T)
 		for _, client := range clients {
 			matched := workloads.GetKey(client.UID)
 			if matched == nil || len(matched.SecurityProfileReferences) != 1 ||
-				matched.SecurityProfileReferences[0].Uid != "new" || len(matched.SNIPolicy.GetRules()) != 1 {
-				t.Fatal("identity or SNI change did not reach the bound Workload")
+				matched.SecurityProfileReferences[0].Uid != "new" {
+				t.Fatal("SNI update changed the bound profile UID")
 			}
 		}
-		if got := workloads.Metadata()["recomputeTotal"].(uint64); got != recomputes+2*count {
-			t.Fatalf("SNI change did not recompute exactly the bound Workloads: %d", got)
+		if got := workloads.Metadata()["recomputeTotal"].(uint64); got != recomputes+count {
+			t.Fatalf("SNI change recomputed %d Workloads, want 0", got-recomputes-count)
 		}
 		sources.DeleteObject(source.ResourceName())
 		synctest.Wait()

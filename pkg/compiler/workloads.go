@@ -46,12 +46,10 @@ func newWorkloadResources(
 			var egressGatewayKeys, authorizationNames []string
 			var trafficPolicyReferences, securityProfileReferences []*extensionsv1.PolicyResourceReference
 			var egressPolicies *extensionsv1.EgressPolicies
-			var sniPolicy *extensionsv1.SniTrafficPolicy
 			if selected := krt.FetchOne(ctx, workloadPolicies, krt.FilterKey(workload.UID)); selected != nil {
 				trafficPolicyReferences = selected.TrafficPolicyReferences
 				securityProfileReferences = selected.SecurityProfileReferences
 				authorizationNames = selected.AuthorizationNames
-				sniPolicy = selected.SNIPolicy
 				egressPolicies = selected.EgressPolicies
 				egressGatewayKeys = selected.GatewayReferences
 			}
@@ -104,7 +102,6 @@ func newWorkloadResources(
 			projection := wdsProjection{
 				ClusterID:                 inputs.ClusterID,
 				Workload:                  workload,
-				SNIPolicy:                 sniPolicy,
 				EgressPolicies:            egressPolicies,
 				AuthorizationNames:        authorizationNames,
 				TrafficPolicyReferences:   trafficPolicyReferences,

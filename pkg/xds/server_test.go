@@ -78,7 +78,7 @@ func TestNewServerRegistersAllClientClassMetrics(t *testing.T) {
 	for _, class := range []model.ClientClass{
 		model.ClientSharedZTunnel,
 		model.ClientDedicatedZTunnel,
-		model.ClientEgressGateway,
+		model.ClientAgentioEgress,
 	} {
 		line := fmt.Sprintf(`agentio_xds_connections_by_class{class="%s"} 0`, class)
 		if !strings.Contains(body, line+"\n") {

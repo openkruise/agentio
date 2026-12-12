@@ -389,7 +389,6 @@ func (p *controlPlane) newResourceCompiler(
 		TelemetryProviderOverrides: sources.TelemetryProviderOverrides,
 		AgentioConfig:              sources.AgentioConfig,
 		Resolve:                    resolver.Resolve,
-		DiscoveryAddress:           features.ServiceName + ":15012",
 		TrustDomain:                options.TrustDomain,
 		GatewayTrustBundle:         gatewayTrustBundle,
 	}, p.krtBuilder)

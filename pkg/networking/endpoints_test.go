@@ -66,115 +66,107 @@ func TestExtProcEDS(t *testing.T) {
 			PeerSpiffeIds: []string{"spiffe://cluster.local/ns/system/sa/epe"},
 		},
 	}
-	for _, legacy := range []bool{false, true} {
-		inputs := Inputs{
-			LegacyGateway:      legacy,
-			Gateway:            testGateway(nil),
-			GlobalExtProc:      provider,
-			AdditionalExtProcs: []*configv1.ExtProcProvider{{Name: "second", ServiceRef: provider.ServiceRef}},
-			Services:           []model.Service{service},
-			Endpoints:          endpoints,
-			DiscoveryAddress:   "agentiod:15012",
-			TrustDomain:        "cluster.local",
+	inputs := Inputs{
+		Gateway:            testGateway(nil),
+		GlobalExtProc:      provider,
+		AdditionalExtProcs: []*configv1.ExtProcProvider{{Name: "second", ServiceRef: provider.ServiceRef}},
+		Services:           []model.Service{service},
+		Endpoints:          endpoints,
+		TrustDomain:        "cluster.local",
+	}
+	compiled, err := BuildGateway(inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, resource := range compiled.StaticResources {
+		if resource.Key.TypeURL == model.EndpointType {
+			t.Fatal("gateway compilation contains a placeholder EDS resource")
 		}
-		compiled, err := BuildGateway(inputs)
-		if err != nil {
+	}
+	resources, err := Build(inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, resource := range resources {
+		if resource.Key.TypeURL != model.EndpointType {
+			continue
+		}
+		prefix := inputs.Gateway.ResourceName() + "|"
+		if resource.Key.Name != prefix+resource.XDSName ||
+			resource.Facts.GatewayOwner != inputs.Gateway.ResourceName() {
+			t.Fatalf("incorrect EDS publication identity: %+v", resource)
+		}
+	}
+	clusters := messagesOf(
+		t,
+		resources,
+		model.ClusterType,
+		func() *clusterv3.Cluster { return &clusterv3.Cluster{} },
+	)
+	assignments := messagesOf(
+		t,
+		resources,
+		model.EndpointType,
+		func() *endpointv3.ClusterLoadAssignment { return &endpointv3.ClusterLoadAssignment{} },
+	)
+	if len(assignments) != 2 {
+		t.Fatalf("EDS assignments=%v", assignments)
+	}
+	for _, name := range []string{ExtProcCluster, "agentio.additional-ext-proc.second"} {
+		cluster := clusters[name]
+		if cluster.GetType() != clusterv3.Cluster_EDS || cluster.LoadAssignment != nil ||
+			cluster.GetEdsClusterConfig().
+				GetServiceName() !=
+				name || cluster.GetEdsClusterConfig().GetEdsConfig().GetAds() == nil {
+			t.Fatalf("invalid EDS cluster: %v", cluster)
+		}
+		if err := cluster.ValidateAll(); err != nil {
 			t.Fatal(err)
 		}
-		for _, resource := range compiled.StaticResources {
-			if resource.Key.TypeURL == model.EndpointType {
-				t.Fatal("gateway compilation contains a placeholder EDS resource")
-			}
-		}
-		resources, err := Build(inputs)
-		if err != nil {
+		assignment := assignments[name]
+		if err := assignment.ValidateAll(); err != nil {
 			t.Fatal(err)
 		}
-		for _, resource := range resources {
-			if resource.Key.TypeURL != model.EndpointType {
-				continue
-			}
-			prefix := inputs.Gateway.ResourceName() + "|"
-			if !legacy {
-				prefix += "agentio-egress|"
-			}
-			if resource.Key.Name != prefix+resource.XDSName ||
-				resource.Facts.GatewayOwner != inputs.Gateway.ResourceName() ||
-				resource.Facts.AgentioEgress != !legacy {
-				t.Fatalf("legacy=%v incorrect EDS publication identity: %+v", legacy, resource)
-			}
-		}
-		clusters := messagesOf(
-			t,
-			resources,
-			model.ClusterType,
-			func() *clusterv3.Cluster { return &clusterv3.Cluster{} },
-		)
-		assignments := messagesOf(
-			t,
-			resources,
-			model.EndpointType,
-			func() *endpointv3.ClusterLoadAssignment { return &endpointv3.ClusterLoadAssignment{} },
-		)
-		if len(assignments) != 2 {
-			t.Fatalf("EDS assignments=%v", assignments)
-		}
-		for _, name := range []string{ExtProcCluster, "agentio.additional-ext-proc.second"} {
-			cluster := clusters[name]
-			if cluster.GetType() != clusterv3.Cluster_EDS || cluster.LoadAssignment != nil ||
-				cluster.GetEdsClusterConfig().
-					GetServiceName() !=
-					name || cluster.GetEdsClusterConfig().GetEdsConfig().GetAds() == nil {
-				t.Fatalf("legacy=%v invalid EDS cluster: %v", legacy, cluster)
-			}
-			if err := cluster.ValidateAll(); err != nil {
-				t.Fatal(err)
-			}
-			assignment := assignments[name]
-			if err := assignment.ValidateAll(); err != nil {
-				t.Fatal(err)
-			}
-			var addresses []string
-			for _, locality := range assignment.Endpoints {
-				for _, ep := range locality.LbEndpoints {
-					address := ep.GetEndpoint().GetAddress().GetSocketAddress()
-					if address.GetPortValue() != 19002 {
-						t.Fatalf("Service port was not mapped: %v", address)
-					}
-					addresses = append(addresses, address.GetAddress())
+		var addresses []string
+		for _, locality := range assignment.Endpoints {
+			for _, ep := range locality.LbEndpoints {
+				address := ep.GetEndpoint().GetAddress().GetSocketAddress()
+				if address.GetPortValue() != 19002 {
+					t.Fatalf("Service port was not mapped: %v", address)
 				}
-			}
-			if !reflect.DeepEqual(addresses, []string{"10.0.0.1", "2001:db8::1"}) {
-				t.Fatalf("eligible addresses=%v", addresses)
+				addresses = append(addresses, address.GetAddress())
 			}
 		}
-		dnsProvider := proto.Clone(provider).(*configv1.ExtProcProvider)
-		dnsProvider.ServiceRef = nil
-		inputs.GlobalExtProc = dnsProvider
-		inputs.AdditionalExtProcs = nil
-		dns, err := Build(inputs)
-		if err != nil {
-			t.Fatal(err)
+		if !reflect.DeepEqual(addresses, []string{"10.0.0.1", "2001:db8::1"}) {
+			t.Fatalf("eligible addresses=%v", addresses)
 		}
-		dnsClusters := messagesOf(t, dns, model.ClusterType, func() *clusterv3.Cluster { return &clusterv3.Cluster{} })
-		if dnsClusters[ExtProcCluster].GetType() != clusterv3.Cluster_STRICT_DNS ||
-			!proto.Equal(dnsClusters[ExtProcCluster].TransportSocket, clusters[ExtProcCluster].TransportSocket) ||
-			!proto.Equal(
-				dnsClusters[ExtProcCluster].TypedExtensionProtocolOptions[httpProtocolOptionsType],
-				clusters[ExtProcCluster].TypedExtensionProtocolOptions[httpProtocolOptionsType],
-			) {
-			t.Fatal("EDS changed TLS or HTTP/2 settings, or DNS compatibility was lost")
-		}
-		if assignments := messagesOf(
-			t,
-			dns,
-			model.EndpointType,
-			func() *endpointv3.ClusterLoadAssignment { return &endpointv3.ClusterLoadAssignment{} },
-		); len(
-			assignments,
-		) != 0 {
-			t.Fatalf("DNS configuration retained EDS assignments: %v", assignments)
-		}
+	}
+	dnsProvider := proto.Clone(provider).(*configv1.ExtProcProvider)
+	dnsProvider.ServiceRef = nil
+	inputs.GlobalExtProc = dnsProvider
+	inputs.AdditionalExtProcs = nil
+	dns, err := Build(inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dnsClusters := messagesOf(t, dns, model.ClusterType, func() *clusterv3.Cluster { return &clusterv3.Cluster{} })
+	if dnsClusters[ExtProcCluster].GetType() != clusterv3.Cluster_STRICT_DNS ||
+		!proto.Equal(dnsClusters[ExtProcCluster].TransportSocket, clusters[ExtProcCluster].TransportSocket) ||
+		!proto.Equal(
+			dnsClusters[ExtProcCluster].TypedExtensionProtocolOptions[httpProtocolOptionsType],
+			clusters[ExtProcCluster].TypedExtensionProtocolOptions[httpProtocolOptionsType],
+		) {
+		t.Fatal("EDS changed TLS or HTTP/2 settings, or DNS compatibility was lost")
+	}
+	if assignments := messagesOf(
+		t,
+		dns,
+		model.EndpointType,
+		func() *endpointv3.ClusterLoadAssignment { return &endpointv3.ClusterLoadAssignment{} },
+	); len(
+		assignments,
+	) != 0 {
+		t.Fatalf("DNS configuration retained EDS assignments: %v", assignments)
 	}
 }
 

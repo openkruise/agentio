@@ -29,7 +29,7 @@ import (
 )
 
 func TestSecurityProfileReferencesDeltaDelivery(t *testing.T) {
-	for _, typeURL := range []string{model.AddressType, model.WorkloadType, model.SandboxType} {
+	for _, typeURL := range []string{model.WorkloadType, model.SandboxType} {
 		t.Run(typeURL, func(t *testing.T) {
 			base := addressResource(t, "client", "client")
 			if typeURL == model.SandboxType {
@@ -102,13 +102,7 @@ func TestSecurityProfileReferencesDeltaDelivery(t *testing.T) {
 					config = sandbox.Extensions[0]
 				default:
 					workload := &workloadv1.Workload{}
-					if typeURL == model.AddressType {
-						address := &workloadv1.Address{}
-						if err := value.UnmarshalTo(address); err != nil {
-							t.Fatal(err)
-						}
-						workload = address.GetWorkload()
-					} else if err := value.UnmarshalTo(workload); err != nil {
+					if err := value.UnmarshalTo(workload); err != nil {
 						t.Fatal(err)
 					}
 					if len(workload.GetExtensions()) != 1 {

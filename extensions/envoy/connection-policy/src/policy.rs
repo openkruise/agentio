@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Deserializer, de::Error};
 
-/// Canonical enum names from api/extensions/v1/snipolicy.proto.
+/// Canonical enum names from api/security/v1/snipolicy.proto.
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     #[serde(rename = "SNI_ACTION_TLS_TERMINATION")]
@@ -30,7 +30,7 @@ impl Action {
     }
 }
 
-/// JSON emitted by protojson.Marshal(SniTrafficPolicy). Rules retain source order.
+/// Porter's JSON projection of SecurityProfile.sni_policy, in source order.
 #[derive(Debug, Default)]
 pub struct Policy {
     rules: Vec<Rule>,

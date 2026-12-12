@@ -71,7 +71,6 @@ type streamRequest struct {
 var clientClasses = [...]model.ClientClass{
 	model.ClientSharedZTunnel,
 	model.ClientDedicatedZTunnel,
-	model.ClientEgressGateway,
 	model.ClientAgentioEgress,
 	model.ClientEPE,
 }

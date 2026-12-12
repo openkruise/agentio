@@ -19,7 +19,6 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	extensionsv1 "github.com/openkruise/agentio/api/extensions/v1"
 	sandboxv1 "github.com/openkruise/agentio/api/sandbox/v1"
 	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/pkg/krt"
@@ -27,11 +26,10 @@ import (
 	"github.com/openkruise/agentio/pkg/policy"
 )
 
-// compiledSandbox is the complete result shared by Sandbox delivery and the
-// single-Sandbox Workload compatibility projection.
+// Keep the compiled policy with its source identity so a failed update cannot
+// attach a retained policy to a replacement Sandbox.
 type compiledSandbox struct {
 	Payload        *sandboxv1.Sandbox
-	SNIPolicy      *extensionsv1.SniTrafficPolicy
 	SourceIdentity model.SourceIdentity
 }
 
@@ -39,7 +37,7 @@ func (s compiledSandbox) ResourceName() string { return s.Payload.Uid }
 
 func (s compiledSandbox) Equals(other compiledSandbox) bool {
 	return s.SourceIdentity == other.SourceIdentity &&
-		proto.Equal(s.Payload, other.Payload) && proto.Equal(s.SNIPolicy, other.SNIPolicy)
+		proto.Equal(s.Payload, other.Payload)
 }
 
 func newCompiledSandboxes(
@@ -94,7 +92,7 @@ func compileSandbox(sandbox model.Sandbox) (*compiledSandbox, error) {
 				Name:      name,
 				Namespace: sandbox.Namespace,
 				Uid:       sandbox.SourceIdentity.UID,
-				SniPolicy: policy.ProjectSNIPolicy(sni),
+				SniPolicy: sni,
 				TcpPolicy: tcp,
 			}, spec)
 			if err != nil {
@@ -103,14 +101,6 @@ func compileSandbox(sandbox model.Sandbox) (*compiledSandbox, error) {
 			body, err := marshalDeterministicAny(payload)
 			if err != nil {
 				return nil, err
-			}
-			result.SNIPolicy = sni
-			if len(sni.GetRules()) > 0 {
-				extension, err := marshalDeterministicAny(sni)
-				if err != nil {
-					return nil, err
-				}
-				result.Payload.Extensions = append(result.Payload.Extensions, extension)
 			}
 			result.Payload.Extensions = append(result.Payload.Extensions, body)
 		}

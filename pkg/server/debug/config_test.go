@@ -468,9 +468,8 @@ func newConfigDebugFixture(t *testing.T, mutate configDebugSourceMutation, wait 
 		TelemetryProviderOverrides: krt.NewStatic(&model.TelemetryProviderOverrides{
 			Providers: []model.TelemetryProvider{{Name: "provider-override-marker", Prometheus: true}},
 		}, true, options...),
-		AgentioConfig:    sources.AgentioConfig,
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
+		AgentioConfig: sources.AgentioConfig,
+		TrustDomain:   "cluster.local",
 	}, krt.NewOptionsBuilder(stop, "config-debug-test", nil))
 	if err != nil {
 		t.Fatal(err)

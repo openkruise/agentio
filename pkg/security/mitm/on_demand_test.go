@@ -443,7 +443,7 @@ func TestOnDemandIssuerUsesGatewayAuthorizer(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := model.ClientScope{
-		Class:      model.ClientEgressGateway,
+		Class:      model.ClientAgentioEgress,
 		GatewayKey: "agentio-system/egress",
 		Principal:  model.MustServiceAccountPrincipal("agentio-system", "egress"),
 	}
@@ -471,7 +471,7 @@ func TestOnDemandIssuerGetReturnsIndependentCertificateValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := model.ClientScope{
-		Class:      model.ClientEgressGateway,
+		Class:      model.ClientAgentioEgress,
 		GatewayKey: "agentio-system/egress",
 		Principal:  model.MustServiceAccountPrincipal("agentio-system", "egress"),
 	}
@@ -519,7 +519,7 @@ func TestOnDemandIssuerCanceledLoneWaiterDiscardsSignerResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := model.ClientScope{
-		Class:      model.ClientEgressGateway,
+		Class:      model.ClientAgentioEgress,
 		GatewayKey: "agentio-system/egress",
 		Principal:  model.MustServiceAccountPrincipal("agentio-system", "egress"),
 	}
@@ -669,7 +669,7 @@ func TestOnDemandIssuerCancellationDiscardsBlockedSignerResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := model.ClientScope{
-		Class:      model.ClientEgressGateway,
+		Class:      model.ClientAgentioEgress,
 		GatewayKey: "agentio-system/egress",
 		Principal:  model.MustServiceAccountPrincipal("agentio-system", "egress"),
 	}
@@ -721,7 +721,7 @@ func TestOnDemandIssuerAuthorizesGatewayAndCachesCertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := model.ClientScope{
-		Class:      model.ClientEgressGateway,
+		Class:      model.ClientAgentioEgress,
 		GatewayKey: "agentio-system/egress",
 		Principal:  model.MustServiceAccountPrincipal("agentio-system", "egress"),
 	}
@@ -1079,7 +1079,7 @@ func TestOnDemandIssuerCapsCacheEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := model.ClientScope{
-		Class:      model.ClientEgressGateway,
+		Class:      model.ClientAgentioEgress,
 		GatewayKey: "agentio-system/egress",
 		Principal:  model.MustServiceAccountPrincipal("agentio-system", "egress"),
 	}
@@ -1121,7 +1121,7 @@ func TestOnDemandIssuerLimitsSignConcurrency(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := model.ClientScope{
-		Class:      model.ClientEgressGateway,
+		Class:      model.ClientAgentioEgress,
 		GatewayKey: "agentio-system/egress",
 		Principal:  model.MustServiceAccountPrincipal("agentio-system", "egress"),
 	}

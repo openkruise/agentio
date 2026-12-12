@@ -24,7 +24,6 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 	corev1 "k8s.io/api/core/v1"
 
-	extensionsv1 "github.com/openkruise/agentio/api/extensions/v1"
 	sandboxv1 "github.com/openkruise/agentio/api/sandbox/v1"
 	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
@@ -195,10 +194,6 @@ func decodeSandboxProfiles(value *anypb.Any, regs []filter.Registration) (*sandb
 				return nil, fmt.Errorf("Sandbox profile identity does not match its Sandbox")
 			}
 			result.profile = compiled
-		case model.SniTrafficPolicyType:
-			if err := extension.UnmarshalTo(&extensionsv1.SniTrafficPolicy{}); err != nil {
-				return nil, err
-			}
 		}
 	}
 	return result, nil

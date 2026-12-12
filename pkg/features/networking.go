@@ -29,7 +29,7 @@ var (
 	GatewayConnectTimeout = env.Register(
 		"AGENTIO_GATEWAY_CONNECT_TIMEOUT",
 		10*time.Second,
-		"Connect timeout for passthrough and dynamic-forward-proxy gateway clusters.",
+		"Connect timeout for gateway upstream connections.",
 	).Get()
 	GatewayRootCAPath = env.Register(
 		"AGENTIO_GATEWAY_ROOT_CA_PATH",
@@ -39,7 +39,7 @@ var (
 	EnableSNITrafficPolicy = env.Register(
 		"AGENTIO_ENABLE_SNI_TRAFFIC_POLICY",
 		false,
-		"If enabled, enforce SNI traffic policies in egress gateways, using HBONE TLS action headers when present.",
+		"Enforce SecurityProfile SNI rules in egress gateways using the connection policy supplied by Porter.",
 	).Get()
 	MeshInternalTrafficPolicy = meshInternalTrafficPolicyFromString(env.Register(
 		"AGENTIO_MESH_INTERNAL_TRAFFIC_POLICY",

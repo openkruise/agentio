@@ -28,7 +28,6 @@ import (
 	common "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/common/set_filter_state/v3"
 	httpstate "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/set_filter_state/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
-	networkstate "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/set_filter_state/v3"
 	input "github.com/envoyproxy/go-control-plane/envoy/extensions/matching/common_inputs/network/v3"
 	matcher "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
 	"google.golang.org/protobuf/proto"
@@ -52,47 +51,12 @@ func (b *resourceBuilder) internalChainMatcher(config effectiveConfig, passthrou
 	if termination := config.gateway.GetTlsTermination(); termination != nil {
 		routing = b.staticSNIMatcher(termination, passthrough)
 	}
-	if b.legacyGateway {
-		return routing
-	}
 	// The Rust listener still validates TLS when SNI policy evaluation is disabled.
 	return exactMatcher(
 		typedExtension("tls-action", b.pack(&input.FilterStateInput{Key: tlsActionKey})),
 		map[string]*xdsmatcher.Matcher_OnMatch{"deny": b.toChain(sniDenyChain)},
 		toMatcher(routing),
 	)
-}
-
-// Native SNI forwarding authorizes and pins a numeric endpoint before TCP proxy.
-func (b *resourceBuilder) sniForwardFilters(config effectiveConfig, prefix []*listener.Filter) []*listener.Filter {
-	if !b.legacyGateway {
-		filters := append(slices.Clone(prefix), b.tcpPolicyFilter(tcpDynamicForward))
-		return b.applicationTCPFilters(config, filters, TLSPassthrough, config.gateway.GetTcp())
-	}
-	state := &networkstate.Config{
-		OnNewConnection: []*common.FilterStateValue{
-			{
-				Key: &common.FilterStateValue_ObjectKey{ObjectKey: dynamicHostKey},
-				Value: &common.FilterStateValue_FormatString{FormatString: formatString(
-					"%CEL(connection.requested_server_name == '' ? destination.address : '')%",
-				)},
-				SkipIfEmpty: true,
-			},
-			{
-				Key: &common.FilterStateValue_ObjectKey{ObjectKey: dynamicHostKey},
-				Value: &common.FilterStateValue_FormatString{FormatString: formatString(
-					"%FILTER_STATE(agentio.route.upstream:PLAIN)%",
-				)},
-				SkipIfEmpty: true,
-			},
-			{
-				Key:   &common.FilterStateValue_ObjectKey{ObjectKey: dynamicPortKey},
-				Value: &common.FilterStateValue_FormatString{FormatString: formatString("%DOWNSTREAM_LOCAL_PORT%")},
-			},
-		},
-	}
-	filters := append(slices.Clone(prefix), networkFilter("agentio.route_upstream", b.pack(state)), b.sniDFPFilter())
-	return b.applicationTCPFilters(config, filters, HTTPDynamicForwardProxy, config.gateway.GetTcp())
 }
 
 // Each address accepts the union of names from entries sharing that endpoint.
@@ -109,7 +73,7 @@ func (b *resourceBuilder) bindServiceEntryEndpoints(
 	if len(hostsByIP) == 0 {
 		return
 	}
-	if terminated && !b.legacyGateway {
+	if terminated {
 		l.FilterChains = append(l.FilterChains, &listener.FilterChain{
 			Name: serviceEntryTCPChain,
 			Filters: b.applicationTCPFilters(config, []*listener.Filter{
@@ -139,23 +103,9 @@ func (b *resourceBuilder) bindServiceEntryEndpoints(
 		}, b.toChain(serviceEntryDenyChain))
 		if terminated {
 			// Non-HTTP bytes keep the TLS identity and original destination chosen upstream.
-			http.OnNoMatch = b.toChain(forwardTCPChain)
-			if !b.legacyGateway {
-				http.OnNoMatch = b.toChain(serviceEntryTCPChain)
-			}
+			http.OnNoMatch = b.toChain(serviceEntryTCPChain)
 			addresses[ip] = toMatcher(http)
 			continue
-		}
-		passthrough := forwardTCPChain
-		if b.legacyGateway {
-			pin := networkFilter("agentio.endpoint_upstream", b.pack(&networkstate.Config{
-				OnNewConnection: []*common.FilterStateValue{b.serviceEntryTarget()},
-			}))
-			passthrough = name + "|tls"
-			l.FilterChains = append(l.FilterChains, &listener.FilterChain{
-				Name:    passthrough,
-				Filters: b.sniForwardFilters(config, []*listener.Filter{pin}),
-			})
 		}
 		domains := make([]string, 0, len(hosts)*2)
 		for _, host := range hosts {
@@ -163,7 +113,7 @@ func (b *resourceBuilder) bindServiceEntryEndpoints(
 		}
 		sni := &xdsmatcher.ServerNameMatcher{DomainMatchers: []*xdsmatcher.ServerNameMatcher_DomainMatcher{{
 			Domains: domains,
-			OnMatch: toMatcher(b.internalChainMatcher(config, passthrough)),
+			OnMatch: toMatcher(b.internalChainMatcher(config, forwardTCPChain)),
 		}}}
 		binding := &xdsmatcher.Matcher{
 			MatcherType: &xdsmatcher.Matcher_MatcherTree_{MatcherTree: &xdsmatcher.Matcher_MatcherTree{
@@ -192,7 +142,6 @@ func (b *resourceBuilder) serviceEntryTarget() *common.FilterStateValue {
 	return &common.FilterStateValue{
 		Key:        &common.FilterStateValue_ObjectKey{ObjectKey: model.FilterStateRouteUpstream},
 		FactoryKey: "envoy.string",
-		ReadOnly:   b.legacyGateway,
 		Value:      &common.FilterStateValue_FormatString{FormatString: formatString("%DOWNSTREAM_LOCAL_ADDRESS%")},
 	}
 }
@@ -203,11 +152,10 @@ func (b *resourceBuilder) serviceEntryHCM(
 	terminated bool,
 ) *hcm.HttpConnectionManager {
 	manager = proto.Clone(manager).(*hcm.HttpConnectionManager)
-	if terminated && !b.legacyGateway {
+	if terminated {
 		for i, filter := range manager.HttpFilters {
 			if filter.GetName() == connectProxyTLSIdentityFilter {
 				manager.HttpFilters[i] = buildConnectProxyTLSIdentityHTTPFilter(
-					outerSNIKey,
 					"%DOWNSTREAM_LOCAL_ADDRESS%",
 				)
 			}

@@ -71,13 +71,9 @@ var defaultAccessLogLabels = map[string]string{
 
 // defaultTelemetryProviders returns a fresh provider graph with the gateway's
 // format applied to the built-in envoy logger. Callers may mutate it safely.
-func defaultTelemetryProviders(format *configv1.AccessLogFormat, legacy bool) model.TelemetryProviders {
+func defaultTelemetryProviders(format *configv1.AccessLogFormat) model.TelemetryProviders {
 	fields := make(map[string]*structpb.Value, len(defaultAccessLogLabels))
 	for name, value := range defaultAccessLogLabels {
-		if legacy {
-			value = strings.ReplaceAll(value, "agentio.tls.outer_sni", "io.kruise.outer_sni")
-			value = strings.ReplaceAll(value, DenialReasonFilterStateKey, "io.kruise.egress_denial_reason")
-		}
 		fields[name] = structpb.NewStringValue(value)
 	}
 	fileLog := &fileaccesslogv3.FileAccessLog{

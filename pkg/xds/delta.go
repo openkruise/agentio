@@ -49,7 +49,6 @@ var pushOrder = []string{
 	model.TrafficPolicyType,
 	model.SecurityProfileType,
 	model.SandboxType,
-	model.ProxyConfigType,
 }
 
 func (s *Server) handleRequest(
@@ -75,7 +74,7 @@ func (s *Server) handleRequest(
 		watch = &watchState{names: sets.New[string](), sent: make(map[string]string)}
 		switch typeURL {
 		case model.ClusterType, model.EndpointType, model.ListenerType, model.RouteType,
-			model.ExtensionConfigurationType, model.ProxyConfigType:
+			model.ExtensionConfigurationType:
 			watch.trackAcks = true
 		}
 		watches[typeURL] = watch
@@ -170,7 +169,7 @@ func (s *Server) handleRequest(
 	}
 	snapshot := s.resources.Snapshot()
 	if !initial && !watch.wildcard &&
-		(scope.Class == model.ClientEgressGateway || scope.Class == model.ClientAgentioEgress || scope.Class == model.ClientEPE) {
+		(scope.Class == model.ClientAgentioEgress || scope.Class == model.ClientEPE) {
 		if view, ok := demandReconciliationView(snapshot, typeURL, scope, watch,
 			request.GetResourceNamesSubscribe(), request.GetResourceNamesUnsubscribe()); ok {
 			return s.generateAndSend(stream, connLog, watch, GenerationRequest{

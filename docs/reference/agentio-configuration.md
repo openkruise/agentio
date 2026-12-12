@@ -145,7 +145,7 @@ Updates are distributed through xDS without restarting the gateway and take effe
 
 The gateway checks EPE-selected endpoints after SecurityProfile evaluation. A denied endpoint ends the request. Independent EPE deployments enforce platform CIDRs in their forwarding proxy.
 
-Legacy proxyv2 gateways do not support this setting. A nonempty custom list suppresses the legacy gateway resource variant; upgrade gateways to the native image before configuring it. Native gateways always enforce the built-ins. See [destination restrictions](../design/egress-gateway-protocol-and-dfp.md#destination-restrictions) for DNS behavior.
+All Agentio egress gateways enforce the built-in restrictions. See [destination restrictions](../design/egress-gateway-protocol-and-dfp.md#destination-restrictions) for DNS behavior.
 
 ## Trusted EPE identities
 
@@ -341,10 +341,9 @@ Each entry in `egressGateways` matches a running gateway by verified workload id
 ### DNS cache
 
 Set `egressGateways[].dnsCache` to size the shared resolver in each gateway process.
-Native HTTP and TCP modules share DNS answers and a pending-request budget across
+HTTP and TCP modules share DNS answers and a pending-request budget across
 listeners and policy updates. Rust selects and authorizes an IP:port, then Envoy's
 `ORIGINAL_DST` cluster connects to it; HTTP Host and TLS identity remain unchanged.
-Legacy proxyv2 gateways continue to use Envoy DFP.
 
 ```yaml
 egressGateways:
@@ -357,14 +356,13 @@ egressGateways:
 
 | Field | Default when omitted | Description |
 | --- | --- | --- |
-| `maxHosts` | `16384` | Native: maximum cached DNS records, shared across ports; reaching capacity evicts cache entries. Legacy DFP: maximum cached distinct `host:port` pairs, rejecting new hosts when full. Must be positive. |
-| `maxPendingRequests` | `4096` | Maximum requests waiting for DNS, including multiple requests for the same host. Native HTTP and TCP share this budget; cached answers do not consume it. Must be positive. |
+| `maxHosts` | `16384` | Maximum cached DNS records across all ports. The resolver evicts records at capacity. Must be positive. |
+| `maxPendingRequests` | `4096` | Maximum requests waiting for DNS, including multiple requests for the same host. HTTP and TCP share this budget. Cache hits do not consume it. Must be positive. |
 
 Omitting `dnsCache`, using `{}`, or omitting individual fields uses these defaults.
-`hostTtl` has been removed and no longer affects DNS behavior. Native DNS answers
-expire by record TTL; legacy DFP retains its fixed 120-second idle lifetime.
+`hostTtl` has been removed and no longer affects DNS behavior. DNS answers expire according to each record’s TTL.
 
-Native DNS is IPv4-only for hostname lookups; explicit numeric targets support both
+DNS is IPv4-only for hostname lookups; explicit numeric targets support both
 IP families. DNS cache capacity does not limit Envoy's upstream connection pools or
 `ORIGINAL_DST` host map. Envoy reclaims unused original-destination hosts separately.
 Monitor gateway memory, DNS load, errors and upstream connections when sizing it.
@@ -379,8 +377,7 @@ connections and HTTP requests use their accepted configuration, including HTTP
 requests on existing connections. Unchanged consumers and in-flight DNS requests
 retain their old generation until their configuration or request is released.
 During convergence, old and new caches and pending budgets coexist. Invalid updates
-leave the accepted configuration unchanged. Legacy proxyv2 gateways still require
-a Pod restart for DNS capacity or pending-limit changes. Each new native resolver
+leave the accepted configuration unchanged. Each new resolver
 generation reads the current system DNS configuration once. Existing generations
 do not watch system DNS server changes; restarting the gateway reloads them.
 Changing `deniedCIDRs` requires no resolver replacement or restart: each request
@@ -502,7 +499,7 @@ Native Envoy gateways resolve the actual ClientHello SNI for TLS passthrough and
 
 Native gateways require a valid SNI hostname before selecting a TLS filter chain. The Rust listener turns missing or malformed SNI, including names containing a port, into a `deny` action; the Envoy matcher selects the rejection chain without connecting upstream. TCP allow rules, excluded hosts and fixed ServiceEntry endpoints do not bypass this check; it also applies when SNI traffic policy is disabled. An HTTPS URL with a literal IP usually sends no SNI and is therefore rejected. Explicit `tcpPassthrough` routes skip HTTP/TLS inspection and retain their opaque TCP behavior.
 
-After TLS termination, non-HTTP TCP payloads and application-level CONNECT requests use the saved outer SNI to resolve the upstream destination and verify its certificate, retaining the original destination port. Nested TLS or an inner CONNECT authority cannot select a different outer destination. HTTP requests continue to require an authority consistent with the outer SNI. Matching `serviceEntries` preserve the explicitly bound original endpoint instead of resolving SNI again, including TLS passthrough and post-termination forwarding. Legacy proxyv2 gateways retain their existing forwarding behavior during upgrades.
+After TLS termination, non-HTTP TCP payloads and application-level CONNECT requests use the saved outer SNI to resolve the upstream destination and verify its certificate, retaining the original destination port. Nested TLS or an inner CONNECT authority cannot select a different outer destination. HTTP requests continue to require an authority consistent with the outer SNI. Matching `serviceEntries` preserve the explicitly bound original endpoint instead of resolving SNI again, including TLS passthrough and post-termination forwarding.
 
 Configure all three parts of the trust boundary:
 
@@ -802,6 +799,18 @@ egressGateways:
 ```
 
 ## Gateway configuration migration
+
+Agentiod accepts gateway xDS connections from `agentio-egress~` (Envoy) and
+`agentio-porter~` (Porter). It rejects the old `waypoint~` node type, including
+reconnections from an existing proxyv2 Pod. This applies to every egress gateway,
+regardless of which policies are enabled.
+
+Before upgrading Agentiod, replace proxyv2 Pods with a compatible Agentio gateway
+and Porter while the control plane still supports both versions. Drain old Pods
+before removing them. If you cannot stage the upgrade, plan a maintenance window.
+An old gateway may keep serving its last accepted configuration after losing xDS
+access. A restarted gateway cannot obtain its initial configuration. Roll back
+to a compatible control plane before restoring any proxyv2 Pods.
 
 The gateway configuration is grouped by protocol. The old fields are removed; update the complete gateway entries in both AgentioConfig sources and Gateway API `parametersRef` ConfigMaps:
 

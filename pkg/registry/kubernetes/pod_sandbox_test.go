@@ -212,11 +212,11 @@ func TestPodPoliciesReachWorkloadsWithoutSandboxes(t *testing.T) {
 				t.Fatal(err)
 			}
 			c, err := compiler.New(compiler.Inputs{
-				SandboxMode:                sandboxMode,
-				ClusterID:                  "test",
-				RootNamespace:              "agentio-system",
-				TrustDomain:                "cluster.local",
-				DiscoveryAddress:           "agentiod:15012",
+				SandboxMode:   sandboxMode,
+				ClusterID:     "test",
+				RootNamespace: "agentio-system",
+				TrustDomain:   "cluster.local",
+
 				Pods:                       r.Pods,
 				KubernetesServices:         r.KubernetesServices,
 				EndpointSlices:             r.EndpointSlices,
@@ -255,7 +255,7 @@ func TestPodPoliciesReachWorkloadsWithoutSandboxes(t *testing.T) {
 				resource, ok := snapshot().Get(model.ResourceKey{TypeURL: model.AddressType, Name: "test//Pod/demo/" + name})
 				if ok {
 					encoded, err := resource.Encode(
-						model.ClientScope{Class: model.ClientEgressGateway},
+						model.ClientScope{Class: model.ClientAgentioEgress},
 						model.AddressType,
 					)
 					if err != nil {
@@ -279,7 +279,7 @@ func TestPodPoliciesReachWorkloadsWithoutSandboxes(t *testing.T) {
 				for _, name := range []string{"injected", "ambient"} {
 					w := getWorkload(name)
 					if w == nil || !slices.Equal(w.AuthorizationPolicies, []string{"demo/selected-egress"}) ||
-						len(w.Extensions) != 5 {
+						len(w.Extensions) != 4 {
 						return false
 					}
 					if !slices.Equal(c.PolicyNames(w.Uid, model.PolicyKindTrafficPolicy), refs) {

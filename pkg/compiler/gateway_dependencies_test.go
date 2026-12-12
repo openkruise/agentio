@@ -148,7 +148,7 @@ func TestGatewayExtProcDependenciesFollowOverrides(t *testing.T) {
 				resource := resources.GetKey(
 					gatewayResourceName(
 						model.RouteType,
-						gateway.ResourceName()+"|agentio-egress",
+						gateway.ResourceName(),
 						networking.HTTPForwardProxy,
 					),
 				)
@@ -169,12 +169,6 @@ func TestGatewayExtProcDependenciesFollowOverrides(t *testing.T) {
 					denied = append(denied, value.GetStringValue())
 				}
 				if !slices.Equal(denied, settings.EffectiveDeniedCIDRs()) {
-					return false
-				}
-				legacy := resources.GetKey(
-					gatewayResourceName(model.ClusterType, gateway.ResourceName(), networking.HTTPDynamicForwardProxy),
-				)
-				if (legacy != nil) != (cidr == "") {
 					return false
 				}
 			}

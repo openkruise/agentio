@@ -218,8 +218,8 @@ func TestWorkloadGeneratorProjectsDirectResourceFromCanonicalAddress(t *testing.
 	}
 }
 
-func TestDirectWorkloadSNIPolicyCompatibility(t *testing.T) {
-	addressWithPolicy := func(action extensionsv1.SniAction, node, profile string) model.Resource {
+func TestDirectWorkloadSecurityProfileReferences(t *testing.T) {
+	addressWithPolicy := func(node, profile string) model.Resource {
 		base := selectionWorkload(t, "uid-a", "demo", node, "", "")
 		address := &workloadv1.Address{}
 		if err := testResourceValue(base).UnmarshalTo(address); err != nil {
@@ -234,16 +234,6 @@ func TestDirectWorkloadSNIPolicyCompatibility(t *testing.T) {
 				})},
 			{Name: "other-extension", Config: mustAny(&extensionsv1.PolicyReference{TypeUrl: model.TrafficPolicyType})},
 		}
-		if action != extensionsv1.SniAction_SNI_ACTION_UNSPECIFIED {
-			workload.Extensions = append(workload.Extensions, &workloadv1.Extension{
-				Name: "sni-traffic-policy",
-				Config: mustAny(&extensionsv1.SniTrafficPolicy{
-					Rules: []*extensionsv1.SniRule{
-						{Match: &extensionsv1.SniMatch{Sni: []string{"example.com"}}, Action: action},
-					},
-				}),
-			})
-		}
 		resource, err := model.NewResource(
 			base.Key,
 			base.XDSName,
@@ -256,23 +246,18 @@ func TestDirectWorkloadSNIPolicyCompatibility(t *testing.T) {
 		}
 		return resource
 	}
-	withSNI := addressWithPolicy(extensionsv1.SniAction_SNI_ACTION_PASSTHROUGH, "node-a", "demo/profile")
-	withoutSNI := addressWithPolicy(extensionsv1.SniAction_SNI_ACTION_UNSPECIFIED, "node-a", "demo/profile")
-	for _, class := range []model.ClientClass{model.ClientEgressGateway, model.ClientAgentioEgress, model.ClientEPE} {
+	initialResource := addressWithPolicy("node-a", "demo/profile")
+	for _, class := range []model.ClientClass{model.ClientAgentioEgress, model.ClientEPE} {
 		t.Run(string(class), func(t *testing.T) {
 			scope := gatewayScope()
 			scope.Class = class
-			initialSnapshot := selectionSnapshot(t, []model.Resource{withSNI})
+			initialSnapshot := selectionSnapshot(t, []model.Resource{initialResource})
 			initial := projectedWorkloads(t, scope, initialSnapshot, nil)
 			if len(initial) != 1 {
 				t.Fatalf("initial resources = %v, want one Workload", initial)
 			}
 			expectedAddress := &workloadv1.Address{}
-			expected := withSNI
-			if class != model.ClientEgressGateway {
-				expected = withoutSNI
-			}
-			if err := testResourceValue(expected).UnmarshalTo(expectedAddress); err != nil {
+			if err := testResourceValue(initialResource).UnmarshalTo(expectedAddress); err != nil {
 				t.Fatal(err)
 			}
 			projected := &workloadv1.Workload{}
@@ -282,25 +267,15 @@ func TestDirectWorkloadSNIPolicyCompatibility(t *testing.T) {
 			if !proto.Equal(projected, expectedAddress.GetWorkload()) {
 				t.Fatalf("projected Workload = %v, want %v", projected, expectedAddress.GetWorkload())
 			}
-			canonical := &workloadv1.Address{}
-			if err := testResourceValue(withSNI).UnmarshalTo(canonical); err != nil {
-				t.Fatal(err)
-			}
-			if len(canonical.GetWorkload().Extensions) != 3 {
-				t.Fatal("projection removed the canonical compatibility extension")
-			}
 			for _, tc := range []struct {
 				name       string
 				before     model.Resource
 				after      model.Resource
 				alwaysSend bool
 			}{
-				{name: "unchanged", before: withSNI, after: withSNI},
-				{name: "SNI added", before: withoutSNI, after: withSNI},
-				{name: "SNI changed", before: withSNI, after: addressWithPolicy(extensionsv1.SniAction_SNI_ACTION_DENY, "node-a", "demo/profile")},
-				{name: "SNI removed", before: withSNI, after: withoutSNI},
-				{name: "workload changed", before: withSNI, after: addressWithPolicy(extensionsv1.SniAction_SNI_ACTION_PASSTHROUGH, "node-b", "demo/profile"), alwaysSend: true},
-				{name: "reference changed", before: withSNI, after: addressWithPolicy(extensionsv1.SniAction_SNI_ACTION_PASSTHROUGH, "node-a", "demo/other-profile"), alwaysSend: true},
+				{name: "unchanged", before: initialResource, after: initialResource},
+				{name: "workload changed", before: initialResource, after: addressWithPolicy("node-b", "demo/profile"), alwaysSend: true},
+				{name: "reference changed", before: initialResource, after: addressWithPolicy("node-a", "demo/other-profile"), alwaysSend: true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					before := selectionSnapshot(t, []model.Resource{tc.before})
@@ -322,7 +297,7 @@ func TestDirectWorkloadSNIPolicyCompatibility(t *testing.T) {
 							t.Fatal(err)
 						}
 						want := 0
-						if tc.alwaysSend || class == model.ClientEgressGateway && tc.before.Hash != tc.after.Hash {
+						if tc.alwaysSend {
 							want = 1
 						}
 						if len(delta.Resources) != want || len(delta.Removed) != 0 {
@@ -370,7 +345,7 @@ func TestWildcardDirectWorkloadFullRegenerationOmitsUnchangedResources(t *testin
 	}
 	snapshot := selectionSnapshot(t, []model.Resource{address})
 	request := GenerationRequest{
-		Scope:        model.ClientScope{Class: model.ClientEgressGateway},
+		Scope:        model.ClientScope{Class: model.ClientAgentioEgress},
 		TypeURL:      model.WorkloadType,
 		Subscription: SubscriptionView{wildcard: true},
 		Snapshot:     snapshot,
@@ -415,7 +390,7 @@ func TestWildcardDirectWorkloadIncrementalPushKeepsSentState(t *testing.T) {
 	update := updateBetween(oldSnapshot, newSnapshot, oldSnapshot.Diff(newSnapshot))
 
 	delta, err := (WorkloadGenerator{}).Generate(context.Background(), GenerationRequest{
-		Scope:        model.ClientScope{Class: model.ClientEgressGateway},
+		Scope:        model.ClientScope{Class: model.ClientAgentioEgress},
 		TypeURL:      model.WorkloadType,
 		Subscription: SubscriptionView{wildcard: true},
 		Snapshot:     newSnapshot,
@@ -1193,7 +1168,7 @@ func TestWorkloadInstanceDemandDoesNotFollowNameReuse(t *testing.T) {
 }
 
 func TestZTunnelAddressExtensionsAndVersions(t *testing.T) {
-	build := func(profileUID string, action extensionsv1.SniAction, node string) model.Resource {
+	build := func(profileUID, node string) model.Resource {
 		base := selectionWorkload(t, "uid-a", "demo", "node-a", "", "")
 		address := new(workloadv1.Address)
 		if err := testResourceValue(base).UnmarshalTo(address); err != nil {
@@ -1209,10 +1184,6 @@ func TestZTunnelAddressExtensionsAndVersions(t *testing.T) {
 			{Name: "security-profile-reference",
 				Config: mustAny(&extensionsv1.PolicyReference{TypeUrl: model.SecurityProfileType,
 					Resources: []*extensionsv1.PolicyResourceReference{{Name: "demo/profile", Uid: profileUID}}})},
-			{
-				Name:   "sni-traffic-policy",
-				Config: mustAny(&extensionsv1.SniTrafficPolicy{Rules: []*extensionsv1.SniRule{{Action: action}}}),
-			},
 		}
 		resource, err := model.NewResource(base.Key, "", testResourceContents(address), base.Aliases, base.Facts)
 		if err != nil {
@@ -1221,7 +1192,7 @@ func TestZTunnelAddressExtensionsAndVersions(t *testing.T) {
 		return resource
 	}
 	scope := model.ClientScope{Class: model.ClientSharedZTunnel, NodeName: "node-a"}
-	original := build("uid-1", extensionsv1.SniAction_SNI_ACTION_DENY, "node-a")
+	original := build("uid-1", "node-a")
 	before := selectionSnapshot(t, []model.Resource{original})
 	initial, err := (WorkloadGenerator{}).Generate(t.Context(), GenerationRequest{
 		Scope:        scope,
@@ -1249,9 +1220,8 @@ func TestZTunnelAddressExtensionsAndVersions(t *testing.T) {
 		resource model.Resource
 		send     bool
 	}{
-		{"SNI only", build("uid-1", extensionsv1.SniAction_SNI_ACTION_PASSTHROUGH, "node-a"), false},
-		{"SP reference only", build("uid-2", extensionsv1.SniAction_SNI_ACTION_DENY, "node-a"), false},
-		{"base changed", build("uid-1", extensionsv1.SniAction_SNI_ACTION_DENY, "node-b"), true},
+		{"SP reference only", build("uid-2", "node-a"), false},
+		{"base changed", build("uid-1", "node-b"), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			after := selectionSnapshot(t, []model.Resource{tc.resource})

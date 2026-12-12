@@ -59,7 +59,7 @@ func newSecurityProfileResources(
 				Name:      profile.Attachment.SourceName,
 				Namespace: profile.Attachment.SourceNamespace,
 				Uid:       profile.Attachment.UID,
-				SniPolicy: policy.ProjectSNIPolicy(profile.SNIPolicy),
+				SniPolicy: profile.SNIPolicy,
 				TcpPolicy: profile.TCPPolicy,
 			}, &profile.Spec)
 			if err == nil {

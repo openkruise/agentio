@@ -27,27 +27,25 @@ import (
 func BenchmarkGatewayColdSelection(b *testing.B) {
 	for _, gateways := range []int{1, 100, 1000, 10000} {
 		b.Run(fmt.Sprintf("gateways=%d", gateways), func(b *testing.B) {
-			resources := make([]model.Resource, 0, gateways*20)
+			resources := make([]model.Resource, 0, gateways*10)
 			for g := range gateways {
-				for v := range 2 {
-					for r := range 10 {
-						owner := fmt.Sprintf("demo/gateway-%05d", g)
-						name := fmt.Sprintf("cluster-%02d", r)
-						resource, err := model.NewResource(
-							model.ResourceKey{
-								TypeURL: model.ClusterType,
-								Name:    fmt.Sprintf("%s|%d|%s", owner, v, name),
-							},
-							name,
-							testResourceContents(&anypb.Any{TypeUrl: model.ClusterType, Value: []byte("payload")}),
-							nil,
-							model.ResourceFacts{GatewayOwner: owner, AgentioEgress: v == 1},
-						)
-						if err != nil {
-							b.Fatal(err)
-						}
-						resources = append(resources, resource)
+				for r := range 10 {
+					owner := fmt.Sprintf("demo/gateway-%05d", g)
+					name := fmt.Sprintf("cluster-%02d", r)
+					resource, err := model.NewResource(
+						model.ResourceKey{
+							TypeURL: model.ClusterType,
+							Name:    owner + "|" + name,
+						},
+						name,
+						testResourceContents(&anypb.Any{TypeUrl: model.ClusterType, Value: []byte("payload")}),
+						nil,
+						model.ResourceFacts{GatewayOwner: owner},
+					)
+					if err != nil {
+						b.Fatal(err)
 					}
+					resources = append(resources, resource)
 				}
 			}
 			snapshot, err := model.NewResourceSet(resources)
@@ -79,31 +77,29 @@ func BenchmarkGatewayColdSelection(b *testing.B) {
 func BenchmarkGatewayUnrelatedIncremental(b *testing.B) {
 	for _, gateways := range []int{100, 1000, 10000} {
 		b.Run(fmt.Sprintf("gateways=%d", gateways), func(b *testing.B) {
-			resources := make([]model.Resource, 0, gateways*2)
+			resources := make([]model.Resource, 0, gateways)
 			for g := range gateways {
-				for v := range 2 {
-					owner := fmt.Sprintf("demo/gateway-%05d", g)
-					resource, err := model.NewResource(
-						model.ResourceKey{
-							TypeURL: model.ClusterType,
-							Name:    fmt.Sprintf("%s|%d|http_dynamic_forward_proxy", owner, v),
-						},
-						"http_dynamic_forward_proxy",
-						testResourceContents(&anypb.Any{TypeUrl: model.ClusterType, Value: []byte("payload")}),
-						nil,
-						model.ResourceFacts{GatewayOwner: owner, AgentioEgress: v == 1},
-					)
-					if err != nil {
-						b.Fatal(err)
-					}
-					resources = append(resources, resource)
+				owner := fmt.Sprintf("demo/gateway-%05d", g)
+				resource, err := model.NewResource(
+					model.ResourceKey{
+						TypeURL: model.ClusterType,
+						Name:    owner + "|cluster",
+					},
+					"cluster",
+					testResourceContents(&anypb.Any{TypeUrl: model.ClusterType, Value: []byte("payload")}),
+					nil,
+					model.ResourceFacts{GatewayOwner: owner},
+				)
+				if err != nil {
+					b.Fatal(err)
 				}
+				resources = append(resources, resource)
 			}
 			before, err := model.NewResourceSet(resources)
 			if err != nil {
 				b.Fatal(err)
 			}
-			old := resources[2]
+			old := resources[1]
 			next, err := model.NewResource(
 				old.Key,
 				old.XDSName,

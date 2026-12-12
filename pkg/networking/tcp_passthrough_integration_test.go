@@ -174,7 +174,7 @@ func TestEnvoyTCPPassthroughServerFirst(t *testing.T) {
 							Listeners: []*listenerv3.Listener{outer, fallback},
 							Clusters: []*clusterv3.Cluster{
 								b.buildInternalCluster(MainInternal),
-								b.buildPassthroughCluster(),
+								b.buildPassthroughCluster(PassthroughCluster),
 							},
 						},
 						Admin: &bootstrapv3.Admin{Address: socketAddress("127.0.0.1", 0)},

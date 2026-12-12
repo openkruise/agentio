@@ -202,7 +202,7 @@ func (b *resourceBuilder) buildRoutes(gateway *configv1.EgressGateway) ([]*route
 		}
 		vhost.Routes = nil
 	}
-	http := b.buildForwardRoute(b.httpForwardName(), gateway)
+	http := b.buildForwardRoute(HTTPForwardProxy, gateway)
 	tls := b.buildForwardRoute(TLSConnectOriginate, gateway)
 	for _, route := range []*routev3.RouteConfiguration{connect, http, tls} {
 		if err := route.ValidateAll(); err != nil {
@@ -218,14 +218,12 @@ func (b *resourceBuilder) buildForwardRoute(name string, gateway *configv1.Egres
 		ValidateClusters:         wrapperspb.Bool(false),
 		IgnorePortInHostMatching: true,
 	}
-	if !b.legacyGateway {
-		defaultPort := uint32(80)
-		if name == TLSConnectOriginate {
-			defaultPort = 443
-		}
-		result.TypedPerFilterConfig = map[string]*anypb.Any{
-			"agentio.egress_authorization": b.egressAuthorizationRouteConfig(tcpDynamicForward, defaultPort),
-		}
+	defaultPort := uint32(80)
+	if name == TLSConnectOriginate {
+		defaultPort = 443
+	}
+	result.TypedPerFilterConfig = map[string]*anypb.Any{
+		"agentio.egress_authorization": b.egressAuthorizationRouteConfig(tcpDynamicForward, defaultPort),
 	}
 	settings := gateway.GetHttp().GetRouting()
 	defaultSettings := settings.GetFallback()
@@ -257,13 +255,13 @@ func (b *resourceBuilder) buildForwardRoute(name string, gateway *configv1.Egres
 		connectCluster = TLSProxyOriginate
 	}
 	for _, virtualHost := range result.VirtualHosts {
-		if !b.legacyGateway && name == HTTPForwardProxy {
+		if name == HTTPForwardProxy {
 			for _, route := range virtualHost.Routes {
 				route.GetRoute().ClusterSpecifier = &routev3.RouteAction_Cluster{Cluster: PassthroughCluster}
 			}
 		}
 		connect := forwardProxyConnectRoute(connectCluster)
-		if !b.legacyGateway && name != TLSConnectOriginate {
+		if name != TLSConnectOriginate {
 			connect.TypedPerFilterConfig = map[string]*anypb.Any{
 				"agentio.egress_authorization": b.egressAuthorizationRouteConfig(tcpOriginalDst, 80),
 			}

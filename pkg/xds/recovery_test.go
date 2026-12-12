@@ -39,10 +39,7 @@ func TestGatewayNACKRecoveryIncludesUnacceptedUpdatesAndRemovals(t *testing.T) {
 			c := gatewayResourceOfType(t, model.RouteType, "demo/egress", "c", "initial")
 			d := gatewayResourceOfType(t, model.RouteType, "demo/egress", "d", "initial")
 			other := gatewayResourceOfType(t, model.RouteType, "demo/other", "a", "initial")
-			sibling := gatewayResourceOfType(t, model.RouteType, "demo/egress", "a", "initial")
-			sibling.Key.Name += "|native"
-			sibling.Facts.AgentioEgress = true
-			server := newTestServer(t, gatewayScope(), []model.Resource{a, b, c, d, other, sibling}, nil)
+			server := newTestServer(t, gatewayScope(), []model.Resource{a, b, c, d, other}, nil)
 			stream := newFakeStream(t.Context(), 8)
 			watches := map[string]*watchState{}
 			subscription := server.resources.Subscribe(t.Context(), model.ClientScope{})
@@ -62,7 +59,7 @@ func TestGatewayNACKRecoveryIncludesUnacceptedUpdatesAndRemovals(t *testing.T) {
 			push := func(resources ...model.Resource) *discoveryv3.DeltaDiscoveryResponse {
 				t.Helper()
 				before := server.resources.Snapshot()
-				after, err := model.NewResourceSet(append(resources, other, sibling))
+				after, err := model.NewResourceSet(append(resources, other))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -109,10 +106,8 @@ func TestGatewayNACKRecoveryIncludesUnacceptedUpdatesAndRemovals(t *testing.T) {
 			for i := range 3 {
 				other = gatewayResourceOfType(t, model.RouteType, "demo/other", "a", fmt.Sprint(i))
 				push(a, b, c)
-				sibling.Hash = fmt.Sprint(i)
-				push(a, b, c)
 				if len(stream.sent()) != count {
-					t.Fatal("unrelated gateway or variant update retried a rejected response")
+					t.Fatal("unrelated gateway update retried a rejected response")
 				}
 				if !watch.recovering || !maps.Equal(watch.pendingAcks, pendingBefore) {
 					t.Fatal("unrelated update discarded uncertain updates or removals")
@@ -281,94 +276,81 @@ func TestGatewayFullySupersededResponse(t *testing.T) {
 }
 
 func TestGatewayNACKRecoveryTriggers(t *testing.T) {
-	for _, native := range []bool{false, true} {
-		for _, trigger := range []string{"delete", "transfer", "variant", "full", "subscribe", "key notification"} {
-			t.Run(fmt.Sprintf("native=%t/%s", native, trigger), func(t *testing.T) {
-				scope := gatewayScope()
-				if native {
-					scope.Class = model.ClientAgentioEgress
+	for _, trigger := range []string{"delete", "transfer", "full", "subscribe", "key notification"} {
+		t.Run(trigger, func(t *testing.T) {
+			scope := gatewayScope()
+			a := gatewayResourceOfType(t, model.RouteType, scope.GatewayKey, "a", "rejected")
+			server := newTestServer(t, scope, []model.Resource{a}, nil)
+			stream := newFakeStream(t.Context(), 4)
+			watch := &watchState{
+				started:     true,
+				wildcard:    true,
+				trackAcks:   true,
+				recovering:  true,
+				sent:        map[string]string{"a": a.Hash},
+				pendingAcks: map[string]string{"a": "rejected", "deleted": "rejected"},
+			}
+			before := server.resources.Snapshot()
+			next := a
+			next.Hash = ""
+			var resources []model.Resource
+			switch trigger {
+			case "transfer":
+				next.Facts.GatewayOwner = "demo/other"
+				resources = []model.Resource{next}
+			case "full", "subscribe", "key notification":
+				resources = []model.Resource{a}
+			}
+			after, err := model.NewResourceSet(resources)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server.resources.publish(after)
+			switch trigger {
+			case "subscribe":
+				err = server.server.sendDiffForNames(
+					stream,
+					scope,
+					log,
+					model.RouteType,
+					watch,
+					true,
+					[]string{"a"},
+				)
+			case "full":
+				err = server.server.pushUpdate(
+					stream,
+					scope,
+					log,
+					map[string]*watchState{model.RouteType: watch},
+					fullUpdate(t, "ignored"),
+				)
+			case "key notification":
+				store := xdsstore.New(after)
+				sub := store.Subscribe(t.Context(), scope)
+				sub.Watch(model.RouteType)
+				store.NotifyKeys([]model.ResourceKey{a.Key})
+				err = server.server.sendIncremental(stream, scope, log, model.RouteType, watch, <-sub.Updates())
+			default:
+				err = server.server.sendIncremental(stream, scope, log, model.RouteType, watch,
+					updateBetween(before, after, before.Diff(after)))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(stream.sent()) != 1 {
+				t.Fatal("recovery suppressed a relevant trigger")
+			}
+			response := stream.sent()[0]
+			if trigger == "delete" || trigger == "transfer" {
+				if len(response.Resources) != 0 ||
+					!slices.Equal(response.RemovedResources, []string{"a", "deleted"}) {
+					t.Fatalf("lost ownership withdrawal or uncertain deletion: %v", response)
 				}
-				a := gatewayResourceOfType(t, model.RouteType, scope.GatewayKey, "a", "rejected")
-				a.Facts.AgentioEgress = native
-				a, err := model.NewResource(a.Key, a.XDSName, testResourceContents(testResourceValue(a)), nil, a.Facts)
-				if err != nil {
-					t.Fatal(err)
-				}
-				server := newTestServer(t, scope, []model.Resource{a}, nil)
-				stream := newFakeStream(t.Context(), 4)
-				watch := &watchState{
-					started:     true,
-					wildcard:    true,
-					trackAcks:   true,
-					recovering:  true,
-					sent:        map[string]string{"a": a.Hash},
-					pendingAcks: map[string]string{"a": "rejected", "deleted": "rejected"},
-				}
-				before := server.resources.Snapshot()
-				next := a
-				next.Hash = ""
-				var resources []model.Resource
-				switch trigger {
-				case "transfer":
-					next.Facts.GatewayOwner = "demo/other"
-					resources = []model.Resource{next}
-				case "variant":
-					next.Facts.AgentioEgress = !native
-					resources = []model.Resource{next}
-				case "full", "subscribe", "key notification":
-					resources = []model.Resource{a}
-				}
-				after, err := model.NewResourceSet(resources)
-				if err != nil {
-					t.Fatal(err)
-				}
-				server.resources.publish(after)
-				switch trigger {
-				case "subscribe":
-					err = server.server.sendDiffForNames(
-						stream,
-						scope,
-						log,
-						model.RouteType,
-						watch,
-						true,
-						[]string{"a"},
-					)
-				case "full":
-					err = server.server.pushUpdate(
-						stream,
-						scope,
-						log,
-						map[string]*watchState{model.RouteType: watch},
-						fullUpdate(t, "ignored"),
-					)
-				case "key notification":
-					store := xdsstore.New(after)
-					sub := store.Subscribe(t.Context(), scope)
-					sub.Watch(model.RouteType)
-					store.NotifyKeys([]model.ResourceKey{a.Key})
-					err = server.server.sendIncremental(stream, scope, log, model.RouteType, watch, <-sub.Updates())
-				default:
-					err = server.server.sendIncremental(stream, scope, log, model.RouteType, watch,
-						updateBetween(before, after, before.Diff(after)))
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				if len(stream.sent()) != 1 {
-					t.Fatal("recovery suppressed a relevant trigger")
-				}
-				response := stream.sent()[0]
-				if trigger == "delete" || trigger == "transfer" || trigger == "variant" {
-					if len(response.Resources) != 0 ||
-						!slices.Equal(response.RemovedResources, []string{"a", "deleted"}) {
-						t.Fatalf("lost ownership withdrawal or uncertain deletion: %v", response)
-					}
-				} else if !slices.Equal(resourceNames(response), []string{"a"}) ||
-					!slices.Equal(response.RemovedResources, []string{"deleted"}) {
-					t.Fatalf("lost uncertain updates or removals: %v", response)
-				}
-			})
-		}
+			} else if !slices.Equal(resourceNames(response), []string{"a"}) ||
+				!slices.Equal(response.RemovedResources, []string{"deleted"}) {
+				t.Fatalf("lost uncertain updates or removals: %v", response)
+			}
+		})
 	}
 }

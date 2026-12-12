@@ -469,7 +469,7 @@ func startTLSEnvoy(t *testing.T, binary string, certificate pki.IssuedCertificat
 					"upstream": map[string]any{"address": "127.0.0.1:443"},
 				})}},
 		}))}
-		filters = append(filters, b.egressTargetFilters()...)
+		filters = append(filters, b.egressTargetFilter())
 		manager.HttpFilters = append(filters, manager.HttpFilters...)
 	}
 	findFilterChain(t, forward, forwardHTTPChain).Filters[0] = networkFilter(
@@ -565,8 +565,8 @@ func startTLSEnvoy(t *testing.T, binary string, certificate pki.IssuedCertificat
 				b.buildInternalCluster(MainInternal),
 				b.buildInternalCluster(MainForward),
 				b.buildTLSOriginateCluster(TLSProxyOriginate, nil),
-				b.buildForwardCluster(TLSConnectOriginate, false, true, nil),
-				b.buildForwardCluster(TLSPassthrough, true, false, nil),
+				b.buildHTTPSCluster(nil),
+				b.buildPassthroughCluster(TLSPassthrough),
 			},
 		},
 	}

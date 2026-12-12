@@ -839,7 +839,7 @@ func TestAuthorizationResourceCarriesScopeFacts(t *testing.T) {
 	}
 }
 
-func TestCompilerProjectsSandboxSNIWithoutInlineAttachment(t *testing.T) {
+func TestCompilerKeepsSandboxSNIInInlineProfile(t *testing.T) {
 	stop := make(chan struct{})
 	t.Cleanup(func() { close(stop) })
 	options := []krt.CollectionOption{krt.WithStop(stop)}
@@ -890,12 +890,6 @@ func TestCompilerProjectsSandboxSNIWithoutInlineAttachment(t *testing.T) {
 		t.Fatalf("new compiler: %v", err)
 	}
 	snapshot := compileSynced(t, compiler)
-	if _, found := snapshot.Get(model.ResourceKey{
-		TypeURL: model.SniTrafficPolicyType,
-		Name:    "demo/terminate",
-	}); found {
-		t.Fatal("independent SNI resource must not be published")
-	}
 	workloadResource, _ := snapshot.Get(model.ResourceKey{
 		TypeURL: model.AddressType,
 		Name:    "cluster//Pod/demo/client",
@@ -913,7 +907,6 @@ func TestCompilerProjectsSandboxSNIWithoutInlineAttachment(t *testing.T) {
 			"traffic-policy-reference",
 			"security-profile-reference",
 			"egress-policies",
-			"sni-traffic-policy",
 		},
 	) {
 		t.Fatalf("Workload extensions: %v", got)
@@ -924,20 +917,12 @@ func TestCompilerProjectsSandboxSNIWithoutInlineAttachment(t *testing.T) {
 		t.Fatal("compiler retained a direct Workload resource")
 	}
 	manifest := manifestAt(t, compiler, workload.UID)
-	if manifest == nil || len(manifest.Extensions) != 2 {
+	if manifest == nil || len(manifest.Extensions) != 1 {
 		t.Fatalf("Sandbox extensions = %v", manifest)
 	}
-	payload := &extensionsv1.SniTrafficPolicy{}
-	if err := manifest.Extensions[0].UnmarshalTo(payload); err != nil {
-		t.Fatal(err)
-	}
-	if len(payload.Rules) != 1 {
-		t.Fatalf("Sandbox SNI payload = %v", payload)
-	}
-	workloadSNI := new(extensionsv1.SniTrafficPolicy)
-	if !compatibilityExtension(t, address.GetWorkload(), "sni-traffic-policy", workloadSNI) ||
-		len(workloadSNI.Rules) != 2 || workloadSNI.Rules[1].GetMatch().GetSni()[0] != "api.example.com" {
-		t.Fatalf("Workload did not append its Sandbox SNI: %v", workloadSNI)
+	rules := inlineProfileAt(t, manifest).GetSniPolicy().GetRules()
+	if len(rules) != 1 || !reflect.DeepEqual(rules[0].GetMatch().GetSni(), []string{"api.example.com"}) {
+		t.Fatalf("Sandbox SNI rules = %v", rules)
 	}
 	binding := compiler.Bindings().GetKey(workload.UID)
 	if binding == nil ||

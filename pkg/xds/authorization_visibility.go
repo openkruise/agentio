@@ -32,7 +32,7 @@ type authorizationVisibility struct {
 
 func newAuthorizationVisibility(scope model.ClientScope, resources model.ResourceSet) authorizationVisibility {
 	visibility := authorizationVisibility{resources: resources}
-	query, ok := authorizationWorkloadQuery(scope)
+	query, ok := workloadScopeQuery(&scope)
 	if !ok {
 		return visibility
 	}
@@ -72,7 +72,7 @@ func authorizationVisibleForScope(
 	if authorization == nil {
 		return false
 	}
-	scopeQuery, found := authorizationWorkloadQuery(scope)
+	scopeQuery, found := workloadScopeQuery(&scope)
 	if !found {
 		return false
 	}

@@ -28,7 +28,6 @@ import (
 )
 
 type Inputs struct {
-	LegacyGateway     bool
 	Gateway           model.Gateway
 	RootNamespace     string
 	ClusterID         string
@@ -58,7 +57,6 @@ func Build(inputs Inputs) (*Output, error) {
 	providers, err := resolveTelemetryProviders(
 		inputs.ProviderOverrides,
 		inputs.Gateway.Config.GetAccessLogFormat(),
-		inputs.LegacyGateway,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("resolve Telemetry providers: %w", err)
@@ -79,7 +77,7 @@ func Build(inputs Inputs) (*Output, error) {
 		if !provider.Prometheus {
 			return nil, fmt.Errorf("Telemetry provider %q does not support metrics", name)
 		}
-		filter, err := buildMetricsFilter(metrics[name], inputs.LegacyGateway)
+		filter, err := buildMetricsFilter(metrics[name])
 		if err != nil {
 			return nil, fmt.Errorf("build metrics provider %q: %w", name, err)
 		}

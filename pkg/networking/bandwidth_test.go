@@ -37,7 +37,7 @@ func TestBandwidthOnlyShapesTCPConnect(t *testing.T) {
     }}`), settings); err != nil {
 		t.Fatal(err)
 	}
-	inputs := Inputs{Gateway: testGateway(settings), DiscoveryAddress: "agentiod:15012", TrustDomain: "cluster.local"}
+	inputs := Inputs{Gateway: testGateway(settings), TrustDomain: "cluster.local"}
 	resources, err := Build(inputs)
 	if err != nil {
 		t.Fatal(err)
@@ -69,11 +69,6 @@ func TestBandwidthOnlyShapesTCPConnect(t *testing.T) {
 	if inner[len(inner)-1].GetRoute().GetRetryPolicy().GetRetryOn() != "5xx" {
 		t.Fatal("bandwidth shaping changed retries on the separate inner HTTP chain")
 	}
-	inputs.LegacyGateway = true
-	if _, err := Build(inputs); err == nil {
-		t.Fatal("legacy gateway accepted unsupported bandwidth module")
-	}
-	inputs.LegacyGateway = false
 	inputs.Gateway.Config.BandwidthLimit = nil
 	resources, err = Build(inputs)
 	if err != nil {
@@ -120,7 +115,7 @@ func TestNetworkLimitsRouteGates(t *testing.T) {
 				gateway.ConnectConcurrencyLimit = nil
 			}
 			resources, err := Build(
-				Inputs{Gateway: testGateway(gateway), DiscoveryAddress: "agentiod:15012", TrustDomain: "cluster.local"},
+				Inputs{Gateway: testGateway(gateway), TrustDomain: "cluster.local"},
 			)
 			if err != nil {
 				t.Fatal(err)

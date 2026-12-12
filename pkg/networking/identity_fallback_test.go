@@ -34,131 +34,121 @@ import (
 )
 
 func TestConnectIdentityFallbackTransfer(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		for _, sni := range []bool{false, true} {
-			t.Run(fmt.Sprintf("legacy=%v/sni=%v", legacy, sni), func(t *testing.T) {
-				test.SetForTest(t, &features.EnableSNITrafficPolicy, sni)
-				resources, err := Build(
-					Inputs{
-						LegacyGateway: legacy,
-						Gateway: testGateway(
-							&configv1.EgressGateway{
-								ConnectRateLimit: &configv1.LocalRateLimitSettings{
-									TokenBucket: &configv1.TokenBucket{
-										MaxTokens:     1,
-										TokensPerFill: 1,
-										FillInterval:  durationpb.New(time.Minute),
-									},
+	for _, sni := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sni=%v", sni), func(t *testing.T) {
+			test.SetForTest(t, &features.EnableSNITrafficPolicy, sni)
+			resources, err := Build(
+				Inputs{
+					Gateway: testGateway(
+						&configv1.EgressGateway{
+							ConnectRateLimit: &configv1.LocalRateLimitSettings{
+								TokenBucket: &configv1.TokenBucket{
+									MaxTokens:     1,
+									TokensPerFill: 1,
+									FillInterval:  durationpb.New(time.Minute),
 								},
 							},
-						),
-						TrustDomain:      "cluster.local",
-						DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-					},
-				)
-				if err != nil {
-					t.Fatal(err)
+						},
+					),
+					TrustDomain: "cluster.local",
+				},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			listeners := messagesOf(
+				t,
+				resources,
+				model.ListenerType,
+				func() *listenerv3.Listener { return &listenerv3.Listener{} },
+			)
+			listener := listeners[ConnectTerminate]
+			hcm := findHCM(t, listener)
+			names := httpFilterNames(hcm)
+			index := slices.Index(names, "agentio.connect_workload")
+			rateLimitIndex := slices.Index(names, "envoy.filters.http.local_ratelimit")
+			if rateLimitIndex < 0 || rateLimitIndex >= slices.Index(names, "envoy.filters.http.router") {
+				t.Fatalf("rate limiting must run before routing: %v", names)
+			}
+			peer := connectAuthorityStates(t, listener)["agentio.downstream.ip"]
+			if peer.GetFormatString().
+				GetTextFormatSource().
+				GetInlineString() !=
+				"%DOWNSTREAM_DIRECT_REMOTE_ADDRESS_WITHOUT_PORT%" ||
+				peer.GetFactoryKey() != "envoy.string" ||
+				peer.GetSharedWithUpstream() != setstatecommonv3.FilterStateValue_NONE {
+				t.Fatalf("unexpected source IP capture: %v", peer)
+			}
+			states := connectAuthorityStates(t, listener)
+			cert := states["agentio.peer.certificate"]
+			if cert == nil ||
+				cert.GetFormatString().GetTextFormatSource().GetInlineString() != "%DOWNSTREAM_PEER_CERT%" ||
+				cert.GetSharedWithUpstream() != setstatecommonv3.FilterStateValue_NONE {
+				t.Fatalf("certificate must come from TLS and stay on CONNECT: %v", cert)
+			}
+			for _, key := range []string{"sandbox.labels", "agentio.workload.name", "agentio.workload.namespace"} {
+				if states[key] != nil {
+					t.Fatalf("native gateway still reads workload header for %s", key)
 				}
-				listeners := messagesOf(
-					t,
-					resources,
-					model.ListenerType,
-					func() *listenerv3.Listener { return &listenerv3.Listener{} },
-				)
-				listener := listeners[ConnectTerminate]
-				hcm := findHCM(t, listener)
-				names := httpFilterNames(hcm)
-				index := slices.Index(names, "agentio.connect_workload")
-				rateLimitIndex := slices.Index(names, "envoy.filters.http.local_ratelimit")
-				if rateLimitIndex < 0 || rateLimitIndex >= slices.Index(names, "envoy.filters.http.router") {
-					t.Fatalf("rate limiting must run before routing: %v", names)
+			}
+			if index < 1 || names[index-1] != "envoy.filters.http.ext_proc" ||
+				index >= rateLimitIndex {
+				t.Fatalf("identity must be restored after Porter and before rate limiting: %v", names)
+			}
+			processor := &extprocv3.ExternalProcessor{}
+			if err := hcm.HttpFilters[index-1].GetTypedConfig().UnmarshalTo(processor); err != nil {
+				t.Fatal(err)
+			}
+			for _, attr := range []string{"filter_state['agentio.downstream.ip']", "filter_state['agentio.peer.principal']", "filter_state['agentio.peer.certificate']"} {
+				if !slices.Contains(processor.RequestAttributes, attr) {
+					t.Fatalf("Porter missing %s", attr)
 				}
-				peer := connectAuthorityStates(t, listener)["agentio.downstream.ip"]
-				if legacy {
-					if index >= 0 || peer != nil {
-						t.Fatal("legacy gateway gained Porter identity fallback")
-					}
-					return
+			}
+			for _, attr := range []string{model.AttributeWorkloadName, model.AttributeWorkloadNamespace} {
+				if slices.Contains(processor.RequestAttributes, attr) {
+					t.Fatalf("Porter still requests header identity: %s", attr)
 				}
-				if peer.GetFormatString().
-					GetTextFormatSource().
-					GetInlineString() !=
-					"%DOWNSTREAM_DIRECT_REMOTE_ADDRESS_WITHOUT_PORT%" ||
-					peer.GetFactoryKey() != "envoy.string" ||
-					peer.GetSharedWithUpstream() != setstatecommonv3.FilterStateValue_NONE {
-					t.Fatalf("unexpected source IP capture: %v", peer)
-				}
-				states := connectAuthorityStates(t, listener)
-				cert := states["agentio.peer.certificate"]
-				if cert == nil ||
-					cert.GetFormatString().GetTextFormatSource().GetInlineString() != "%DOWNSTREAM_PEER_CERT%" ||
-					cert.GetSharedWithUpstream() != setstatecommonv3.FilterStateValue_NONE {
-					t.Fatalf("certificate must come from TLS and stay on CONNECT: %v", cert)
-				}
-				for _, key := range []string{"sandbox.labels", "agentio.workload.name", "agentio.workload.namespace"} {
-					if states[key] != nil {
-						t.Fatalf("native gateway still reads workload header for %s", key)
-					}
-				}
-				if index < 1 || names[index-1] != "envoy.filters.http.ext_proc" ||
-					index >= rateLimitIndex {
-					t.Fatalf("identity must be restored after Porter and before rate limiting: %v", names)
-				}
-				processor := &extprocv3.ExternalProcessor{}
-				if err := hcm.HttpFilters[index-1].GetTypedConfig().UnmarshalTo(processor); err != nil {
-					t.Fatal(err)
-				}
-				for _, attr := range []string{"filter_state['agentio.downstream.ip']", "filter_state['agentio.peer.principal']", "filter_state['agentio.peer.certificate']"} {
-					if !slices.Contains(processor.RequestAttributes, attr) {
-						t.Fatalf("Porter missing %s", attr)
-					}
-				}
-				for _, attr := range []string{model.AttributeWorkloadName, model.AttributeWorkloadNamespace} {
-					if slices.Contains(processor.RequestAttributes, attr) {
-						t.Fatalf("Porter still requests header identity: %s", attr)
-					}
-				}
-				restored := &setstatehttpv3.Config{}
-				if err := hcm.HttpFilters[index].GetTypedConfig().UnmarshalTo(restored); err != nil {
-					t.Fatal(err)
-				}
-				if len(restored.OnRequestHeaders) != 6 {
-					t.Fatalf("identity state=%v", restored)
-				}
-				for i, field := range []struct {
-					key      string
-					metadata string
-				}{
-					{"name", "name"},
-					{"namespace", "namespace"},
-					{"uid", "resource_name"},
-					{"instance", "uid"},
-				} {
-					state := restored.OnRequestHeaders[i]
-					if state.GetObjectKey() != "agentio.workload."+field.key ||
-						state.GetFactoryKey() != "envoy.hashable_string" ||
-						state.GetSharedWithUpstream() != setstatecommonv3.FilterStateValue_ONCE ||
-						!state.GetSkipIfEmpty() ||
-						state.GetFormatString().
-							GetTextFormatSource().
-							GetInlineString() !=
-							"%DYNAMIC_METADATA(agentio:workload:"+field.metadata+")%" {
-						t.Fatalf("identity must survive internal hops and isolate connection pools: %v", state)
-					}
-				}
-				sandbox := restored.OnRequestHeaders[4]
-				if sandbox.GetObjectKey() != model.FilterStateSandboxID ||
-					sandbox.GetFormatString().
+			}
+			restored := &setstatehttpv3.Config{}
+			if err := hcm.HttpFilters[index].GetTypedConfig().UnmarshalTo(restored); err != nil {
+				t.Fatal(err)
+			}
+			if len(restored.OnRequestHeaders) != 6 {
+				t.Fatalf("identity state=%v", restored)
+			}
+			for i, field := range []struct {
+				key      string
+				metadata string
+			}{
+				{"name", "name"},
+				{"namespace", "namespace"},
+				{"uid", "resource_name"},
+				{"instance", "uid"},
+			} {
+				state := restored.OnRequestHeaders[i]
+				if state.GetObjectKey() != "agentio.workload."+field.key ||
+					state.GetFactoryKey() != "envoy.hashable_string" ||
+					state.GetSharedWithUpstream() != setstatecommonv3.FilterStateValue_ONCE ||
+					!state.GetSkipIfEmpty() ||
+					state.GetFormatString().
 						GetTextFormatSource().
 						GetInlineString() !=
-						"%DYNAMIC_METADATA(agentio:sandbox:id)%" ||
-					sandbox.GetFactoryKey() != "envoy.hashable_string" ||
-					sandbox.GetSharedWithUpstream() != setstatecommonv3.FilterStateValue_ONCE ||
-					!sandbox.GetSkipIfEmpty() || sandbox.GetReadOnly() {
-					t.Fatalf("Sandbox identity must be published after Porter and before rate limiting: %v", sandbox)
+						"%DYNAMIC_METADATA(agentio:workload:"+field.metadata+")%" {
+					t.Fatalf("identity must survive internal hops and isolate connection pools: %v", state)
 				}
-			})
-		}
+			}
+			sandbox := restored.OnRequestHeaders[4]
+			if sandbox.GetObjectKey() != model.FilterStateSandboxID ||
+				sandbox.GetFormatString().
+					GetTextFormatSource().
+					GetInlineString() !=
+					"%DYNAMIC_METADATA(agentio:sandbox:id)%" ||
+				sandbox.GetFactoryKey() != "envoy.hashable_string" ||
+				sandbox.GetSharedWithUpstream() != setstatecommonv3.FilterStateValue_ONCE ||
+				!sandbox.GetSkipIfEmpty() || sandbox.GetReadOnly() {
+				t.Fatalf("Sandbox identity must be published after Porter and before rate limiting: %v", sandbox)
+			}
+		})
 	}
 }
 

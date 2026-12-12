@@ -63,7 +63,6 @@ type resourceFactKind byte
 
 const (
 	resourceFactWorkloadUID resourceFactKind = iota + 1
-	resourceFactWorkloadAuthorizationRefs
 	resourceFactWorkloadTrafficPolicyRefs
 	resourceFactAttesterWorkloadUID
 	resourceFactSource
@@ -91,9 +90,6 @@ func resourceFactKeys(resource Resource) []string {
 		}
 	}
 	if workload := resource.Facts.Workload; workload != nil {
-		if workloadHasAuthorizationRefs(workload) {
-			add(resourceFactWorkloadAuthorizationRefs, "enabled")
-		}
 		if len(workload.TrafficPolicyRefs) > 0 {
 			add(resourceFactWorkloadTrafficPolicyRefs, "enabled")
 		}
@@ -176,9 +172,6 @@ func workloadQueryCandidates(index *resourceLookupIndex, query WorkloadQuery) []
 			return candidates
 		}
 	}
-	if query.AuthorizationRefsOnly && consider(resourceFactWorkloadAuthorizationRefs, "enabled") {
-		return candidates
-	}
 	if query.TrafficPolicyRefsOnly && consider(resourceFactWorkloadTrafficPolicyRefs, "enabled") {
 		return candidates
 	}
@@ -188,15 +181,9 @@ func workloadQueryCandidates(index *resourceLookupIndex, query WorkloadQuery) []
 	return candidates
 }
 
-// Authorization references are generated from shared policies for older data planes.
-func workloadHasAuthorizationRefs(workload *WorkloadResourceFacts) bool {
-	return len(workload.AuthorizationRefs) > 0
-}
-
 // Matches reports whether the workload satisfies every query constraint.
 func (query WorkloadQuery) Matches(workload *WorkloadResourceFacts) bool {
 	if workload == nil ||
-		(query.AuthorizationRefsOnly && !workloadHasAuthorizationRefs(workload)) ||
 		(query.TrafficPolicyRefsOnly && len(workload.TrafficPolicyRefs) == 0) ||
 		(query.WorkloadUID != "" && workload.WorkloadUID != query.WorkloadUID) ||
 		(query.Source != (SourceRef{}) && workload.Source != query.Source) ||

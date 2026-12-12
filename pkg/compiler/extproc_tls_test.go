@@ -110,8 +110,8 @@ func TestAdditionalExtProcSecretTLS(t *testing.T) {
 
 	clusterName := networking.AdditionalExtProcName(provider)
 	clientName, rootsName := "ext-proc/"+clusterName+"/client", "ext-proc/"+clusterName+"/ca"
-	clusterKey := gatewayResourceName(model.ClusterType, gateway, "agentio-egress|"+clusterName)
-	endpointKey := gatewayResourceName(model.EndpointType, gateway, "agentio-egress|"+clusterName)
+	clusterKey := gatewayResourceName(model.ClusterType, gateway, clusterName)
+	endpointKey := gatewayResourceName(model.EndpointType, gateway, clusterName)
 	get := fixture.compiler.graph.resources.GetKey
 	cluster := func() *clusterv3.Cluster {
 		resource := get(clusterKey)

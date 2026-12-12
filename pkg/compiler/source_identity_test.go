@@ -182,7 +182,7 @@ func TestSandboxInlineRemoval(t *testing.T) {
 	waitSynced(t, f.compiler)
 	testutil.Eventually(
 		t,
-		func() bool { return len(manifestAt(t, f.compiler, sandbox.UID).GetExtensions()) == 2 },
+		func() bool { return len(manifestAt(t, f.compiler, sandbox.UID).GetExtensions()) == 1 },
 		"initial inline policy",
 	)
 	sandbox.Policies = nil
