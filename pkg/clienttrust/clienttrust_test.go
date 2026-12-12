@@ -290,7 +290,9 @@ func TestSystemBundleRejections(t *testing.T) {
 		{"raw-path", `{"app":"/etc/ssl/cert.pem"}`, "", "unknown preset"},
 		{"file", valid, "/etc/ssl/cert.pem", "conflicts"},
 		{"equivalent-path", valid, "/etc/ssl/cert.pem/", "conflicts"},
+		{"relative-file", valid, "etc/ssl/cert.pem", "conflicts"},
 		{"parent", valid, "/etc/ssl", "overlaps"},
+		{"relative-parent", valid, "etc/ssl", "overlaps"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			original := &corev1.Pod{
@@ -307,6 +309,27 @@ func TestSystemBundleRejections(t *testing.T) {
 				t.Fatalf("Apply error = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestSystemBundleAllExcluded(t *testing.T) {
+	s := parsed(t)
+	s.Client.SystemBundlePaths = map[string]string{"alpine": "/etc/ssl/cert.pem"}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{ExcludeAnnotation: "app"}},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
+	}
+	for _, raw := range []string{"{", `{"app":"missing"}`} {
+		pod.Annotations[SystemBundleAnnotation] = raw
+		if _, err := Apply(pod, pod.DeepCopy(), s, excludeProxy); err == nil || !strings.Contains(err.Error(), SystemBundleAnnotation) {
+			t.Errorf("expected annotation error for %q, got %v", raw, err)
+		}
+	}
+	pod.Annotations[SystemBundleAnnotation] = `{"app":"alpine"}`
+	out := pod.DeepCopy()
+	warnings, err := Apply(pod, out, s, excludeProxy)
+	if err != nil || len(warnings) != 0 || !reflect.DeepEqual(pod, out) {
+		t.Fatalf("expected no injection for excluded app, got warnings %v, error %v, pod %+v", warnings, err, out)
 	}
 }
 

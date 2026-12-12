@@ -31,15 +31,15 @@ import (
 // Apply augments selected original business containers after enablement is resolved.
 // It never changes the original Pod or the configuration snapshot.
 func Apply(original, pod *corev1.Pod, s Settings, excluded func(string) bool) ([]string, error) {
+	systemMounts, err := s.Client.systemBundleMounts(original.Annotations)
+	if err != nil {
+		return nil, err
+	}
 	selected, warnings, err := selectContainers(original, s.Client.Containers, excluded)
 	if err != nil || len(selected) == 0 {
 		return warnings, err
 	}
 	mounts, managed, err := installVolumes(pod, s)
-	if err != nil {
-		return nil, err
-	}
-	systemMounts, err := s.Client.systemBundleMounts(original.Annotations, mounts)
 	if err != nil {
 		return nil, err
 	}
@@ -104,9 +104,7 @@ func selectContainers(pod *corev1.Pod, c Containers, excluded func(string) bool)
 	return selected, nil, nil
 }
 
-func (c Config) systemBundleMounts(
-	annotations map[string]string, mounts []corev1.VolumeMount,
-) (map[string]corev1.VolumeMount, error) {
+func (c Config) systemBundleMounts(annotations map[string]string) (map[string]corev1.VolumeMount, error) {
 	raw, ok := annotations[SystemBundleAnnotation]
 	if !ok {
 		return nil, nil
@@ -125,9 +123,9 @@ func (c Config) systemBundleMounts(
 
 	// Validation guarantees that exactly one directory mount contains files.caBundle.
 	var file corev1.VolumeMount
-	for _, mount := range mounts {
+	for _, mount := range c.Mounts {
 		if subPath, found := strings.CutPrefix(c.Files.CABundle, mount.MountPath+"/"); found {
-			file = mount
+			file = mount.volumeMount()
 			file.SubPath = subPath
 			break
 		}
@@ -159,19 +157,23 @@ func (c Config) variables(bundlePath string) []corev1.EnvVar {
 	return result
 }
 
+func (m Mount) volumeMount() corev1.VolumeMount {
+	return corev1.VolumeMount{Name: "agentio-client-ca-" + m.Name, MountPath: m.MountPath, ReadOnly: true}
+}
+
 func installVolumes(pod *corev1.Pod, s Settings) ([]corev1.VolumeMount, bool, error) {
 	mounts := make([]corev1.VolumeMount, 0, len(s.Client.Mounts))
 	managed := false
 	for _, m := range s.Client.Mounts {
-		name := "agentio-client-ca-" + m.Name
-		desired := corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{ConfigMap: m.ConfigMap, Secret: m.Secret}}
-		index := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == name })
+		mount := m.volumeMount()
+		desired := corev1.Volume{Name: mount.Name, VolumeSource: corev1.VolumeSource{ConfigMap: m.ConfigMap, Secret: m.Secret}}
+		index := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == mount.Name })
 		if index < 0 {
 			pod.Spec.Volumes = append(pod.Spec.Volumes, *desired.DeepCopy())
 		} else if !equivalentVolume(pod.Spec.Volumes[index], desired) {
-			return nil, false, fmt.Errorf("client trust volume %s conflicts with existing volume", name)
+			return nil, false, fmt.Errorf("client trust volume %s conflicts with existing volume", mount.Name)
 		}
-		mounts = append(mounts, corev1.VolumeMount{Name: name, MountPath: m.MountPath, ReadOnly: true})
+		mounts = append(mounts, mount)
 		if m.ConfigMap != nil && m.ConfigMap.Name == s.Bundle.Target.ConfigMapName {
 			for _, item := range m.ConfigMap.Items {
 				if item.Key == s.Bundle.Target.Key {
@@ -187,16 +189,18 @@ func installMounts(container *corev1.Container, mounts []corev1.VolumeMount) err
 	for _, mount := range mounts {
 		found := false
 		for _, existing := range container.VolumeMounts {
+			// Linux kubelets resolve relative mount paths from the container root.
+			existingPath := path.Clean("/" + existing.MountPath)
 			// Only the planned directory and single-file mounts may share a volume.
 			unexpected := existing.Name == mount.Name && !slices.ContainsFunc(mounts, func(m corev1.VolumeMount) bool {
-				return m.MountPath == existing.MountPath
+				return m.MountPath == existingPath
 			})
-			if path.Clean(existing.MountPath) == mount.MountPath || unexpected {
+			if existingPath == mount.MountPath || unexpected {
 				if !reflect.DeepEqual(existing, mount) {
 					return fmt.Errorf("client trust mount %s conflicts in container %s", mount.MountPath, container.Name)
 				}
 				found = true
-			} else if overlaps(existing.MountPath, mount.MountPath) {
+			} else if overlaps(existingPath, mount.MountPath) {
 				return fmt.Errorf("client trust mount %s overlaps %s in container %s", mount.MountPath, existing.MountPath, container.Name)
 			}
 		}
