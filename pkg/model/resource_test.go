@@ -23,9 +23,9 @@ import (
 
 func TestResourceReferencesAreImmutableAndIndexed(t *testing.T) {
 	profile := ResourceKey{TypeURL: SecurityProfileType, Name: "same"}
-	sni := ResourceKey{TypeURL: SniTrafficPolicyType, Name: "same"}
+	other := ResourceKey{TypeURL: "test/Other", Name: "same"}
 	tp := ResourceKey{TypeURL: TrafficPolicyType, Name: "same"}
-	keys := []ResourceKey{sni, profile, tp, profile}
+	keys := []ResourceKey{other, profile, tp, profile}
 	raw := testWorkloadResource(t, "a", "one", "", "", nil, nil)
 	raw.Facts.References = &ResourceReferences{Keys: keys}
 	r, err := NewResource(raw.Key, raw.XDSName, Prebuilt(raw.Value), raw.Aliases, raw.Facts)
@@ -40,13 +40,13 @@ func TestResourceReferencesAreImmutableAndIndexed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []ResourceKey{profile, sni, tp} {
+	for _, key := range []ResourceKey{profile, other, tp} {
 		if !before.HasReference(key) {
 			t.Fatalf("reference not indexed: %v", key)
 		}
 	}
 	facts := r.Facts
-	facts.References = &ResourceReferences{Keys: []ResourceKey{tp, sni}}
+	facts.References = &ResourceReferences{Keys: []ResourceKey{tp, other}}
 	rebound, err := NewResource(r.Key, r.XDSName, Prebuilt(r.Value), r.Aliases, facts)
 	if err != nil {
 		t.Fatal(err)
@@ -58,11 +58,11 @@ func TestResourceReferencesAreImmutableAndIndexed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.HasReference(profile) || !before.HasReference(profile) || !after.HasReference(sni) {
+	if after.HasReference(profile) || !before.HasReference(profile) || !after.HasReference(other) {
 		t.Fatal("reference update corrupted the current or previous index")
 	}
 	permuted := facts
-	permuted.References = &ResourceReferences{Keys: []ResourceKey{sni, tp, tp}}
+	permuted.References = &ResourceReferences{Keys: []ResourceKey{other, tp, tp}}
 	same, err := NewResource(r.Key, r.XDSName, Prebuilt(r.Value), r.Aliases, permuted)
 	if err != nil {
 		t.Fatal(err)

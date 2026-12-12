@@ -87,8 +87,8 @@ $ agentiod -print-env -print-env-format=markdown
 | <code>AGENTIO_ENABLE_GATEWAY_DEPLOYER</code> | Boolean | <code>false</code> | If true, run the Agentio Gateway API deployment controller that provisions egress gateway Deployments. |
 | <code>AGENTIO_ENABLE_POLICY_STATUS</code> | Boolean | <code>true</code> | Enable advisory validation and status reporting for SecurityProfile and TrafficPolicy resources, including global variants. False disables the status controller and its leader election; existing status is retained. |
 | <code>AGENTIO_ENABLE_SIDECAR_INJECTOR</code> | Boolean | <code>false</code> | If true, serve Agentio Pod admission for sidecar and client CA injection. |
-| <code>AGENTIO_ENABLE_SNI_TRAFFIC_POLICY</code> | Boolean | <code>false</code> | If enabled, enforce SNI traffic policies in egress gateways, using HBONE TLS action headers when present. |
-| <code>AGENTIO_GATEWAY_CONNECT_TIMEOUT</code> | Duration | <code>10s</code> | Connect timeout for passthrough and dynamic-forward-proxy gateway clusters. |
+| <code>AGENTIO_ENABLE_SNI_TRAFFIC_POLICY</code> | Boolean | <code>false</code> | Enforce SecurityProfile SNI rules in egress gateways using the connection policy supplied by Porter. |
+| <code>AGENTIO_GATEWAY_CONNECT_TIMEOUT</code> | Duration | <code>10s</code> | Connect timeout for gateway upstream connections. |
 | <code>AGENTIO_GATEWAY_LEASE_NAME</code> | String | <code>agentiod-gateway-deployer-leader</code> | Lease electing the single replica running the gateway deployment controller. |
 | <code>AGENTIO_GATEWAY_ROOT_CA_PATH</code> | String | empty | Legacy gateway-local CA bundle path. Unused by Agentiod, which distributes its public CA trust package through xDS. |
 | <code>AGENTIO_IGNORE_RESOURCES</code> | String | empty | Comma-separated CRD names excluded from the CRD watcher; a &#34;&#42;.&#34; prefix excludes a whole group by suffix (e.g. &#34;&#42;.istio.io&#34;). |
@@ -123,7 +123,7 @@ $ agentiod -print-env -print-env-format=markdown
 | <code>AGENTIO_PUSH_CONCURRENCY</code> | Integer | <code>automatic (see description)</code> | Concurrency limit for initializing streams, background pushes, and streams awaiting xDS acknowledgements, with independent admission, initial-response, established-request, and background-response pools. Defaults to min(15 + 5 &#42; GOMAXPROCS, 100). |
 | <code>AGENTIO_PUSH_DEBOUNCE</code> | Duration | <code>0s</code> | Optional quiet period before all compiled resource changes are published; zero disables push debounce. |
 | <code>AGENTIO_PUSH_DEBOUNCE_MAX</code> | Duration | <code>1s</code> | Maximum wait when push debounce is enabled; must be at least AGENTIO&#95;PUSH&#95;DEBOUNCE. |
-| <code>AGENTIO_SANDBOX_MODE</code> | Boolean | <code>false</code> | Enable Kruise Sandbox discovery and Sandbox xDS resources. Inline SNI also projects to the bound Workload when it hosts one Sandbox for legacy compatibility; shared policies remain on Workloads. |
+| <code>AGENTIO_SANDBOX_MODE</code> | Boolean | <code>false</code> | Enable Kruise Sandbox discovery and Sandbox xDS resources. Sandbox resources carry inline SecurityProfiles. Workloads reference shared profiles. |
 | <code>AGENTIO_SCOPED_SECRETS</code> | Boolean | <code>true</code> | Watch only the root namespace in the shared Secret informer. False watches all namespaces and requires cluster-wide Secret list/watch RBAC. |
 | <code>AGENTIO_SERVICE_NAME</code> | String | <code>agentiod</code> | Kubernetes service name placed in the xDS server certificate. |
 | <code>AGENTIO_TOKEN_AUDIENCE</code> | String | <code>agentio-ca</code> | Audience a client token must carry to be accepted. |

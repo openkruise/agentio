@@ -23,12 +23,12 @@ import (
 	"testing"
 	"time"
 
+	udpatypev1 "github.com/cncf/xds/go/udpa/type/v1"
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	fileaccesslogv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/access_loggers/file/v3"
-	dfpclusterv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/clusters/dynamic_forward_proxy/v3"
 	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -204,7 +204,7 @@ func TestGatewayAPIParameterUpdatePublishesIncrementalRoutesWithLegacyPolicyRefe
 	}
 	routeTimeout := func() time.Duration {
 		for _, resource := range currentSnapshot(t, compiled).ListResourcesOwnedByGateway(model.RouteType, "agentio-system/egress") {
-			if resource.XDSName != networking.HTTPDynamicForwardProxy {
+			if resource.XDSName != networking.HTTPForwardProxy {
 				continue
 			}
 			route := &routev3.RouteConfiguration{}
@@ -225,7 +225,7 @@ func TestGatewayAPIParameterUpdatePublishesIncrementalRoutesWithLegacyPolicyRefe
 	gatewayAPI.ConditionalUpdateObject(gatewayWithTimeout(11 * time.Second))
 	testutil.Eventually(t, func() bool {
 		return routeTimeout() == 11*time.Second && recorder.has(gatewayResourceName(
-			model.RouteType, "agentio-system/egress", networking.HTTPDynamicForwardProxy))
+			model.RouteType, "agentio-system/egress", networking.HTTPForwardProxy))
 	}, "parametersRef-equivalent update to publish an incremental RDS resource")
 }
 
@@ -238,7 +238,6 @@ func TestGatewayResourcesCarryClusterOptions(t *testing.T) {
 			Name:      "egress",
 			Config:    &configv1.EgressGateway{},
 		},
-		DiscoveryAddress:    "agentiod.agentio-system.svc:15012",
 		TrustDomain:         "cluster.local",
 		UpstreamTrustBundle: trustBundle,
 	})
@@ -282,8 +281,8 @@ func TestGatewayDnsCacheUpdateAndReset(t *testing.T) {
 	fixture.agentioConfig.ConditionalUpdateObject(
 		model.AgentioConfiguration{ResourceVersion: "defaults", Value: config},
 	)
-	wantA := gatewayResourceName(model.ClusterType, "demo/egress-a", networking.HTTPDynamicForwardProxy)
-	wantB := gatewayResourceName(model.ClusterType, "demo/egress-b", networking.HTTPDynamicForwardProxy)
+	wantA := gatewayResourceName(model.RouteType, "demo/egress-a", networking.HTTPForwardProxy)
+	wantB := gatewayResourceName(model.RouteType, "demo/egress-b", networking.HTTPForwardProxy)
 	waitSynced(t, fixture.compiler)
 	awaitSteadyState(t, fixture.compiler, wantA, wantB)
 	beforeA := gatewayGraphHashes(currentSnapshot(t, fixture.compiler), "demo/egress-a")
@@ -303,18 +302,17 @@ func TestGatewayDnsCacheUpdateAndReset(t *testing.T) {
 		if resource == nil || !recorder.has(wantA) {
 			return false
 		}
-		cluster := &clusterv3.Cluster{}
-		if err := resource.Value.UnmarshalTo(cluster); err != nil {
+		route := new(routev3.RouteConfiguration)
+		if err := resource.Value.UnmarshalTo(route); err != nil {
 			t.Fatal(err)
 		}
-		cfg := &dfpclusterv3.ClusterConfig{}
-		if err := cluster.GetClusterType().GetTypedConfig().UnmarshalTo(cfg); err != nil {
+		policy := new(udpatypev1.TypedStruct)
+		if err := route.TypedPerFilterConfig["agentio.egress_authorization"].UnmarshalTo(policy); err != nil {
 			t.Fatal(err)
 		}
-		cache := cfg.GetDnsCacheConfig()
-		return cache.GetMaxHosts().GetValue() == 8192 &&
-			cache.GetDnsCacheCircuitBreaker().GetMaxPendingRequests().GetValue() == 2048 &&
-			cache.GetHostTtl().AsDuration() == 2*time.Minute
+		dns := policy.Value.Fields["filter_config"].GetStructValue().Fields["value"].GetStructValue().Fields["dns"].GetStructValue()
+		return dns.Fields["max_hosts"].GetNumberValue() == 8192 &&
+			dns.Fields["max_pending_requests"].GetNumberValue() == 2048
 	}, "DNS cache update to publish the gateway's new limits")
 	customA := gatewayGraphHashes(currentSnapshot(t, fixture.compiler), "demo/egress-a")
 	invalid := proto.Clone(updated).(*configv1.AgentioConfig)
@@ -490,8 +488,8 @@ func TestGatewayTelemetryChangeAffectsOnlyTargetGateway(t *testing.T) {
 			},
 		},
 	})
-	wantA := gatewayResourceName(model.ListenerType, "demo/egress-a|agentio-egress", networking.MainForward)
-	wantB := gatewayResourceName(model.ListenerType, "demo/egress-b|agentio-egress", networking.MainForward)
+	wantA := gatewayResourceName(model.ListenerType, "demo/egress-a", networking.MainForward)
+	wantB := gatewayResourceName(model.ListenerType, "demo/egress-b", networking.MainForward)
 	waitSynced(t, fixture.compiler)
 	awaitSteadyState(t, fixture.compiler, wantA, wantB)
 	beforeB := gatewayGraphHashes(currentSnapshot(t, fixture.compiler), "demo/egress-b")
@@ -731,7 +729,7 @@ func TestGatewayConfigChangesAffectOnlyConfiguredGateway(t *testing.T) {
 	})
 	waitSynced(t, fixture.compiler)
 	awaitSteadyState(t, fixture.compiler,
-		gatewayResourceName(model.ProxyConfigType, "demo/egress-a", "agentio-proxy"))
+		gatewayResourceName(model.ListenerType, "demo/egress-a", networking.MainInternal))
 	recorder := newRecorder(fixture.compiler.Resources())
 
 	b := &configv1.EgressGateway{Namespace: "demo", Name: "egress-b"}
@@ -741,8 +739,8 @@ func TestGatewayConfigChangesAffectOnlyConfiguredGateway(t *testing.T) {
 			EgressGateways: []*configv1.EgressGateway{a, b},
 		},
 	})
-	bProxy := gatewayResourceName(model.ProxyConfigType, "demo/egress-b", "agentio-proxy")
-	testutil.Eventually(t, func() bool { return recorder.has(bProxy) }, "configured gateway add")
+	bListener := gatewayResourceName(model.ListenerType, "demo/egress-b", networking.MainInternal)
+	testutil.Eventually(t, func() bool { return recorder.has(bListener) }, "configured gateway add")
 	settle()
 	for _, changed := range recorder.names() {
 		if strings.Contains(changed, "|demo/egress-a|") {
@@ -779,7 +777,7 @@ func TestGatewayConfigChangesAffectOnlyConfiguredGateway(t *testing.T) {
 			EgressGateways: []*configv1.EgressGateway{a},
 		},
 	})
-	testutil.Eventually(t, func() bool { return recorder.has(bProxy) }, "configured gateway delete")
+	testutil.Eventually(t, func() bool { return recorder.has(bListener) }, "configured gateway delete")
 	settle()
 	for _, changed := range recorder.names() {
 		if strings.Contains(changed, "|demo/egress-a|") {
@@ -812,7 +810,7 @@ func TestDuplicateGatewayConfigPublishesNoGraphAndRecordsFailure(t *testing.T) {
 		return found
 	}, "duplicate gateway configuration failure")
 	snapshot := currentSnapshot(t, fixture.compiler)
-	for _, typeURL := range []string{model.ClusterType, model.ListenerType, model.RouteType, model.ProxyConfigType} {
+	for _, typeURL := range []string{model.ClusterType, model.ListenerType, model.RouteType, model.ExtensionConfigurationType} {
 		if resources := snapshot.ListResourcesOwnedByGateway(typeURL, "demo/egress"); len(resources) != 0 {
 			t.Fatalf("duplicate gateway published %s resources: %v", typeURL, resources)
 		}
@@ -1073,7 +1071,7 @@ func TestInvalidGatewayUpdateRetainsLastKnownGoodGraph(t *testing.T) {
 	fixture.agentioConfig.ConditionalUpdateObject(model.AgentioConfiguration{ResourceVersion: "valid", Value: valid})
 	waitSynced(t, fixture.compiler)
 	awaitSteadyState(t, fixture.compiler,
-		gatewayResourceName(model.ProxyConfigType, "demo/egress", "agentio-proxy"))
+		gatewayResourceName(model.ListenerType, "demo/egress", networking.MainInternal))
 	baseline := gatewayGraphHashes(currentSnapshot(t, fixture.compiler), "demo/egress")
 
 	duplicate := &configv1.AgentioConfig{EgressGateways: []*configv1.EgressGateway{
@@ -1297,7 +1295,7 @@ func TestAdditionalExtProcHotUpdate(t *testing.T) {
 	}, "endpoint change updates named CDS resource")
 }
 
-func TestNetworkLimitsCompileCommunityVariant(t *testing.T) {
+func TestNetworkLimitsCompileGatewayExtensions(t *testing.T) {
 	for _, field := range []string{"bandwidthLimit", "connectConcurrencyLimit"} {
 		t.Run(field, func(t *testing.T) {
 			settings := new(configv1.EgressGateway)
@@ -1313,7 +1311,6 @@ func TestNetworkLimitsCompileCommunityVariant(t *testing.T) {
 			}
 			resources, err := gatewayResourcesFor(networking.Inputs{
 				Gateway:                model.Gateway{Name: "egress", Namespace: "demo", Config: settings},
-				DiscoveryAddress:       "agentiod:15012",
 				TrustDomain:            "cluster.local",
 				TelemetryClusterID:     "Kubernetes",
 				TelemetryRootNamespace: "agentio-system",
@@ -1326,9 +1323,6 @@ func TestNetworkLimitsCompileCommunityVariant(t *testing.T) {
 			}
 			found := false
 			for _, resource := range resources.StaticResources {
-				if !resource.Facts.AgentioEgress {
-					t.Fatalf("unsupported legacy variant published: %v", resource.Key)
-				}
 				if resource.Key.TypeURL == model.ExtensionConfigurationType && resource.XDSName == filterName {
 					message := new(corev3.TypedExtensionConfig)
 					if err := resource.Value.UnmarshalTo(message); err != nil {

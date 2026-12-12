@@ -166,7 +166,7 @@ func TestEnvoyEgressAuthorizationUpdate(t *testing.T) {
 				b := &resourceBuilder{egressAuthorization: &configv1.EgressAuthorization{DeniedCidrs: denied}}
 				settings := effectiveConfig{gateway: &configv1.EgressGateway{}}
 				clusters := []*anypb.Any{
-					b.pack(b.buildPassthroughCluster()),
+					b.pack(b.buildPassthroughCluster(PassthroughCluster)),
 				}
 				if pinned {
 					settings.extProc = provider

@@ -28,9 +28,7 @@ import (
 	setstatecommonv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/common/set_filter_state/v3"
 	setstatehttpv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/set_filter_state/v3"
 	matchinginputv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/matching/common_inputs/network/v3"
-	"istio.io/istio/pkg/test"
 
-	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
@@ -52,120 +50,34 @@ func connectAuthorityStates(t *testing.T, listener *listenerv3.Listener) map[str
 	return states
 }
 
-func TestLegacyTLSActionHeaderSelectsChainBeforeGatewayPolicy(t *testing.T) {
-	listeners := messagesOf(
-		t,
-		buildGatewayGraph(t, true),
-		model.ListenerType,
-		func() *listenerv3.Listener { return &listenerv3.Listener{} },
-	)
-	state := connectAuthorityStates(t, listeners[ConnectTerminate])[tlsActionKey]
-	if state.GetFactoryKey() != "istio.hashable_string" || !state.GetReadOnly() || !state.GetSkipIfEmpty() ||
-		state.GetSharedWithUpstream() != setstatecommonv3.FilterStateValue_ONCE ||
-		state.GetFormatString().GetTextFormatSource().GetInlineString() != tlsActionHeaderFormat {
-		t.Fatalf("CONNECT state %s = %v", tlsActionKey, state)
-	}
-
-	root := listeners[MainInternal].GetFilterChainMatcher()
-	exclusions := root.GetMatcherTree().GetExactMatchMap().GetMap()["tls"].GetMatcher()
-	domains := &xdsmatcherv3.ServerNameMatcher{}
-	if err := exclusions.GetMatcherTree().GetCustomMatch().GetTypedConfig().UnmarshalTo(domains); err != nil {
-		t.Fatalf("gateway exclusions must precede the ztunnel action: %v", err)
-	}
-	if len(domains.GetDomainMatchers()) == 0 {
-		t.Fatal("expected gateway exclusions before the ztunnel action")
-	}
-	for _, match := range domains.GetDomainMatchers() {
-		if got := match.GetOnMatch().GetAction().GetName(); got != forwardTCPChain {
-			t.Fatalf("excluded SNI selects %q, want passthrough regardless of ztunnel action", got)
-		}
-	}
-	action := exclusions.GetOnNoMatch().GetMatcher()
-	input := &matchinginputv3.FilterStateInput{}
-	if err := action.GetMatcherTree().GetInput().GetTypedConfig().UnmarshalTo(input); err != nil {
-		t.Fatal(err)
-	}
-	if input.GetKey() != tlsActionKey {
-		t.Fatalf("TLS decision input = %q, want the ztunnel action", input.GetKey())
-	}
-	actions := action.GetMatcherTree().GetExactMatchMap().GetMap()
-	for value, chain := range map[string]string{"terminate": tlsTerminateChain, "passthrough": forwardTCPChain, "deny": sniDenyChain} {
-		if got := actions[value].GetAction().GetName(); got != chain {
-			t.Errorf("action %q selects %q, want %q", value, got, chain)
-		}
-	}
-	if len(actions) != 3 {
-		t.Errorf("unexpected actions: %v", actions)
-	}
-	if action.GetOnNoMatch().GetMatcher() == nil {
-		t.Fatal("connections without a ztunnel action must fall back to gateway policy")
-	}
-}
-
-func TestLegacyTLSActionWithoutGatewayExclusions(t *testing.T) {
-	b := &resourceBuilder{legacyGateway: true}
-	matcher := b.sniTrafficPolicyMatcher(nil, forwardTCPChain)
-	input := &matchinginputv3.FilterStateInput{}
-	if err := matcher.GetMatcherTree().GetInput().GetTypedConfig().UnmarshalTo(input); err != nil {
-		t.Fatal(err)
-	}
-	if input.GetKey() != tlsActionKey || matcher.GetOnNoMatch().GetMatcher() == nil {
-		t.Fatal("without exclusions, consult ztunnel action with gateway policy fallback")
-	}
-}
-
-func TestLegacyTLSActionIgnoredWithoutSNITrafficPolicy(t *testing.T) {
-	test.SetForTest(t, &features.EnableSNITrafficPolicy, false)
-	resources, err := Build(Inputs{
-		LegacyGateway:    true,
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
-		Gateway:          testGateway(nil),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	listeners := messagesOf(
-		t,
-		resources,
-		model.ListenerType,
-		func() *listenerv3.Listener { return &listenerv3.Listener{} },
-	)
-	if _, found := connectAuthorityStates(t, listeners[ConnectTerminate])[tlsActionKey]; found {
-		t.Fatalf("CONNECT captures %s with SNI policy disabled", tlsActionKey)
-	}
-}
-
 func TestStaticSNIOverlapExcludesWin(t *testing.T) {
 	config := &configv1.TlsTerminationConfig{
 		IncludeHosts: []string{"same.test", "SAME.test", "*.overlap.test", "include.test", "include.test"},
 		ExcludeHosts: []string{"same.test", "same.test", "*.overlap.test", "*.overlap.test"},
 	}
 	before := proto.Clone(config)
-	for _, legacy := range []bool{false, true} {
-		b := &resourceBuilder{legacyGateway: legacy}
-		matcher := b.staticSNIMatcher(config, forwardTCPChain)
-		if b.err != nil {
-			t.Fatal(b.err)
-		}
-		domains := &xdsmatcherv3.ServerNameMatcher{}
-		if err := matcher.GetMatcherTree().GetCustomMatch().GetTypedConfig().UnmarshalTo(domains); err != nil {
-			t.Fatal(err)
-		}
-		if len(domains.DomainMatchers) != 2 {
-			t.Fatal(domains)
-		}
-		if !reflect.DeepEqual(domains.DomainMatchers[0].Domains, []string{"same.test", "*.overlap.test"}) ||
-			domains.DomainMatchers[0].OnMatch.GetAction().GetName() != forwardTCPChain {
-			t.Fatal(domains)
-		}
-		if !reflect.DeepEqual(domains.DomainMatchers[1].Domains, []string{"include.test"}) ||
-			domains.DomainMatchers[1].OnMatch.GetAction().GetName() != tlsTerminateChain {
-			t.Fatal(domains)
-		}
-		if matcher.OnNoMatch.GetMatcher() == nil {
-			t.Fatal("protocol fallback lost")
-		}
+	b := &resourceBuilder{}
+	matcher := b.staticSNIMatcher(config, forwardTCPChain)
+	if b.err != nil {
+		t.Fatal(b.err)
+	}
+	domains := &xdsmatcherv3.ServerNameMatcher{}
+	if err := matcher.GetMatcherTree().GetCustomMatch().GetTypedConfig().UnmarshalTo(domains); err != nil {
+		t.Fatal(err)
+	}
+	if len(domains.DomainMatchers) != 2 {
+		t.Fatal(domains)
+	}
+	if !reflect.DeepEqual(domains.DomainMatchers[0].Domains, []string{"same.test", "*.overlap.test"}) ||
+		domains.DomainMatchers[0].OnMatch.GetAction().GetName() != forwardTCPChain {
+		t.Fatal(domains)
+	}
+	if !reflect.DeepEqual(domains.DomainMatchers[1].Domains, []string{"include.test"}) ||
+		domains.DomainMatchers[1].OnMatch.GetAction().GetName() != tlsTerminateChain {
+		t.Fatal(domains)
+	}
+	if matcher.OnNoMatch.GetMatcher() == nil {
+		t.Fatal("protocol fallback lost")
 	}
 	if !proto.Equal(config, before) {
 		t.Fatal("input configuration mutated")
@@ -173,7 +85,7 @@ func TestStaticSNIOverlapExcludesWin(t *testing.T) {
 }
 
 func TestNativeSNIExclusionsOnlyOverrideTermination(t *testing.T) {
-	resources := buildGatewayGraph(t, false)
+	resources := buildCompleteGatewayGraph(t)
 	listeners := messagesOf(
 		t,
 		resources,

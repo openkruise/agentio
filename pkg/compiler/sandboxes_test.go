@@ -17,15 +17,14 @@ package compiler
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/anypb"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	extensionsv1 "github.com/openkruise/agentio/api/extensions/v1"
 	sandboxv1 "github.com/openkruise/agentio/api/sandbox/v1"
 	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/internal/testutil"
@@ -134,40 +133,22 @@ func TestSandboxInlineSecurityRulesLifecycle(t *testing.T) {
 	fixture.sandboxes.ConditionalUpdateObject(sandbox)
 	fixture.sandboxes.ConditionalUpdateObject(model.Sandbox{UID: "other", Namespace: "tenant"})
 	waitSynced(t, fixture.compiler)
-	awaitHosts := func(uid string, hosts ...[]string) {
+	awaitHosts := func(uid string, hosts ...string) {
 		t.Helper()
 		testutil.Eventually(t, func() bool {
 			manifest := manifestAt(t, fixture.compiler, uid)
 			if manifest == nil {
 				return false
 			}
-			var sniExtensions []*anypb.Any
-			for _, extension := range manifest.Extensions {
-				if extension.TypeUrl == model.SniTrafficPolicyType {
-					sniExtensions = append(sniExtensions, extension)
-				}
-			}
-			if len(sniExtensions) != len(hosts) {
-				return false
-			}
-			for i, want := range hosts {
-				payload := new(extensionsv1.SniTrafficPolicy)
-				if err := sniExtensions[i].UnmarshalTo(payload); err != nil {
-					t.Fatal(err)
-				}
-				var got []string
-				for _, rule := range payload.Rules {
-					if rule.Action != extensionsv1.SniAction_SNI_ACTION_TLS_TERMINATION {
-						return false
-					}
-					got = append(got, rule.GetMatch().GetSni()...)
-				}
-				if !reflect.DeepEqual(got, want) {
+			var got []string
+			for _, rule := range inlineProfileAt(t, manifest).GetSniPolicy().GetRules() {
+				if rule.Action != securityv1.SniAction_SNI_ACTION_TLS_TERMINATION {
 					return false
 				}
+				got = append(got, rule.GetMatch().GetSni()...)
 			}
-			return true
-		}, "Sandbox SNI extensions reflect only inline rules")
+			return slices.Equal(got, hosts)
+		}, "Sandbox SNI reflects only inline rules")
 	}
 	awaitHosts("inline")
 	awaitHosts("other")
@@ -182,14 +163,14 @@ func TestSandboxInlineSecurityRulesLifecycle(t *testing.T) {
 	}}
 	sandbox.Policies = &model.SandboxPolicies{SecurityProfile: &agentsv1alpha1.SecurityProfileSpec{Rules: rules}}
 	fixture.sandboxes.ConditionalUpdateObject(sandbox)
-	awaitHosts("inline", []string{"api.example", "*.example", "https.example"})
+	awaitHosts("inline", "api.example", "*.example", "https.example")
 
 	rules = []agentsv1alpha1.SecurityRule{
 		{Name: "updated", Match: []agentsv1alpha1.RuleMatch{{Domains: []string{"updated.example"}}}},
 	}
 	sandbox.Policies = &model.SandboxPolicies{SecurityProfile: &agentsv1alpha1.SecurityProfileSpec{Rules: rules}}
 	fixture.sandboxes.ConditionalUpdateObject(sandbox)
-	awaitHosts("inline", []string{"updated.example"})
+	awaitHosts("inline", "updated.example")
 
 	// Reject the whole inline policy, including valid rules preceding the bad one.
 	rules = []agentsv1alpha1.SecurityRule{
@@ -201,7 +182,7 @@ func TestSandboxInlineSecurityRulesLifecycle(t *testing.T) {
 	testutil.Eventually(t, func() bool {
 		return strings.Contains(fixture.compiler.Failures()["SandboxPolicies/"+sandbox.UID], "*bad.example")
 	}, "invalid SNI records a compilation failure")
-	awaitHosts("inline", []string{"updated.example"})
+	awaitHosts("inline", "updated.example")
 
 	rules = []agentsv1alpha1.SecurityRule{
 		{
@@ -225,7 +206,7 @@ func TestSandboxInlineSecurityRulesLifecycle(t *testing.T) {
 	}
 	sandbox.Policies = &model.SandboxPolicies{SecurityProfile: &agentsv1alpha1.SecurityProfileSpec{Rules: rules}}
 	fixture.sandboxes.ConditionalUpdateObject(sandbox)
-	awaitHosts("inline", []string{"*"})
+	awaitHosts("inline", "*")
 	sandbox.Policies = nil
 	fixture.sandboxes.ConditionalUpdateObject(sandbox)
 	awaitHosts("inline")

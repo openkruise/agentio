@@ -120,13 +120,11 @@ func KubernetesScopeFunc(resolver interface {
 			expectedType = model.ProxyTypeEPE
 		case model.ClientSharedZTunnel, model.ClientDedicatedZTunnel:
 			expectedType = model.ProxyTypeZTunnel
-		case model.ClientEgressGateway:
-			expectedType = model.ProxyTypeWaypoint
-			// Envoy and Porter share the authenticated gateway scope. Each
-			// client subscribes to the resource types it consumes.
-			if proxyType == model.ProxyTypeAgentioEgress || proxyType == model.ProxyTypeAgentioPorter {
-				scope.Class = model.ClientAgentioEgress
-				expectedType = proxyType
+		case model.ClientAgentioEgress:
+			// Envoy and Porter share the authenticated gateway scope.
+			expectedType = model.ProxyTypeAgentioEgress
+			if proxyType == model.ProxyTypeAgentioPorter {
+				expectedType = model.ProxyTypeAgentioPorter
 			}
 		default:
 			return model.ClientScope{}, fmt.Errorf("unknown client class %q", scope.Class)

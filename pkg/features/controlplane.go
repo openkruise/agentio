@@ -35,7 +35,7 @@ var (
 	SandboxMode = env.Register(
 		"AGENTIO_SANDBOX_MODE",
 		false,
-		"Enable Kruise Sandbox discovery and Sandbox xDS resources. Inline SNI also projects to the bound Workload when it hosts one Sandbox for legacy compatibility; shared policies remain on Workloads.",
+		"Enable Kruise Sandbox discovery and Sandbox xDS resources. Sandbox resources carry inline SecurityProfiles. Workloads reference shared profiles.",
 	).Get()
 	// ScopedSecrets restricts the shared Secret informer to the control-plane namespace.
 	// Dedicated named Secret informers keep their own scope.

@@ -18,9 +18,10 @@ import (
 	"testing"
 	"time"
 
+	securityv1 "github.com/openkruise/agentio/api/security/v1"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	extensionsv1 "github.com/openkruise/agentio/api/extensions/v1"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
@@ -175,8 +176,8 @@ func TestPolicyAttachmentEqualityTracksOnlyReferenceFields(t *testing.T) {
 		t.Fatal("expected a policy attachment")
 	}
 	rulesOnly := *policy
-	rulesOnly.SNIPolicy = &extensionsv1.SniTrafficPolicy{Rules: []*extensionsv1.SniRule{{
-		Match: &extensionsv1.SniMatch{Sni: []string{"changed.example.com"}},
+	rulesOnly.SNIPolicy = &securityv1.SNIPolicy{Rules: []*securityv1.SniRule{{
+		Match: &securityv1.SniMatch{Sni: []string{"changed.example.com"}},
 	}}}
 	if other := rulesOnly.PolicyAttachment(); other == nil || !attachment.Equals(*other) {
 		t.Fatal("rules-only policy changes must not change the attachment")
@@ -212,8 +213,8 @@ func TestPolicyAttachmentEqualityTracksOnlyReferenceFields(t *testing.T) {
 }
 
 func TestPolicyAttachmentRejectsIncompletePolicy(t *testing.T) {
-	for _, policy := range []CompiledPolicy[*extensionsv1.SniTrafficPolicy]{
-		{Policy: &extensionsv1.SniTrafficPolicy{}, Attachment: &PolicyAttachment{}},
+	for _, policy := range []CompiledPolicy[*securityv1.SNIPolicy]{
+		{Policy: &securityv1.SNIPolicy{}, Attachment: &PolicyAttachment{}},
 		{Name: "demo/policy", Attachment: &PolicyAttachment{}},
 	} {
 		if got := policy.PolicyAttachment(); got != nil {

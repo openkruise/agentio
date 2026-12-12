@@ -19,69 +19,44 @@ import (
 	"slices"
 	"strings"
 
-	securityv1 "github.com/openkruise/agentio/api/security/v1"
-
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 	"istio.io/istio/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	extensionsv1 "github.com/openkruise/agentio/api/extensions/v1"
+	securityv1 "github.com/openkruise/agentio/api/security/v1"
 )
 
 // CompileSNIRules projects TLS and HTTPS-capable HTTP rules in source order.
 // Sandbox-owned rules and shared SecurityProfiles use the same projection.
-func CompileSNIRules(rules []agentsv1alpha1.SecurityRule) (*extensionsv1.SniTrafficPolicy, error) {
-	var result *extensionsv1.SniTrafficPolicy
+func CompileSNIRules(rules []agentsv1alpha1.SecurityRule) (*securityv1.SNIPolicy, error) {
+	var result *securityv1.SNIPolicy
 	for ruleIndex, rule := range rules {
 		if err := ValidateTLSRule(rule); err != nil {
 			return nil, fmt.Errorf("rules[%d]: %w", ruleIndex, err)
 		}
-		action := extensionsv1.SniAction_SNI_ACTION_TLS_TERMINATION
+		action := securityv1.SniAction_SNI_ACTION_TLS_TERMINATION
 		if rule.Actions.TLS != nil {
 			switch rule.Actions.TLS.Action {
 			case agentsv1alpha1.TLSActionDeny:
-				action = extensionsv1.SniAction_SNI_ACTION_DENY
+				action = securityv1.SniAction_SNI_ACTION_DENY
 			case agentsv1alpha1.TLSActionPassthrough:
-				action = extensionsv1.SniAction_SNI_ACTION_PASSTHROUGH
+				action = securityv1.SniAction_SNI_ACTION_PASSTHROUGH
 			}
 		}
 		for matchIndex, match := range rule.Match {
 			if rule.Actions.TLS == nil && !mayMatchHTTPS(match.Schemes) {
 				continue
 			}
-			seen := sets.New[string]()
-			matched := &extensionsv1.SniMatch{}
-			for domainIndex, domain := range match.Domains {
-				normalized, err := NormalizeDomain(domain)
-				if err != nil {
-					return nil, fmt.Errorf("rules[%d].match[%d].domains[%d]: %w",
-						ruleIndex, matchIndex, domainIndex, err)
-				}
-				if seen.Contains(normalized) {
-					continue
-				}
-				seen.Insert(normalized)
-				matched.Sni = append(matched.Sni, normalized)
-			}
-			for _, port := range match.Ports {
-				if port < 1 || port > 65535 {
-					return nil, fmt.Errorf(
-						"rules[%d].match[%d]: invalid destination port %d",
-						ruleIndex,
-						matchIndex,
-						port,
-					)
-				}
-				matched.Ports = append(matched.Ports, uint32(port))
+			matched, err := compileSNIMatch(ruleIndex, matchIndex, match)
+			if err != nil {
+				return nil, err
 			}
 			if len(matched.Sni) == 0 {
 				continue
 			}
 			if result == nil {
-				result = &extensionsv1.SniTrafficPolicy{}
+				result = &securityv1.SNIPolicy{}
 			}
-			slices.Sort(matched.Ports)
-			matched.Ports = slices.Compact(matched.Ports)
 			if n := len(result.Rules); n > 0 {
 				last := result.Rules[n-1]
 				if last.Action == action && slices.Equal(last.Match.Ports, matched.Ports) {
@@ -93,10 +68,41 @@ func CompileSNIRules(rules []agentsv1alpha1.SecurityRule) (*extensionsv1.SniTraf
 					continue
 				}
 			}
-			result.Rules = append(result.Rules, &extensionsv1.SniRule{Match: matched, Action: action})
+			result.Rules = append(result.Rules, &securityv1.SniRule{Match: matched, Action: action})
 		}
 	}
 	return result, nil
+}
+
+func compileSNIMatch(ruleIndex, matchIndex int, match agentsv1alpha1.RuleMatch) (*securityv1.SniMatch, error) {
+	seen := sets.New[string]()
+	matched := &securityv1.SniMatch{}
+	for domainIndex, domain := range match.Domains {
+		normalized, err := NormalizeDomain(domain)
+		if err != nil {
+			return nil, fmt.Errorf("rules[%d].match[%d].domains[%d]: %w",
+				ruleIndex, matchIndex, domainIndex, err)
+		}
+		if seen.Contains(normalized) {
+			continue
+		}
+		seen.Insert(normalized)
+		matched.Sni = append(matched.Sni, normalized)
+	}
+	for _, port := range match.Ports {
+		if port < 1 || port > 65535 {
+			return nil, fmt.Errorf(
+				"rules[%d].match[%d]: invalid destination port %d",
+				ruleIndex,
+				matchIndex,
+				port,
+			)
+		}
+		matched.Ports = append(matched.Ports, uint32(port))
+	}
+	slices.Sort(matched.Ports)
+	matched.Ports = slices.Compact(matched.Ports)
+	return matched, nil
 }
 
 // ValidateTLSRule enforces the connection-only contract for CRDs and inline rules.
@@ -163,19 +169,4 @@ func NormalizeDomain(value string) (string, error) {
 		return "", fmt.Errorf("invalid DNS name %q: %s", value, strings.Join(problems, "; "))
 	}
 	return normalized, nil
-}
-
-// ProjectSNIPolicy adapts the legacy WDS projection to the SecurityProfile wire type.
-func ProjectSNIPolicy(legacy *extensionsv1.SniTrafficPolicy) *securityv1.SNIPolicy {
-	if legacy == nil {
-		return nil
-	}
-	result := &securityv1.SNIPolicy{}
-	for _, rule := range legacy.Rules {
-		result.Rules = append(result.Rules, &securityv1.SniRule{
-			Match:  &securityv1.SniMatch{Sni: rule.Match.Sni, Ports: rule.Match.Ports},
-			Action: securityv1.SniAction(rule.Action),
-		})
-	}
-	return result
 }

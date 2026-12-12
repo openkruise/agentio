@@ -64,7 +64,7 @@ func TestClusterEncodingFailureDiscardsResources(t *testing.T) {
 
 func TestGatewayEncodingIsDeterministic(t *testing.T) {
 	test.SetForTest(t, &features.EnableSNITrafficPolicy, true)
-	inputs := Inputs{Gateway: testGateway(&configv1.EgressGateway{}), DiscoveryAddress: "agentiod.agentio-system.svc:15012", TrustDomain: "cluster.local"}
+	inputs := Inputs{Gateway: testGateway(&configv1.EgressGateway{}), TrustDomain: "cluster.local"}
 	versions := map[string]bool{}
 	for n := 0; n < 100; n++ {
 		r, err := Build(inputs)

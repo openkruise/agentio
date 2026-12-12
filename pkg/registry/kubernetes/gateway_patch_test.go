@@ -371,10 +371,9 @@ func TestPatchConfigAndEnvoyFilterProduceEquivalentGatewayResources(t *testing.T
 	build := func(patches []model.GatewayPatch) model.ResourceSet {
 		t.Helper()
 		resources, err := networking.Build(networking.Inputs{
-			Gateway:          gateway,
-			GatewayPatches:   patches,
-			DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-			TrustDomain:      "cluster.local",
+			Gateway:        gateway,
+			GatewayPatches: patches,
+			TrustDomain:    "cluster.local",
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -440,10 +439,9 @@ func TestConfigMapPatchOrderingAcrossSources(t *testing.T) {
 				patches = append(patches, decoded...)
 			}
 			resources, err := networking.Build(networking.Inputs{
-				Gateway:          model.Gateway{Namespace: "demo", Name: "egress", Config: &configv1.EgressGateway{}},
-				GatewayPatches:   patches,
-				DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-				TrustDomain:      "cluster.local",
+				Gateway:        model.Gateway{Namespace: "demo", Name: "egress", Config: &configv1.EgressGateway{}},
+				GatewayPatches: patches,
+				TrustDomain:    "cluster.local",
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -484,10 +482,10 @@ func TestConfigMapPatchesReachCompilerAndRetainLastGoodResources(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, err := compiler.New(compiler.Inputs{
-		ClusterID:                  "test",
-		RootNamespace:              "agentio-system",
-		TrustDomain:                "cluster.local",
-		DiscoveryAddress:           "agentiod.agentio-system.svc:15012",
+		ClusterID:     "test",
+		RootNamespace: "agentio-system",
+		TrustDomain:   "cluster.local",
+
 		Pods:                       registry.Pods,
 		KubernetesServices:         registry.KubernetesServices,
 		EndpointSlices:             registry.EndpointSlices,
@@ -641,7 +639,8 @@ func TestPatchExampleBuildsTypedGatewayResources(t *testing.T) {
 	}
 	resources, err := networking.Build(networking.Inputs{
 		Gateway:        model.Gateway{Namespace: "demo", Name: "egress", Config: &configv1.EgressGateway{}},
-		GatewayPatches: patches, TrustDomain: "cluster.local", DiscoveryAddress: "agentiod.agentio-system.svc:15012",
+		GatewayPatches: patches,
+		TrustDomain:    "cluster.local",
 	})
 	if err != nil {
 		t.Fatal(err)

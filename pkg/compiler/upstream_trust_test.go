@@ -213,8 +213,8 @@ func gatewayHasTrust(t *testing.T, compiled *Compiler, gateway string, want ...s
 		}
 		count++
 	}
-	// Both origination clusters in both the legacy and community variants.
-	return count == 4
+	// Both TLS origination clusters use the gateway trust bundle.
+	return count == 2
 }
 
 func TestGatewayUpstreamTrustMissingSourceHasNoInitialOutput(t *testing.T) {

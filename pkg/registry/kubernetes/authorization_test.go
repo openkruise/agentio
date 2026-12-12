@@ -232,7 +232,7 @@ func TestGatewayCertificateAuthorizationUsesEffectiveConfiguration(t *testing.T)
 	r := newTestRegistry(t, ctx, []runtime.Object{config, member, gatewayTestService("agentio-system", "egress")}, nil)
 	authorizer := r.GatewayCertificateAuthorizer()
 	scope := model.ClientScope{
-		Class:       model.ClientEgressGateway,
+		Class:       model.ClientAgentioEgress,
 		GatewayKey:  "agentio-system/egress",
 		WorkloadUID: "test//Pod/agentio-system/gateway",
 		Source:      model.SourceRef{Registry: "kubernetes/test", Key: string(member.UID)},
@@ -273,7 +273,7 @@ func TestGatewayCertificateAuthorizationUsesProvidedConfigurationSource(t *testi
 	_ = newTestRegistry(t, t.Context(), []runtime.Object{config, member}, nil)
 	authorizer := NewGatewayCertificateAuthorizer(gateways.AsCollection())
 	scope := model.ClientScope{
-		Class:       model.ClientEgressGateway,
+		Class:       model.ClientAgentioEgress,
 		GatewayKey:  "agentio-system/external-egress",
 		WorkloadUID: "test//Pod/agentio-system/gateway",
 		Source:      model.SourceRef{Registry: "kubernetes/test", Key: string(member.UID)},
@@ -312,7 +312,7 @@ func TestGatewayCertificateAuthorizationRequiresMatchingServiceAccount(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			scope := model.ClientScope{
-				Class:       model.ClientEgressGateway,
+				Class:       model.ClientAgentioEgress,
 				GatewayKey:  "system/egress",
 				WorkloadUID: "test//Pod/system/gateway",
 				Source:      model.SourceRef{Registry: "kubernetes/test", Key: "gateway-pod"},

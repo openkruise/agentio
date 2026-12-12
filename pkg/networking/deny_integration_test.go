@@ -52,7 +52,6 @@ func TestEnvoyDirectTCPDeny(t *testing.T) {
 		reason         string
 		capturedReason string
 		expression     string
-		legacy         bool
 		disabled       bool
 		http           bool
 		internal       bool
@@ -63,7 +62,6 @@ func TestEnvoyDirectTCPDeny(t *testing.T) {
 		{name: "captured policy error", reason: "connection_policy_missing", capturedReason: "connection_policy_missing", internal: true, logs: 1},
 		{name: "internal listener", reason: "sni_policy_denied", internal: true, logs: 1},
 		{name: "ServiceEntry", reason: "service_entry_denied", logs: 1},
-		{name: "legacy", reason: "sni_policy_denied", legacy: true, logs: 1},
 		{name: "filtered", reason: "sni_policy_denied", expression: "false"},
 		{name: "disabled", reason: "sni_policy_denied", disabled: true},
 		{name: "HTTP does not duplicate listener logs", http: true, logs: 1},
@@ -92,7 +90,6 @@ func TestEnvoyDirectTCPDeny(t *testing.T) {
 			}
 			logs, err := telemetry.Build(telemetry.Inputs{
 				Gateway:       gateway,
-				LegacyGateway: tc.legacy,
 				RootNamespace: gateway.Namespace,
 				Telemetry:     policies,
 			})
@@ -133,7 +130,7 @@ func TestEnvoyDirectTCPDeny(t *testing.T) {
 					t.Fatalf("denial lost its reason or used an upstream failure: %s", data)
 				}
 			})
-			b := &resourceBuilder{legacyGateway: tc.legacy}
+			b := &resourceBuilder{}
 			chain := b.buildTCPDenyChain("deny", tc.reason)
 			if tc.capturedReason != "" {
 				chain = b.buildTCPDenyChain("deny", "sni_policy_denied")

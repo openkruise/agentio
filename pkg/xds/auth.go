@@ -37,43 +37,20 @@ func metadataString(metadata *structpb.Struct, key string) string {
 }
 
 func typeAccess(class model.ClientClass, typeURL string) (known, allowed bool) {
-	if class == model.ClientEPE {
-		known, _ := typeAccess(model.ClientEgressGateway, typeURL)
-		return known, typeURL == model.WorkloadType || typeURL == model.TrafficPolicyType ||
-			typeURL == model.SecurityProfileType ||
-			typeURL == model.SandboxType
-	}
-	if class == model.ClientAgentioEgress {
-		switch typeURL {
-		case model.WorkloadType,
-			model.SecurityProfileType,
-			model.TrafficPolicyType,
-			model.SandboxType,
-			model.ClusterType,
-			model.EndpointType,
-			model.ListenerType,
-			model.RouteType,
-			model.SecretType,
-			model.ExtensionConfigurationType:
-			return true, true
-		default:
-			known, _ := typeAccess(model.ClientEgressGateway, typeURL)
-			return known, false
-		}
-	}
 	switch typeURL {
-	case model.AddressType, model.WorkloadAuthorizationType, model.TrafficPolicyType, model.SandboxType:
+	case model.AddressType, model.WorkloadAuthorizationType:
+		return true, class == model.ClientSharedZTunnel || class == model.ClientDedicatedZTunnel
+	case model.TrafficPolicyType, model.SandboxType:
 		return true, true
-	case model.WorkloadType,
-		model.SecurityProfileType,
-		model.ClusterType,
+	case model.WorkloadType, model.SecurityProfileType:
+		return true, class == model.ClientAgentioEgress || class == model.ClientEPE
+	case model.ClusterType,
 		model.EndpointType,
 		model.ListenerType,
 		model.RouteType,
 		model.SecretType,
-		model.ExtensionConfigurationType,
-		model.ProxyConfigType:
-		return true, class == model.ClientEgressGateway
+		model.ExtensionConfigurationType:
+		return true, class == model.ClientAgentioEgress
 	default:
 		return false, false
 	}
@@ -82,13 +59,6 @@ func typeAccess(class model.ClientClass, typeURL string) (known, allowed bool) {
 // scopeAllows checks ownership of generic gateway resources. Workload,
 // Authorization, Sandbox, and TrafficPolicy visibility is handled by their generators.
 func scopeAllows(scope model.ClientScope, resource model.Resource) bool {
-	if resource.Facts.GatewayOwner == "" || resource.Facts.GatewayOwner != scope.GatewayKey {
-		return false
-	}
-	if scope.Class != model.ClientEgressGateway && scope.Class != model.ClientAgentioEgress {
-		return false
-	}
-	// Domain certificates have the same wire contract and ownership on both gateways.
-	return resource.Key.TypeURL == model.SecretType ||
-		resource.Facts.AgentioEgress == (scope.Class == model.ClientAgentioEgress)
+	return scope.Class == model.ClientAgentioEgress &&
+		resource.Facts.GatewayOwner != "" && resource.Facts.GatewayOwner == scope.GatewayKey
 }

@@ -217,7 +217,6 @@ func TestAgentioChartTelemetryCompatibility(t *testing.T) {
 		},
 		TelemetryRootNamespace: "agentio-system",
 		Telemetry:              policies,
-		DiscoveryAddress:       "agentiod.agentio-system.svc:15012",
 		TrustDomain:            "cluster.local",
 	})
 	if err != nil {

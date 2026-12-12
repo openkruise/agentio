@@ -35,14 +35,12 @@ var knownTypes = map[string]string{
 	"type.googleapis.com/istio.workload.Address":                           "address",
 	"type.googleapis.com/istio.workload.Workload":                          "workload",
 	"type.googleapis.com/istio.security.Authorization":                     "authorization",
-	"type.googleapis.com/agentio.extensions.SniTrafficPolicy":              "sni_traffic_policy",
 	"type.googleapis.com/envoy.config.cluster.v3.Cluster":                  "cluster",
 	"type.googleapis.com/envoy.config.listener.v3.Listener":                "listener",
 	"type.googleapis.com/envoy.config.route.v3.RouteConfiguration":         "route",
 	"type.googleapis.com/envoy.config.endpoint.v3.ClusterLoadAssignment":   "endpoint",
 	"type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret": "secret",
 	"type.googleapis.com/envoy.config.core.v3.TypedExtensionConfig":        "extension_config",
-	"type.googleapis.com/istio.mesh.v1alpha1.ProxyConfig":                  "proxy_config",
 }
 
 // TypeLabel maps a type URL to its metric label.

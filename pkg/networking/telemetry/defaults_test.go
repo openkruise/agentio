@@ -26,28 +26,8 @@ import (
 	fileaccesslogv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/access_loggers/file/v3"
 )
 
-func TestLegacyDefaultLogsRetainFilterStateNames(t *testing.T) {
-	fileLog := &fileaccesslogv3.FileAccessLog{}
-	if err := defaultTelemetryProviders(
-		nil,
-		true,
-	).Provider("envoy").
-		HTTPAccessLog.GetTypedConfig().
-		UnmarshalTo(fileLog); err != nil {
-		t.Fatal(err)
-	}
-	fields := fileLog.GetLogFormat().GetJsonFormat().GetFields()
-	if got := fields["denial_reason"].GetStringValue(); got != "%FILTER_STATE(io.kruise.egress_denial_reason:PLAIN)%" {
-		t.Fatalf("legacy denial reason format changed: %s", got)
-	}
-	format := fields["requested_server_name"].GetStringValue()
-	if !strings.Contains(format, "io.kruise.outer_sni") || strings.Contains(format, "agentio.tls.outer_sni") {
-		t.Fatalf("legacy SNI format changed: %s", format)
-	}
-}
-
 func TestDefaultProviders(t *testing.T) {
-	defaults := defaultTelemetryProviders(nil, false)
+	defaults := defaultTelemetryProviders(nil)
 	if !slices.Equal(defaults.DefaultMetrics, []string{"prometheus"}) {
 		t.Fatalf("default metrics = %v", defaults.DefaultMetrics)
 	}
@@ -121,7 +101,7 @@ func TestDefaultProviders(t *testing.T) {
 func TestDefaultAccessLogPreservesOriginalSNI(t *testing.T) {
 	fileLog := &fileaccesslogv3.FileAccessLog{}
 	if err := defaultTelemetryProviders(
-		nil, false,
+		nil,
 	).Provider("envoy").
 		HTTPAccessLog.GetTypedConfig().
 		UnmarshalTo(fileLog); err != nil {
@@ -207,7 +187,7 @@ func TestDefaultAccessLogWorkloadIdentity(t *testing.T) {
 	}
 	fileLog := &fileaccesslogv3.FileAccessLog{}
 	if err := defaultTelemetryProviders(
-		nil, false,
+		nil,
 	).Provider("envoy").
 		HTTPAccessLog.GetTypedConfig().
 		UnmarshalTo(fileLog); err != nil {

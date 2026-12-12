@@ -29,9 +29,8 @@ import (
 func resolveTelemetryProviders(
 	overrides *model.TelemetryProviderOverrides,
 	format *configv1.AccessLogFormat,
-	legacy bool,
 ) (model.TelemetryProviders, error) {
-	result := defaultTelemetryProviders(format, legacy)
+	result := defaultTelemetryProviders(format)
 	if overrides != nil {
 		input := overrides.Clone()
 		providers := make(map[string]model.TelemetryProvider, len(result.Providers)+len(input.Providers))

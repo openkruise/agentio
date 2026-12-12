@@ -135,7 +135,7 @@ func TestBuildGatewayAccessLogFormat(t *testing.T) {
 func TestGatewayFormatPreservesExplicitProviderOverride(t *testing.T) {
 	gateway := testTelemetryGateway()
 	gateway.Config.AccessLogFormat = &configv1.AccessLogFormat{Text: proto.String("custom")}
-	replacement := defaultTelemetryProviders(nil, false).Provider("envoy").Clone()
+	replacement := defaultTelemetryProviders(nil).Provider("envoy").Clone()
 	output, err := Build(Inputs{
 		Gateway:           gateway,
 		ProviderOverrides: &model.TelemetryProviderOverrides{Providers: []model.TelemetryProvider{replacement}},

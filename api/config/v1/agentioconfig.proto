@@ -141,9 +141,8 @@ message EgressGateway {
   // Existing transport access controls and CONNECT admission limits still apply.
   repeated TcpPassthroughMatch tcp_passthrough = 14;
 
-  // Dynamic forward proxy DNS cache settings, shared by all Sandbox traffic
-  // and DFP consumers in each gateway process. Omitted fields use Agentio defaults.
-  // Changes require a rolling restart of gateway Pods.
+  // HTTP and TCP filters share the DNS resolver in each gateway process.
+  // Changes take effect with listener and route updates.
   DnsCacheSettings dns_cache = 15;
 }
 
@@ -593,9 +592,8 @@ message TcpPassthroughMatch {
 
 // DnsCacheSettings sizes the shared DNS resolver per gateway process.
 message DnsCacheSettings {
-  // Maximum entries per native DNS cache, or host:port pairs (legacy DFP).
-  // Native caches evict entries at capacity. Defaults to 16384;
-  // must be positive when set.
+  // Maximum cached DNS records. The resolver evicts entries at capacity.
+  // Defaults to 16384. Must be positive when set.
   optional uint32 max_hosts = 1;
 
   // Maximum requests waiting for DNS resolution, including requests for the

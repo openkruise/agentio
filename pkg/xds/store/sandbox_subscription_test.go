@@ -43,7 +43,7 @@ func TestSandboxNotificationsFollowOwnership(t *testing.T) {
 		"a":         {Class: model.ClientDedicatedZTunnel, WorkloadUID: "a"},
 		"b":         {Class: model.ClientDedicatedZTunnel, WorkloadUID: "b"},
 		"unrelated": {Class: model.ClientDedicatedZTunnel, WorkloadUID: "unrelated"},
-		"gateway":   {Class: model.ClientEgressGateway, WorkloadUID: "gateway"},
+		"gateway":   {Class: model.ClientAgentioEgress, WorkloadUID: "gateway"},
 		"shared":    {Class: model.ClientSharedZTunnel, NodeName: "node"},
 	}
 	subs := map[string]Subscription{}
@@ -183,7 +183,7 @@ func TestPublishedSourceDeletionKeepsOwnerAndNamedDemand(t *testing.T) {
 	owner := store.Subscribe(t.Context(), model.ClientScope{Class: model.ClientDedicatedZTunnel, WorkloadUID: "a"})
 	named := store.Subscribe(ctx, model.ClientScope{Class: model.ClientDedicatedZTunnel, WorkloadUID: "b"})
 	unrelated := store.Subscribe(t.Context(), model.ClientScope{Class: model.ClientDedicatedZTunnel, WorkloadUID: "c"})
-	gateway := store.Subscribe(t.Context(), model.ClientScope{Class: model.ClientEgressGateway})
+	gateway := store.Subscribe(t.Context(), model.ClientScope{Class: model.ClientAgentioEgress})
 	owner.Watch(model.SandboxType)
 	named.Watch(model.SandboxType, "sandbox")
 	unrelated.Watch(model.SandboxType)

@@ -18,11 +18,12 @@ import (
 	"strings"
 	"testing"
 
+	securityv1 "github.com/openkruise/agentio/api/security/v1"
+
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 	"google.golang.org/protobuf/proto"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	extensionsv1 "github.com/openkruise/agentio/api/extensions/v1"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
@@ -57,20 +58,20 @@ func TestCompileSNIRulesPreservesTLSOrderAndMatchPorts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &extensionsv1.SniTrafficPolicy{Rules: []*extensionsv1.SniRule{
+	want := &securityv1.SNIPolicy{Rules: []*securityv1.SniRule{
 		{
-			Match:  &extensionsv1.SniMatch{Sni: []string{"skip.example.com"}, Ports: []uint32{443, 8443}},
-			Action: extensionsv1.SniAction_SNI_ACTION_PASSTHROUGH,
+			Match:  &securityv1.SniMatch{Sni: []string{"skip.example.com"}, Ports: []uint32{443, 8443}},
+			Action: securityv1.SniAction_SNI_ACTION_PASSTHROUGH,
 		},
 		{
-			Match:  &extensionsv1.SniMatch{Sni: []string{"*.example.com"}, Ports: []uint32{443}},
-			Action: extensionsv1.SniAction_SNI_ACTION_TLS_TERMINATION,
+			Match:  &securityv1.SniMatch{Sni: []string{"*.example.com"}, Ports: []uint32{443}},
+			Action: securityv1.SniAction_SNI_ACTION_TLS_TERMINATION,
 		},
 		{
-			Match:  &extensionsv1.SniMatch{Sni: []string{"skip.example.com"}, Ports: []uint32{9443}},
-			Action: extensionsv1.SniAction_SNI_ACTION_TLS_TERMINATION,
+			Match:  &securityv1.SniMatch{Sni: []string{"skip.example.com"}, Ports: []uint32{9443}},
+			Action: securityv1.SniAction_SNI_ACTION_TLS_TERMINATION,
 		},
-		{Match: &extensionsv1.SniMatch{Sni: []string{"*"}}, Action: extensionsv1.SniAction_SNI_ACTION_DENY},
+		{Match: &securityv1.SniMatch{Sni: []string{"*"}}, Action: securityv1.SniAction_SNI_ACTION_DENY},
 	}}
 	if !proto.Equal(got, want) {
 		t.Fatalf("SNI policy = %v, want %v", got, want)
@@ -157,7 +158,7 @@ func TestCompileSecurityProfileNormalizesHTTPSDomains(t *testing.T) {
 	}
 	got := compiled.SNIPolicy.GetRules()[0]
 	want := []string{"api.example.com", "*.example.com"}
-	if got.GetAction() != extensionsv1.SniAction_SNI_ACTION_TLS_TERMINATION ||
+	if got.GetAction() != securityv1.SniAction_SNI_ACTION_TLS_TERMINATION ||
 		len(got.GetMatch().GetSni()) != len(want) {
 		t.Fatalf("SNI rule = %+v", got)
 	}
@@ -210,19 +211,19 @@ func TestCompileSNIRulesMergesAdjacentActionsWithoutChangingPrecedence(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &extensionsv1.SniTrafficPolicy{Rules: []*extensionsv1.SniRule{
+	want := &securityv1.SNIPolicy{Rules: []*securityv1.SniRule{
 		{
-			Match:  &extensionsv1.SniMatch{Sni: []string{"a.example.com", "c.example.com"}, Ports: []uint32{443, 8443}},
-			Action: extensionsv1.SniAction_SNI_ACTION_PASSTHROUGH,
+			Match:  &securityv1.SniMatch{Sni: []string{"a.example.com", "c.example.com"}, Ports: []uint32{443, 8443}},
+			Action: securityv1.SniAction_SNI_ACTION_PASSTHROUGH,
 		},
-		{Match: &extensionsv1.SniMatch{Sni: []string{"*.example.com"}}, Action: extensionsv1.SniAction_SNI_ACTION_DENY},
+		{Match: &securityv1.SniMatch{Sni: []string{"*.example.com"}}, Action: securityv1.SniAction_SNI_ACTION_DENY},
 		{
-			Match:  &extensionsv1.SniMatch{Sni: []string{"b.example.com"}, Ports: []uint32{443, 8443}},
-			Action: extensionsv1.SniAction_SNI_ACTION_PASSTHROUGH,
+			Match:  &securityv1.SniMatch{Sni: []string{"b.example.com"}, Ports: []uint32{443, 8443}},
+			Action: securityv1.SniAction_SNI_ACTION_PASSTHROUGH,
 		},
 		{
-			Match:  &extensionsv1.SniMatch{Sni: []string{"d.example.com"}, Ports: []uint32{9443}},
-			Action: extensionsv1.SniAction_SNI_ACTION_PASSTHROUGH,
+			Match:  &securityv1.SniMatch{Sni: []string{"d.example.com"}, Ports: []uint32{9443}},
+			Action: securityv1.SniAction_SNI_ACTION_PASSTHROUGH,
 		},
 	}}
 	if !proto.Equal(got, want) {

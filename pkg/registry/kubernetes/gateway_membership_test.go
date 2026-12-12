@@ -111,7 +111,7 @@ func TestGatewayMembershipIgnoresServiceSelectionAndTracksPodLifecycle(t *testin
 			scope, err := scopeResolver.ResolveScope(peer, "")
 			return authorizeCertificate(auth, ctx, peer, attestation.CertificateTarget{Principal: gid}) == nil &&
 				err == nil &&
-				scope.Class == model.ClientEgressGateway
+				scope.Class == model.ClientAgentioEgress
 		}, "selector changes do not affect gateway membership")
 	}
 	established, err := scopeResolver.ResolveScope(peer, "")
@@ -127,7 +127,7 @@ func TestGatewayMembershipIgnoresServiceSelectionAndTracksPodLifecycle(t *testin
 		}
 		testutil.Eventually(t, func() bool {
 			current, err := scopeResolver.ResolveScope(peer, "")
-			return err == nil && current.Class == model.ClientEgressGateway &&
+			return err == nil && current.Class == model.ClientAgentioEgress &&
 				current.GatewayKey == "system/egress" &&
 				sds.Authorize(established) == nil
 		}, "label updates cannot change the gateway selected by the ServiceAccount")
@@ -272,7 +272,7 @@ func TestGatewayMembershipRejectsAmbiguousAndUnregisteredPods(t *testing.T) {
 				t.Fatalf("workload certificate: %v, want allow=%v", err, tc.allowWorkloadCertificate)
 			}
 			scope, scopeErr := r.PodScopeResolver(r.Workloads).ResolveScope(gatewayTestPeer(p), "")
-			gotGateway := scopeErr == nil && scope.Class == model.ClientEgressGateway
+			gotGateway := scopeErr == nil && scope.Class == model.ClientAgentioEgress
 			if gotGateway != tc.allowGatewayScope {
 				t.Fatalf("gateway scope: %+v %v, want allow=%v", scope, scopeErr, tc.allowGatewayScope)
 			}
@@ -344,7 +344,7 @@ func TestGatewayAPIMembershipTracksGatewayAndClass(t *testing.T) {
 		want := controller == agentioGatewayController
 		testutil.Eventually(t, func() bool {
 			scope, err := r.PodScopeResolver(r.Workloads).ResolveScope(peer, "")
-			return err == nil && (scope.Class == model.ClientEgressGateway) == want &&
+			return err == nil && (scope.Class == model.ClientAgentioEgress) == want &&
 				authorizeCertificate(auth, ctx, peer, attestation.CertificateTarget{Principal: gid}) == nil
 		}, "GatewayClass ownership changes membership")
 	}

@@ -383,9 +383,8 @@ type EgressGateway struct {
 	// dimension matches any value. Empty entries match every TCP connection.
 	// Existing transport access controls and CONNECT admission limits still apply.
 	TcpPassthrough []*TcpPassthroughMatch `protobuf:"bytes,14,rep,name=tcp_passthrough,json=tcpPassthrough,proto3" json:"tcp_passthrough,omitempty"`
-	// Dynamic forward proxy DNS cache settings, shared by all Sandbox traffic
-	// and DFP consumers in each gateway process. Omitted fields use Agentio defaults.
-	// Changes require a rolling restart of gateway Pods.
+	// HTTP and TCP filters share the DNS resolver in each gateway process.
+	// Changes take effect with listener and route updates.
 	DnsCache      *DnsCacheSettings `protobuf:"bytes,15,opt,name=dns_cache,json=dnsCache,proto3" json:"dns_cache,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2837,9 +2836,8 @@ func (x *TcpPassthroughMatch) GetPorts() []uint32 {
 // DnsCacheSettings sizes the shared DNS resolver per gateway process.
 type DnsCacheSettings struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Maximum entries per native DNS cache, or host:port pairs (legacy DFP).
-	// Native caches evict entries at capacity. Defaults to 16384;
-	// must be positive when set.
+	// Maximum cached DNS records. The resolver evicts entries at capacity.
+	// Defaults to 16384. Must be positive when set.
 	MaxHosts *uint32 `protobuf:"varint,1,opt,name=max_hosts,json=maxHosts,proto3,oneof" json:"max_hosts,omitempty"`
 	// Maximum requests waiting for DNS resolution, including requests for the
 	// same host. Defaults to 4096; must be positive when set.

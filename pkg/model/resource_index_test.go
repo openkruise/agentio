@@ -192,8 +192,7 @@ func TestWorkloadQuerySingletonPreservesAllPredicates(t *testing.T) {
 		Namespace:              "demo",
 		ServiceKey:             "demo/service",
 		GatewayReference:       "demo/gateway",
-		AuthorizationReference: "demo/policy",
-		AuthorizationRefsOnly:  true}
+		AuthorizationReference: "demo/policy"}
 	check := func(t *testing.T, query WorkloadQuery, want bool) {
 		t.Helper()
 		if got := query.Matches(raw.Facts.Workload); got != want {
@@ -247,9 +246,8 @@ func TestWorkloadQuerySingletonPreservesAllPredicates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	matching.AuthorizationReference = ""
 	check(t, matching, false)
-	matching.AuthorizationRefsOnly = false
+	matching.AuthorizationReference = ""
 	check(t, matching, true)
 }
 

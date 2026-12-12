@@ -24,7 +24,7 @@ import (
 // SecurityProfileGenerator serves HTTP and connection policies to EPE and gateways.
 type SecurityProfileGenerator struct{}
 
-// Generate returns the requested SecurityProfiles visible to an EPE client.
+// Generate returns the requested SecurityProfiles visible to the client.
 func (SecurityProfileGenerator) Generate(ctx context.Context, request GenerationRequest) (GeneratedDelta, error) {
 	if err := ctx.Err(); err != nil {
 		return GeneratedDelta{}, err
@@ -34,14 +34,13 @@ func (SecurityProfileGenerator) Generate(ctx context.Context, request Generation
 	}
 	visible := func(resource model.Resource) bool {
 		return (request.Scope.Class == model.ClientEPE ||
-			(request.Scope.Class == model.ClientAgentioEgress || request.Scope.Class == model.ClientEgressGateway) && request.Snapshot.HasReference(resource.Key)) && request.Subscription.allows(resource)
+			request.Scope.Class == model.ClientAgentioEgress && request.Snapshot.HasReference(resource.Key)) && request.Subscription.allows(resource)
 	}
 	if !request.Full && !request.Update.FullFor(request.TypeURL) {
 		return generateIncremental(request, visible, nil, nil), nil
 	}
 	selected := map[string]model.Resource{}
-	if request.Scope.Class == model.ClientEPE || request.Scope.Class == model.ClientAgentioEgress ||
-		request.Scope.Class == model.ClientEgressGateway {
+	if request.Scope.Class == model.ClientEPE || request.Scope.Class == model.ClientAgentioEgress {
 		if request.Subscription.Wildcard() {
 			for _, resource := range request.Snapshot.List(request.TypeURL) {
 				if visible(resource) {

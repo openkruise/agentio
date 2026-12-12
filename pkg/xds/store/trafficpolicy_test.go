@@ -50,7 +50,7 @@ func withReferences(t testing.TB, r model.Resource, keys ...model.ResourceKey) m
 }
 
 func TestDeletionRetainsReferencedResourceTypes(t *testing.T) {
-	for _, typ := range []string{model.TrafficPolicyType, model.SecurityProfileType, model.SniTrafficPolicyType} {
+	for _, typ := range []string{model.TrafficPolicyType, model.SecurityProfileType, "test/Unrelated"} {
 		t.Run(typ, func(t *testing.T) {
 			body := trafficPolicyResource(t, typ, "policy", "body")
 			w := withReferences(t, trafficPolicyResource(t, model.AddressType, "w", "bound"), body.Key)
@@ -92,7 +92,7 @@ func TestDeletionRetainsReferencedResourceTypes(t *testing.T) {
 }
 
 func TestDeletionReleasesDependencyChain(t *testing.T) {
-	leaf := trafficPolicyResource(t, model.SniTrafficPolicyType, "same", "leaf")
+	leaf := trafficPolicyResource(t, "test/Unrelated", "same", "leaf")
 	parent := withReferences(t, trafficPolicyResource(t, model.SecurityProfileType, "same", "parent"), leaf.Key)
 	root := withReferences(t, trafficPolicyResource(t, model.AddressType, "w", "root"), parent.Key)
 	initial, err := model.NewResourceSet([]model.Resource{root, parent, leaf})

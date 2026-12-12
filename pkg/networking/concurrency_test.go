@@ -38,7 +38,7 @@ func TestConcurrencyIndependentTCPAdmission(t *testing.T) {
  }`), settings); err != nil {
 		t.Fatal(err)
 	}
-	inputs := Inputs{Gateway: testGateway(settings), DiscoveryAddress: "agentiod:15012", TrustDomain: "cluster.local"}
+	inputs := Inputs{Gateway: testGateway(settings), TrustDomain: "cluster.local"}
 	resources, err := Build(inputs)
 	if err != nil {
 		t.Fatal(err)
@@ -75,11 +75,6 @@ func TestConcurrencyIndependentTCPAdmission(t *testing.T) {
 		modulePolicy(networkLimitExtension(t, resources, bandwidthFilterName)).Fields["enabled"].GetBoolValue() {
 		t.Fatal("concurrency must work without bandwidth")
 	}
-	inputs.LegacyGateway = true
-	if _, err := Build(inputs); err == nil {
-		t.Fatal("legacy gateway accepted concurrency module")
-	}
-	inputs.LegacyGateway = false
 	inputs.Gateway.Config.ConnectConcurrencyLimit = nil
 	resources, err = Build(inputs)
 	if err != nil {

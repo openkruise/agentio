@@ -656,149 +656,6 @@ func TestEndpointTargetRefUsesNameOnlyWithoutUIDAndIPOnlyWithoutRef(t *testing.T
 	}
 }
 
-func TestWorkloadInlineSNIPolicyLifecycle(t *testing.T) {
-	stop := make(chan struct{})
-	t.Cleanup(func() { close(stop) })
-	builder := krt.NewOptionsBuilder(stop, "inline-test", nil)
-	options := func(name string) []krt.CollectionOption { return builder.WithName(name) }
-	bindings := krt.NewMutableCollection[policy.Bindings](nil, nil, options("bindings")...)
-	payloads := krt.NewMutableCollection[policy.CompiledSecurityProfile](nil, nil, options("payloads")...)
-	workload := testWDSWorkload("client", "", "10.1.0.2")
-
-	workloads := krt.NewMutableCollection(nil, []model.Workload{workload}, options("workloads")...)
-	inputs := validCompilerInputs(stop)
-	inputs.Workloads = workloads.AsCollection()
-	inputs.SandboxMode = false
-	inputs.Sandboxes = krt.NewStaticCollection(
-		nil,
-		[]model.Sandbox{{UID: workload.UID, Attester: &model.Attester{WorkloadUID: workload.UID}}},
-		options("sandboxes")...)
-	failures := newFailureRecorder()
-	policies := policyCollections{
-		policyBindings:   bindings.AsCollection(),
-		securityProfiles: payloads.AsCollection(),
-		trafficPolicies:  krt.NewStaticCollection[policy.CompiledTrafficPolicy](nil, nil, options("traffic")...),
-	}
-	compatibility := newWorkloadPolicies(
-		inputs,
-		policies,
-		krt.NewStaticCollection[compiledSandbox](nil, nil, options("compiled-sandboxes")...),
-		failures,
-		options,
-	)
-	metadata := krt.NewStatic[workloadMetadataConfiguration](nil, true, options("metadata")...)
-	resolved := newWorkloadResources(inputs, newBaseIndexes(inputs), metadata,
-		compatibility, failures, options)
-	getPolicy := func() *extensionsv1.SniTrafficPolicy {
-		resources := resolved.List()
-		if len(resources) == 0 {
-			return nil
-		}
-		address := &workloadv1.Address{}
-		if err := resourceValue(t, resources[0]).UnmarshalTo(address); err != nil {
-			t.Fatal(err)
-		}
-		for _, extension := range address.GetWorkload().Extensions {
-			if extension.Name == "sni-traffic-policy" {
-				payload := &extensionsv1.SniTrafficPolicy{}
-				if err := extension.Config.UnmarshalTo(payload); err != nil {
-					t.Fatal(err)
-				}
-				return payload
-			}
-		}
-		return nil
-	}
-	var changes, withdrawals atomic.Int64
-	resolved.RegisterBatch(func(events []krt.Event[model.Resource]) {
-		changes.Add(int64(len(events)))
-		for _, event := range events {
-			if event.New == nil {
-				withdrawals.Add(1)
-			}
-		}
-	}, false)
-	binding := func(names ...string) policy.Bindings {
-		return policy.Bindings{
-			TargetUID: workload.UID,
-			Groups:    []policy.BindingGroup{{Kind: policy.PolicyKindSecurityProfile, Names: names}},
-		}
-	}
-	payload := func(name, host string) policy.CompiledSecurityProfile {
-		return policy.CompiledSecurityProfile{
-			Name:       name,
-			Attachment: &policy.PolicyAttachment{Name: name},
-			SNIPolicy: &extensionsv1.SniTrafficPolicy{
-				Rules: []*extensionsv1.SniRule{{Match: &extensionsv1.SniMatch{Sni: []string{host}}}},
-			},
-		}
-	}
-	expect := func(hosts ...string) {
-		t.Helper()
-		testutil.Eventually(t, func() bool {
-			got := getPolicy()
-			if got == nil || len(got.Rules) != len(hosts) {
-				return false
-			}
-			for i, host := range hosts {
-				if got.Rules[i].Match.Sni[0] != host {
-					return false
-				}
-			}
-			return true
-		}, "complete ordered inline policy")
-	}
-	bindings.UpdateObject(binding("second", "first"))
-	if !resolved.WaitUntilSynced(stop) {
-		t.Fatal("sync failed")
-	}
-	if getPolicy() != nil || len(resolved.List()) != 1 {
-		t.Fatal("missing policies must not suppress the Workload")
-	}
-	payloads.UpdateObject(payload("first", "first.example"))
-	expect("first.example")
-	payloads.UpdateObject(payload("second", "second.example"))
-	expect("second.example", "first.example")
-	// Rules-only edits must propagate without a binding event.
-	payloads.UpdateObject(payload("first", "updated.example"))
-	expect("second.example", "updated.example")
-	// Unrelated policy changes must not invalidate this Workload.
-	settle()
-	before := changes.Load()
-	payloads.UpdateObject(payload("unrelated", "other.example"))
-	settle()
-	if changes.Load() != before {
-		t.Fatal("unrelated payload invalidated inline policy")
-	}
-	// A missing replacement is omitted while unrelated policies keep enforcing.
-	bindings.UpdateObject(binding("second", "replacement"))
-	testutil.Eventually(
-		t,
-		func() bool { return failures.snapshot()["WorkloadPolicies/"+workload.UID] != "" },
-		"missing replacement records a failure",
-	)
-	expect("second.example")
-	payloads.UpdateObject(payload("replacement", "replacement.example"))
-	expect("second.example", "replacement.example")
-	// Removing the attachment removes the extension instead of retaining old rules.
-	bindings.UpdateObject(binding())
-	testutil.Eventually(t, func() bool { return getPolicy() == nil }, "policy removal")
-	bindings.UpdateObject(binding("first"))
-	expect("updated.example")
-	bindings.DeleteObject(workload.UID)
-	testutil.Eventually(
-		t,
-		func() bool { return getPolicy() == nil && len(resolved.List()) == 1 },
-		"binding removal preserves Workload networking",
-	)
-	settle()
-	if withdrawals.Load() != 0 {
-		t.Fatal("policy changes withdrew the Workload")
-	}
-	workloads.DeleteObject(workload.UID)
-	testutil.Eventually(t, func() bool { return len(resolved.List()) == 0 }, "Workload deletion")
-}
-
 func TestSNIRulesOnlyUpdateDoesNotRecomputeWorkloadBindings(t *testing.T) {
 	const workloadCount = 250
 	stop := make(chan struct{})
@@ -847,7 +704,7 @@ func TestSNIRulesOnlyUpdateDoesNotRecomputeWorkloadBindings(t *testing.T) {
 			bindingRecomputes.Add(1)
 			return &binding
 		}, append(options, krt.WithName("test-workload-bindings"))...)
-	var inlineUpdates atomic.Int64
+	var workloadUpdates atomic.Int64
 	inputs := validCompilerInputs(stop)
 	inputs.SandboxMode = false
 	inputs.Workloads = workloads.AsCollection()
@@ -855,13 +712,13 @@ func TestSNIRulesOnlyUpdateDoesNotRecomputeWorkloadBindings(t *testing.T) {
 		policyBindings:   bindings,
 		securityProfiles: compiled,
 		trafficPolicies:  krt.NewStaticCollection[policy.CompiledTrafficPolicy](nil, nil, options...),
-	}, krt.NewStaticCollection[compiledSandbox](nil, nil, options...), newFailureRecorder(), builder.WithName)
+	}, newFailureRecorder(), builder.WithName)
 	if !observedBindings.WaitUntilSynced(stop) || !resources.WaitUntilSynced(stop) {
 		t.Fatal("test policy graph did not sync")
 	}
 	settle()
 	resources.RegisterBatch(func(events []krt.Event[workloadPolicies]) {
-		inlineUpdates.Add(int64(len(events)))
+		workloadUpdates.Add(int64(len(events)))
 	}, false)
 	bindingRecomputes.Store(0)
 	profileCompiles.Store(0)
@@ -875,7 +732,7 @@ func TestSNIRulesOnlyUpdateDoesNotRecomputeWorkloadBindings(t *testing.T) {
 		}},
 	}
 	profiles.ConditionalUpdateObject(updated)
-	testutil.Eventually(t, func() bool { return inlineUpdates.Load() == workloadCount }, "inline SNI payloads updated")
+	testutil.Eventually(t, func() bool { return profileCompiles.Load() == 1 }, "SNI changes compiled once")
 	settle()
 
 	if got := profileCompiles.Load(); got != 1 {
@@ -891,7 +748,7 @@ func TestSNIRulesOnlyUpdateDoesNotRecomputeWorkloadBindings(t *testing.T) {
 	if got := bindingRecomputes.Load(); got != 0 {
 		t.Fatalf("Workload binding recomputes = %d, want 0", got)
 	}
-	if got := inlineUpdates.Load(); got != workloadCount {
-		t.Fatalf("inline policy updates = %d, want %d", got, workloadCount)
+	if got := workloadUpdates.Load(); got != 0 {
+		t.Fatalf("Workload updates = %d, want 0", got)
 	}
 }

@@ -64,9 +64,8 @@ func TestBandwidthConfigWatchAndGeneratedListener(t *testing.T) {
 					rate && gateway.Config.GetBandwidthLimit().GetDescriptors()[0].GetBandwidthLimit().GetUploadBurstBytes() == rate/10
 		}, "bandwidth ConfigMap update")
 		resources, err := networking.Build(networking.Inputs{
-			Gateway:          *gateway,
-			DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-			TrustDomain:      "cluster.local",
+			Gateway:     *gateway,
+			TrustDomain: "cluster.local",
 		})
 		if err != nil {
 			t.Fatal(err)

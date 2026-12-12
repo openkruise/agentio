@@ -28,8 +28,6 @@ import (
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	fileaccesslogv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/access_loggers/file/v3"
 	celv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/access_loggers/filters/cel/v3"
-	dfpclusterv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/clusters/dynamic_forward_proxy/v3"
-	dfpcommonv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/common/dynamic_forward_proxy/v3"
 	setstatecommonv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/common/set_filter_state/v3"
 	dfphttpv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/dynamic_forward_proxy/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
@@ -74,8 +72,7 @@ func TestBuildProducesProductionGatewayGraph(t *testing.T) {
 			MessageTimeout:   "350ms",
 			FailureModeAllow: true,
 		},
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
+		TrustDomain: "cluster.local",
 	})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
@@ -218,9 +215,8 @@ func TestBuildProducesProductionGatewayGraph(t *testing.T) {
 
 func TestBuildConnectTerminateRouteDisablesRequestTimeout(t *testing.T) {
 	resources, err := Build(Inputs{
-		Gateway:          testGateway(nil),
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
+		Gateway:     testGateway(nil),
+		TrustDomain: "cluster.local",
 	})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
@@ -241,8 +237,7 @@ func TestBuildConnectTerminateRouteDisablesRequestTimeout(t *testing.T) {
 func TestBuildGatewayFormatWithoutTelemetryInputs(t *testing.T) {
 	format := "%REQ(:SCHEME)% %PROTOCOL%"
 	resources, err := Build(Inputs{
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
+		TrustDomain: "cluster.local",
 		Gateway: testGateway(&configv1.EgressGateway{
 			AccessLogFormat: &configv1.AccessLogFormat{Text: &format},
 		}),
@@ -272,7 +267,6 @@ func TestBuildGatewayFormatWithoutTelemetryInputs(t *testing.T) {
 func TestBuildInstallsTelemetryOnForwardAndConnectTerminationPaths(t *testing.T) {
 	test.SetForTest(t, &features.EnableSNITrafficPolicy, true)
 	resources, err := Build(Inputs{
-		DiscoveryAddress:       "agentiod.agentio-system.svc:15012",
 		TrustDomain:            "cluster.local",
 		Gateway:                testGateway(nil),
 		TelemetryRootNamespace: "agentio-system",
@@ -367,7 +361,6 @@ func TestBuildInstallsNoRouteListenerAccessLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	resources, err := Build(Inputs{
-		DiscoveryAddress:       "agentiod.agentio-system.svc:15012",
 		TrustDomain:            "cluster.local",
 		Gateway:                testGateway(nil),
 		TelemetryRootNamespace: "agentio-system",
@@ -434,7 +427,6 @@ func TestBuildAppliesEnvoyFilterAfterTelemetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	resources, err := Build(Inputs{
-		DiscoveryAddress:       "agentiod.agentio-system.svc:15012",
 		TrustDomain:            "cluster.local",
 		Gateway:                testGateway(nil),
 		GatewayPatches:         []model.GatewayPatch{patch},
@@ -520,10 +512,9 @@ func TestBuildAppliesGatewayEnvoyFilterTransactionally(t *testing.T) {
 	}
 
 	resources, err := Build(Inputs{
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
-		Gateway:          testGateway(nil),
-		GatewayPatches:   []model.GatewayPatch{filter},
+		TrustDomain:    "cluster.local",
+		Gateway:        testGateway(nil),
+		GatewayPatches: []model.GatewayPatch{filter},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -562,101 +553,6 @@ func TestBuildAppliesGatewayEnvoyFilterTransactionally(t *testing.T) {
 	}
 }
 
-func TestBuildSupportsDeployedIPv4DynamicForwardProxyPatches(t *testing.T) {
-	cache := &dfpcommonv3.DnsCacheConfig{Name: "agentio_dns_cache", DnsLookupFamily: clusterv3.Cluster_V4_ONLY}
-	clusterTyped, err := anypb.New(&dfpclusterv3.ClusterConfig{
-		ClusterImplementationSpecifier: &dfpclusterv3.ClusterConfig_DnsCacheConfig{DnsCacheConfig: cache},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	httpTyped, err := anypb.New(&dfphttpv3.FilterConfig{
-		ImplementationSpecifier: &dfphttpv3.FilterConfig_DnsCacheConfig{DnsCacheConfig: cache},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	policy, err := model.NewGatewayPatch(model.GatewayPatchMetadata{
-		Namespace: "agentio-system",
-		Name:      "egress-gateway-dfp-ipv4-only",
-		Source:    "agentio-system/config-source",
-	}, 0, []string{"agentio-system/egress"}, []model.EnvoyPatch{
-		{
-			Operation: model.PatchMerge,
-			Target: model.ClusterPatch{
-				Match: &model.ClusterMatch{Name: TLSConnectOriginate},
-				Value: &clusterv3.Cluster{ClusterDiscoveryType: &clusterv3.Cluster_ClusterType{
-					ClusterType: &clusterv3.Cluster_CustomClusterType{
-						Name:        "envoy.clusters.dynamic_forward_proxy",
-						TypedConfig: clusterTyped,
-					},
-				}},
-			},
-		},
-		{
-			Operation: model.PatchMerge,
-			Target: model.HTTPFilterPatch{
-				Match: &model.ListenerMatch{FilterChain: &model.FilterChainMatch{Filter: &model.FilterMatch{
-					Name:      "envoy.filters.network.http_connection_manager",
-					SubFilter: &model.SubFilterMatch{Name: "envoy.filters.http.dynamic_forward_proxy"},
-				}}},
-				Value: &hcmv3.HttpFilter{
-					Name:       "envoy.filters.http.dynamic_forward_proxy",
-					ConfigType: &hcmv3.HttpFilter_TypedConfig{TypedConfig: httpTyped},
-				},
-			},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	resources, err := Build(Inputs{
-		LegacyGateway:    true,
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
-		Gateway:          testGateway(nil),
-		GatewayPatches:   []model.GatewayPatch{policy},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	clusters := messagesOf(t, resources, model.ClusterType, func() *clusterv3.Cluster { return &clusterv3.Cluster{} })
-	gotCluster := &dfpclusterv3.ClusterConfig{}
-	if err := clusters[TLSConnectOriginate].GetClusterType().GetTypedConfig().UnmarshalTo(gotCluster); err != nil {
-		t.Fatal(err)
-	}
-	if got := gotCluster.GetDnsCacheConfig(); got.GetName() != "agentio_dns_cache" ||
-		got.GetDnsLookupFamily() != clusterv3.Cluster_V4_ONLY {
-		t.Fatalf("cluster DNS cache = %+v", got)
-	}
-
-	listeners := messagesOf(
-		t,
-		resources,
-		model.ListenerType,
-		func() *listenerv3.Listener { return &listenerv3.Listener{} },
-	)
-	manager := findHCM(t, listeners[MainForward])
-	var dynamicForwardProxy *hcmv3.HttpFilter
-	for _, filter := range manager.GetHttpFilters() {
-		if filter.GetName() == "envoy.filters.http.dynamic_forward_proxy" {
-			dynamicForwardProxy = filter
-			break
-		}
-	}
-	if dynamicForwardProxy == nil {
-		t.Fatal("dynamic forward proxy HTTP filter not found")
-	}
-	gotHTTP := &dfphttpv3.FilterConfig{}
-	if err := dynamicForwardProxy.GetTypedConfig().UnmarshalTo(gotHTTP); err != nil {
-		t.Fatal(err)
-	}
-	if got := gotHTTP.GetDnsCacheConfig(); got.GetName() != "agentio_dns_cache" ||
-		got.GetDnsLookupFamily() != clusterv3.Cluster_V4_ONLY {
-		t.Fatalf("HTTP DNS cache = %+v", got)
-	}
-}
-
 func TestBuildSupportsDeployedSandboxConnectPatch(t *testing.T) {
 	policy, err := model.NewGatewayPatch(model.GatewayPatchMetadata{
 		Namespace: "agentio-system",
@@ -690,10 +586,9 @@ func TestBuildSupportsDeployedSandboxConnectPatch(t *testing.T) {
 	}
 
 	resources, err := Build(Inputs{
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
-		Gateway:          testGateway(nil),
-		GatewayPatches:   []model.GatewayPatch{policy},
+		TrustDomain:    "cluster.local",
+		Gateway:        testGateway(nil),
+		GatewayPatches: []model.GatewayPatch{policy},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -737,10 +632,9 @@ func TestGatewayExtProcOverride(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resources, err := Build(Inputs{
-				DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-				TrustDomain:      "cluster.local",
-				Gateway:          testGateway(&configv1.EgressGateway{ExtProc: tc.override}),
-				GlobalExtProc:    tc.global,
+				TrustDomain:   "cluster.local",
+				Gateway:       testGateway(&configv1.EgressGateway{ExtProc: tc.override}),
+				GlobalExtProc: tc.global,
 			})
 			if err != nil {
 				t.Fatalf("Build: %v", err)
@@ -785,9 +679,8 @@ func TestBuildRejectsConflictingGateway(t *testing.T) {
 	gateway := testGateway(nil)
 	gateway.Source = model.GatewaySourceConflict
 	_, err := Build(Inputs{
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
-		Gateway:          gateway,
+		TrustDomain: "cluster.local",
+		Gateway:     gateway,
 	})
 	if err == nil || err.Error() != "gateway agentio-system/egress has conflicting declarations" {
 		t.Fatalf("Build() error = %v", err)
@@ -797,9 +690,8 @@ func TestBuildRejectsConflictingGateway(t *testing.T) {
 func TestBuildRejectsRelativeGatewayRootCAPath(t *testing.T) {
 	test.SetForTest(t, &features.GatewayRootCAPath, "certs/root.pem")
 	_, err := Build(Inputs{
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
-		Gateway:          testGateway(nil),
+		TrustDomain: "cluster.local",
+		Gateway:     testGateway(nil),
 	})
 	if err == nil || err.Error() != "gateway root CA path must be absolute" {
 		t.Fatalf("Build() error = %v, want gateway root CA path must be absolute", err)
@@ -811,13 +703,11 @@ func TestSNIDenyAccessLogsHonorTelemetry(t *testing.T) {
 	expression := "connection.requested_server_name != 'skip.example.com'"
 	for _, tc := range []struct {
 		name     string
-		legacy   bool
 		disabled bool
 		filter   *string
 		want     int
 	}{
 		{name: "default", want: 1},
-		{name: "legacy", legacy: true, want: 1},
 		{name: "filtered", filter: &expression, want: 1},
 		{name: "disabled", disabled: true},
 	} {
@@ -837,9 +727,10 @@ func TestSNIDenyAccessLogsHonorTelemetry(t *testing.T) {
 				policies = append(policies, policy)
 			}
 			resources, err := Build(Inputs{
-				LegacyGateway:    tc.legacy,
-				DiscoveryAddress: "agentiod.agentio-system.svc:15012", TrustDomain: "cluster.local",
-				Gateway: testGateway(nil), TelemetryRootNamespace: "agentio-system", Telemetry: policies,
+				TrustDomain:            "cluster.local",
+				Gateway:                testGateway(nil),
+				TelemetryRootNamespace: "agentio-system",
+				Telemetry:              policies,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -878,16 +769,10 @@ func TestSNIDenyAccessLogsHonorTelemetry(t *testing.T) {
 			}
 			values := state.GetOnNewConnection()
 			key := telemetry.DenialReasonFilterStateKey
-			if tc.legacy {
-				key = "io.kruise.egress_denial_reason"
-			}
-			reason := "sni_policy_denied"
-			if !tc.legacy {
-				reason = "%CEL('" + key + "' in filter_state ? '' : 'sni_policy_denied')%"
-			}
+			reason := "%CEL('" + key + "' in filter_state ? '' : 'sni_policy_denied')%"
 			if len(values) != 1 || values[0].GetObjectKey() != key ||
 				values[0].GetFactoryKey() != "envoy.string" || !values[0].GetReadOnly() ||
-				values[0].GetSkipIfEmpty() != !tc.legacy ||
+				!values[0].GetSkipIfEmpty() ||
 				values[0].GetSharedWithUpstream() != 0 ||
 				values[0].GetFormatString().GetTextFormatSource().GetInlineString() != reason {
 				t.Fatalf("denial reason must be set locally before closing: %v", values)
@@ -917,24 +802,6 @@ func TestSNIDenyAccessLogsHonorTelemetry(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestLegacySandboxLabelsHeaderFilterState(t *testing.T) {
-	filter := buildConnectAuthorityFilter("envoy.string", legacyPeerPrincipal, legacyLocalPrincipal, true)
-	config := &setstatehttpv3.Config{}
-	if err := filter.GetTypedConfig().UnmarshalTo(config); err != nil {
-		t.Fatal(err)
-	}
-	for _, state := range config.GetOnRequestHeaders() {
-		if state.GetObjectKey() == "sandbox.labels" {
-			if state.GetFormatString().GetTextFormatSource().GetInlineString() != "%REQ(X-AGENTIO-SANDBOX-LABELS)%" ||
-				state.GetSharedWithUpstream() != setstatecommonv3.FilterStateValue_TRANSITIVE {
-				t.Fatalf("legacy label headers must survive internal hops: %v", state)
-			}
-			return
-		}
-	}
-	t.Fatal("legacy sandbox.labels capture is missing")
 }
 
 func TestSandboxHeaderFilterState(t *testing.T) {
@@ -985,38 +852,5 @@ func TestSandboxHeaderFilterState(t *testing.T) {
 		if key == "agentio.sandbox.metadata" && !state.GetSkipIfEmpty() {
 			t.Error("absent metadata must not mask a legacy sandbox token")
 		}
-	}
-}
-
-func TestBuildLegacyGatewayInstallsHTTPMetrics(t *testing.T) {
-	resources, err := Build(Inputs{
-		LegacyGateway:          true,
-		DiscoveryAddress:       "agentiod.agentio-system.svc:15012",
-		TrustDomain:            "cluster.local",
-		Gateway:                testGateway(nil),
-		TelemetryRootNamespace: "agentio-system",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	listeners := messagesOf(
-		t,
-		resources,
-		model.ListenerType,
-		func() *listenerv3.Listener { return &listenerv3.Listener{} },
-	)
-	for _, name := range []string{MainInternal, MainForward} {
-		hcm := findHCM(t, listeners[name])
-		filters := httpFilterNames(hcm)
-		if filters[0] != "istio.stats" || slices.Contains(filters[1:], "istio.stats") ||
-			slices.Contains(filters, "envoy.filters.http.dynamic_modules") {
-			t.Fatalf("%s: legacy metrics missing, duplicated, or using the native module: %v", name, filters)
-		}
-		if len(hcm.AccessLog) != 1 {
-			t.Fatalf("%s: access logging lost", name)
-		}
-	}
-	if slices.Contains(httpFilterNames(findHCM(t, listeners[ConnectTerminate])), "istio.stats") {
-		t.Fatal("CONNECT tunnel must not add business observations")
 	}
 }

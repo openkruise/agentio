@@ -24,7 +24,6 @@ import (
 // Proxy type prefixes in xDS node IDs, independent of authenticated client classes.
 const (
 	ProxyTypeZTunnel       = "ztunnel"
-	ProxyTypeWaypoint      = "waypoint"
 	ProxyTypeAgentioEgress = "agentio-egress"
 	ProxyTypeAgentioPorter = "agentio-porter"
 	ProxyTypeEPE           = "epe"
@@ -35,7 +34,6 @@ type ClientClass string
 const (
 	ClientSharedZTunnel    ClientClass = "shared-ztunnel"
 	ClientDedicatedZTunnel ClientClass = "dedicated-ztunnel"
-	ClientEgressGateway    ClientClass = "egress-gateway"
 	ClientAgentioEgress    ClientClass = "agentio-egress"
 	ClientEPE              ClientClass = "epe"
 )
@@ -170,7 +168,7 @@ func (s ClientScope) Validate() error {
 		if strings.TrimSpace(s.WorkloadUID) == "" || s.Source.Validate() != nil {
 			return fmt.Errorf("dedicated ztunnel scope requires Workload UID and source reference")
 		}
-	case ClientEgressGateway, ClientAgentioEgress:
+	case ClientAgentioEgress:
 		if strings.TrimSpace(s.GatewayKey) == "" || strings.TrimSpace(s.WorkloadUID) == "" ||
 			s.Source.Validate() != nil {
 			return fmt.Errorf("egress gateway scope requires gateway key and bound Workload/source references")

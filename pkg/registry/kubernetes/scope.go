@@ -70,7 +70,7 @@ func (s *PodScopeResolver) ResolveScope(peer model.PeerIdentity, nodeName string
 		}
 		if workload.GatewayKey != "" {
 			return model.ClientScope{
-				Class:       model.ClientEgressGateway,
+				Class:       model.ClientAgentioEgress,
 				Principal:   workload.Principal,
 				WorkloadUID: workload.UID,
 				Source:      source,

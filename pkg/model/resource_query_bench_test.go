@@ -64,14 +64,13 @@ func BenchmarkWorkloadQuery(b *testing.B) {
 		query WorkloadQuery
 		want  bool
 	}{
-		{"dedicated-match", WorkloadQuery{WorkloadUID: "uid-00001", Source: SourceRef{Registry: "kubernetes/test", Key: "uid-00001"}, Principal: &principal, AuthorizationRefsOnly: true, AuthorizationReference: "demo/policy-00001"}, true},
-		{"dedicated-unrelated", WorkloadQuery{WorkloadUID: "uid-00001", Source: SourceRef{Registry: "kubernetes/test", Key: "uid-00001"}, Principal: &principal, AuthorizationRefsOnly: true, AuthorizationReference: "demo/policy-00002"}, false},
-		{"shared-match", WorkloadQuery{NodeName: "node-000", AuthorizationRefsOnly: true, AuthorizationReference: "demo/policy-00001"}, true},
-		{"shared-unrelated", WorkloadQuery{NodeName: "node-001", AuthorizationRefsOnly: true, AuthorizationReference: "demo/policy-00001"}, false},
-		{"dedicated-long-names", WorkloadQuery{WorkloadUID: longUID, Source: SourceRef{Registry: "kubernetes/test", Key: "source-long"}, Principal: &principal, AuthorizationRefsOnly: true, AuthorizationReference: longPolicy}, true},
-		{"shared-long-names", WorkloadQuery{NodeName: "node-long", AuthorizationRefsOnly: true, AuthorizationReference: longPolicy}, true},
+		{"dedicated-match", WorkloadQuery{WorkloadUID: "uid-00001", Source: SourceRef{Registry: "kubernetes/test", Key: "uid-00001"}, Principal: &principal, AuthorizationReference: "demo/policy-00001"}, true},
+		{"dedicated-unrelated", WorkloadQuery{WorkloadUID: "uid-00001", Source: SourceRef{Registry: "kubernetes/test", Key: "uid-00001"}, Principal: &principal, AuthorizationReference: "demo/policy-00002"}, false},
+		{"shared-match", WorkloadQuery{NodeName: "node-000", AuthorizationReference: "demo/policy-00001"}, true},
+		{"shared-unrelated", WorkloadQuery{NodeName: "node-001", AuthorizationReference: "demo/policy-00001"}, false},
+		{"dedicated-long-names", WorkloadQuery{WorkloadUID: longUID, Source: SourceRef{Registry: "kubernetes/test", Key: "source-long"}, Principal: &principal, AuthorizationReference: longPolicy}, true},
+		{"shared-long-names", WorkloadQuery{NodeName: "node-long", AuthorizationReference: longPolicy}, true},
 		{"principal", WorkloadQuery{Principal: &principal}, true},
-		{"global", WorkloadQuery{AuthorizationRefsOnly: true}, true},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			b.ReportAllocs()

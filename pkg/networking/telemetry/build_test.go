@@ -58,7 +58,7 @@ func TestBuildAccessLoggingAndTracing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := defaultTelemetryProviders(nil, false)
+	base := defaultTelemetryProviders(nil)
 	baseTrace := model.TelemetryProvider{
 		Name: "trace",
 		Tracing: &model.TelemetryTracingProvider{

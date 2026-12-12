@@ -62,9 +62,9 @@ A TCP deny is a fallthrough rule, not an unconditional IP restriction: an earlie
 The control plane publishes one compiled `agentio.security.SecurityProfile` per
 shared profile, containing HTTP JSON and typed `agentio.security.SNIPolicy` and
 `agentio.security.TCPPolicy` fields. Workloads carry ordered references;
-Sandboxes embed their own SecurityProfile in extensions. HTTP/TCP-only profile updates
-change the profile resource without republishing Workloads. During compatibility
-rollout, SNI changes also update the legacy embedded Workload/Sandbox SNI projection. Porter resolves all
+Sandboxes embed their own SecurityProfile in extensions. Changes to shared HTTP,
+SNI or TCP rules update the profile resource. Workloads keep their existing
+references until the binding or profile UID changes. Porter resolves all
 references under the existing CONNECT deadline and uses the same captured profiles
 for TCP decisions and SNI metadata.
 
@@ -76,7 +76,7 @@ Porter uses an authenticated identity and one captured resource snapshot to retu
 EPE binds the TCP chain to the same profile snapshot as HTTP rules, checks final
 addresses, and uses the existing upstream-address pinning path.
 
-This changes native gateway deployment contracts: install the updated SecurityProfile and GlobalSecurityProfile CRDs, and use matching Agentiod, Porter and connection-policy gateway versions. The control plane retains legacy WDS/Sandbox projections for legacy clients, but Porter no longer provides the old gateway metadata contract. Existing TrafficPolicy restrictions remain independent; SP bypass cannot override a connection already denied by ztunnel.
+This changes native gateway deployment contracts: install the updated SecurityProfile and GlobalSecurityProfile CRDs, and use matching Agentiod, Porter and connection-policy gateway versions. Existing TrafficPolicy restrictions remain independent; SP bypass cannot override a connection already denied by ztunnel.
 
 ## API dependency
 

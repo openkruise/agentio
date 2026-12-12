@@ -15,11 +15,8 @@
 package telemetry
 
 import (
-	"slices"
 	"testing"
 	"time"
-
-	"istio.io/api/envoy/extensions/stats"
 
 	dynamicfilterv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/dynamic_modules/v3"
 	"google.golang.org/protobuf/types/known/wrapperspb"
@@ -49,7 +46,6 @@ func TestMetricsFilterSelection(t *testing.T) {
 			interval := time.Microsecond
 			filter, err := buildMetricsFilter(
 				metricsConfig{ServerMetrics: tc.config, ReportingInterval: &interval},
-				false,
 			)
 			if (err != nil) != tc.invalid {
 				t.Fatalf("error = %v", err)
@@ -84,74 +80,5 @@ func TestMetricsFilterSelection(t *testing.T) {
 				t.Fatal(config)
 			}
 		})
-	}
-}
-
-func TestLegacyMetricsSelection(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		overrides []metricsOverride
-		requests  bool
-		duration  bool
-	}{
-		{name: "both", requests: true, duration: true},
-		{name: "requests", overrides: []metricsOverride{{Name: "REQUEST_DURATION", Disabled: true}}, requests: true},
-		{name: "duration", overrides: []metricsOverride{{Name: "REQUEST_COUNT", Disabled: true}}, duration: true},
-		{name: "none", overrides: []metricsOverride{{Name: "REQUEST_COUNT", Disabled: true}, {Name: "REQUEST_DURATION", Disabled: true}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			filter, err := buildMetricsFilter(metricsConfig{ServerMetrics: metricConfig{Overrides: tc.overrides}}, true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !tc.requests && !tc.duration {
-				if filter != nil {
-					t.Fatal("disabled metrics have a filter")
-				}
-				return
-			}
-			cfg := &stats.PluginConfig{}
-			if filter.Name != "istio.stats" {
-				t.Fatal(filter.Name)
-			}
-			if err := filter.GetTypedConfig().UnmarshalTo(cfg); err != nil {
-				t.Fatal(err)
-			}
-			if cfg.Reporter != stats.Reporter_SERVER_GATEWAY || !cfg.DisableHostHeaderFallback {
-				t.Fatal(cfg)
-			}
-			enabled := map[string]bool{}
-			for _, m := range cfg.Metrics {
-				if m.Name != "" {
-					enabled[m.Name] = !m.Drop
-				}
-			}
-			if enabled["requests_total"] != tc.requests || enabled["request_duration_milliseconds"] != tc.duration {
-				t.Fatal(enabled)
-			}
-			for name, on := range enabled {
-				if on && name != "requests_total" && name != "request_duration_milliseconds" {
-					t.Fatalf("unexpected metric %s", name)
-				}
-			}
-			removed := cfg.Metrics[0].TagsToRemove
-			for _, name := range []string{"reporter", "source_workload", "destination_service", "request_protocol", "grpc_response_status"} {
-				if !slices.Contains(removed, name) {
-					t.Fatalf("unexpected dimension %s", name)
-				}
-			}
-			for _, name := range []string{"response_code", "response_flags"} {
-				if slices.Contains(removed, name) {
-					t.Fatalf("required dimension removed: %s", name)
-				}
-			}
-		})
-	}
-	output, err := Build(Inputs{Gateway: testTelemetryGateway(), RootNamespace: "agentio-system", LegacyGateway: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if output.HTTPMetrics.GetName() != "istio.stats" || len(output.HTTPAccessLogs) != 1 {
-		t.Fatal("legacy metrics and access logs must both be present")
 	}
 }

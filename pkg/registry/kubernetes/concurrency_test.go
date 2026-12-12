@@ -65,9 +65,8 @@ func TestConcurrencyConfigWatchAndGeneratedListener(t *testing.T) {
 					rate
 		}, "concurrency ConfigMap update")
 		resources, err := networking.Build(networking.Inputs{
-			Gateway:          *gateway,
-			DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-			TrustDomain:      "cluster.local",
+			Gateway:     *gateway,
+			TrustDomain: "cluster.local",
 		})
 		if err != nil {
 			t.Fatal(err)
