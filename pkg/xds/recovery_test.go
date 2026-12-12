@@ -280,6 +280,46 @@ func TestGatewayFullySupersededResponse(t *testing.T) {
 	}
 }
 
+func TestNativeECDSNACKDoesNotBlockOtherExtensions(t *testing.T) {
+	scope := gatewayScope()
+	scope.Class = model.ClientAgentioEgress
+	const typ = model.ExtensionConfigurationType
+	audit := gatewayResourceOfType(t, typ, scope.GatewayKey, "agentio.body_processing", "bad")
+	limit := gatewayResourceOfType(t, typ, scope.GatewayKey, "agentio.bandwidth", "updated")
+	audit.Facts.AgentioEgress = true
+	limit.Facts.AgentioEgress = true
+	server := newTestServer(t, scope, []model.Resource{audit, limit}, nil)
+	stream := newFakeStream(t.Context(), 8)
+	watch := &watchState{
+		started: true, wildcard: true, trackAcks: true,
+		sent:        map[string]string{audit.XDSName: audit.Hash, limit.XDSName: "previous"},
+		pendingAcks: map[string]string{audit.XDSName: "rejected"},
+	}
+	nack := &rpcstatus.Status{Code: 3, Message: "invalid audit"}
+	watch.recordAcknowledgement(&discoveryv3.DeltaDiscoveryRequest{ResponseNonce: "rejected", ErrorDetail: nack})
+	if err := server.server.sendDiff(stream, scope, log, typ, watch, false); err != nil {
+		t.Fatal(err)
+	}
+	sent := stream.sent()
+	if len(sent) != 2 || len(sent[0].Resources) != 1 || len(sent[1].Resources) != 1 || sent[0].Nonce == sent[1].Nonce {
+		t.Fatalf("expected independent ECDS deliveries, got %v", sent)
+	}
+	for _, response := range sent {
+		ack := &discoveryv3.DeltaDiscoveryRequest{ResponseNonce: response.Nonce}
+		if response.Resources[0].Name == audit.XDSName {
+			ack.ErrorDetail = nack
+		}
+		watch.recordAcknowledgement(ack)
+	}
+	if err := server.server.sendDiff(stream, scope, log, typ, watch, false); err != nil {
+		t.Fatal(err)
+	}
+	sent = stream.sent()
+	if len(sent) != 3 || !slices.Equal(resourceNames(sent[2]), []string{audit.XDSName}) {
+		t.Fatalf("only the rejected extension should be retried, got %v", sent)
+	}
+}
+
 func TestGatewayNACKRecoveryTriggers(t *testing.T) {
 	for _, native := range []bool{false, true} {
 		for _, trigger := range []string{"delete", "transfer", "variant", "full", "subscribe", "key notification"} {

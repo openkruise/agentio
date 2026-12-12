@@ -410,6 +410,30 @@ func (s *Server) sendGeneratedDelta(
 	if len(resources) == 0 && len(removed) == 0 && !force {
 		return nil
 	}
+	// Envoy validates the whole ECDS response before notifying any filter. Give
+	// independent native extensions separate nonces, including on NACK recovery.
+	if request.TypeURL == model.ExtensionConfigurationType && request.Scope.Class == model.ClientAgentioEgress && len(resources) > 1 {
+		for batch := range slices.Chunk(resources, 1) {
+			if err := s.sendDeltaResponse(stream, connLog, watch, request, batch, nil, false, started); err != nil {
+				return err
+			}
+			started = time.Now()
+		}
+		return nil
+	}
+	return s.sendDeltaResponse(stream, connLog, watch, request, resources, removed, delta.elideSentState, started)
+}
+
+func (s *Server) sendDeltaResponse(
+	stream DeltaStream,
+	connLog *agentlog.Logger,
+	watch *watchState,
+	request GenerationRequest,
+	resources []*discoveryv3.Resource,
+	removed []string,
+	elideSentState bool,
+	started time.Time,
+) error {
 	version := request.Snapshot.Version()
 	nonce := fmt.Sprintf("%d", s.nonce.Add(1))
 	response := &discoveryv3.DeltaDiscoveryResponse{
@@ -451,7 +475,7 @@ func (s *Server) sendGeneratedDelta(
 		"nonce_sent", nonce, "nonce_acked", watch.nonceAcked,
 		"nonce_nacked", watch.nonceNacked, "last_error", watch.lastError,
 		"last_error_code", watch.lastErrorCode.String())
-	if delta.elideSentState {
+	if elideSentState {
 		// Replace, not clear, so a reconnect's InitialResourceVersions map does
 		// not keep its backing array alive.
 		watch.sent = make(map[string]string)
