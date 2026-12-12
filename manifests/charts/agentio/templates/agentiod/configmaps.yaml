@@ -23,6 +23,97 @@
 {{- $_ := set $defaults "sandboxExtProc" $provider -}}
 {{- end -}}
 {{- $config := mergeOverwrite (deepCopy $defaults) (.Values.agentiod.config.values | default dict) -}}
+{{- $llmAudit := .Values.llmAudit | default dict -}}
+{{- if eq ($llmAudit.enabled | default false) true -}}
+{{- if or (not (kindIs "slice" $llmAudit.rules)) (empty $llmAudit.rules) -}}
+{{- fail "llmAudit.rules must be a nonempty list when llmAudit.enabled is true" -}}
+{{- end -}}
+{{- $bodyProcessingKey := ternary "body_processing" "bodyProcessing" (hasKey $config "body_processing") -}}
+{{- $bodyProcessing := deepCopy (get $config $bodyProcessingKey | default dict) -}}
+{{- $native := $bodyProcessing.filterChains | default list -}}
+{{- $nativeNames := dict -}}
+{{- range $native -}}
+{{- $_ := set $nativeNames .name true -}}
+{{- end -}}
+{{- $format := fromYaml `
+logger: "llm-audit"
+sandbox_id: "%FILTER_STATE(agentio.sandbox.id:PLAIN)%"
+workload_name: "%FILTER_STATE(agentio.workload.name:PLAIN)%"
+workload_namespace: "%FILTER_STATE(agentio.workload.namespace:PLAIN)%"
+authority_for: "%REQ(:AUTHORITY)%"
+path: "%PATH%"
+agentio.llm.protocol: "%EVENT(llm.protocol)%"
+gen_ai.span.kind: "LLM"
+gen_ai.operation.name: "%EVENT(llm.operation)%"
+timestamp: "%START_TIME%"
+duration_ms: "%DURATION%"
+http.response.status_code: "%RESPONSE_CODE%"
+error.type: "%EVENT(llm.errorType)%"
+trace_id: "%TRACE_ID%"
+span_id: "%SPAN_ID%"
+agentio.request.id: "%REQ(X-REQUEST-ID)%"
+gen_ai.conversation.id: "%REQ(SESSION-ID?X-CLAUDE-CODE-SESSION-ID)%"
+gen_ai.request.model: "%EVENT(llm.request.model)%"
+gen_ai.response.model: "%EVENT(llm.response.model)%"
+gen_ai.response.id: "%EVENT(llm.responseId)%"
+agentio.llm.question: "%EVENT(llm.question):2048%"
+gen_ai.system_instructions: "%EVENT(llm.systemInstructions):8192%"
+gen_ai.input.messages: "%EVENT(llm.request.messages):8192%"
+gen_ai.output.messages: "%EVENT(llm.response.messages):8192%"
+gen_ai.usage.input_tokens: "%EVENT(llm.usage.inputTokens)%"
+gen_ai.usage.output_tokens: "%EVENT(llm.usage.outputTokens)%"
+agentio.audit.request_status: "%CAPTURE_STATUS(request)%"
+agentio.audit.response_status: "%CAPTURE_STATUS(response)%"
+` -}}
+{{- $audit := dict "audit" (dict "format" (dict "json" $format)) -}}
+{{- $protocols := list "openai-chat-completions" "openai-responses" "anthropic-messages" -}}
+{{- $generated := list -}}
+{{- range $ruleIndex, $rule := $llmAudit.rules -}}
+{{- if not (has $rule.protocol $protocols) -}}
+{{- fail (printf "llmAudit.rules[%d].protocol must be one of %s" $ruleIndex (join ", " $protocols)) -}}
+{{- end -}}
+{{- if or (not (kindIs "slice" $rule.matches)) (empty $rule.matches) -}}
+{{- fail (printf "llmAudit.rules[%d].matches must be a nonempty list" $ruleIndex) -}}
+{{- end -}}
+{{- range $matchIndex, $match := $rule.matches -}}
+{{- if or (not (kindIs "slice" $match.hosts)) (empty $match.hosts) (not (kindIs "slice" $match.paths)) (empty $match.paths) -}}
+{{- fail (printf "llmAudit.rules[%d].matches[%d] requires nonempty hosts and paths lists" $ruleIndex $matchIndex) -}}
+{{- end -}}
+{{- if ne (len $match) 2 -}}
+{{- fail (printf "llmAudit.rules[%d].matches[%d] accepts only hosts and paths" $ruleIndex $matchIndex) -}}
+{{- end -}}
+{{- range $i, $host := $match.hosts -}}
+{{- if or (not (kindIs "string" $host)) (not (regexMatch `^(([*][.])?[a-zA-Z0-9-]+([.][a-zA-Z0-9-]+)*[.]?|\[[0-9a-fA-F:.]+\])$` $host)) -}}
+{{- fail (printf "llmAudit.rules[%d].matches[%d].hosts[%d] must be a hostname, *.suffix or bracketed IPv6 address without a scheme or port" $ruleIndex $matchIndex $i) -}}
+{{- end -}}
+{{- end -}}
+{{- range $i, $path := $match.paths -}}
+{{- if or (not (kindIs "string" $path)) (not (regexMatch `^/[^?#*]*$` $path)) -}}
+{{- fail (printf "llmAudit.rules[%d].matches[%d].paths[%d] must be an absolute path without a query, fragment or wildcard" $ruleIndex $matchIndex $i) -}}
+{{- end -}}
+{{- end -}}
+{{- $name := printf "llm-audit-%d-%d" $ruleIndex $matchIndex -}}
+{{- if hasKey $nativeNames $name -}}
+{{- fail (printf "generated LLM audit chain %q conflicts with an existing bodyProcessing.filterChains name" $name) -}}
+{{- end -}}
+{{- $matcher := dict "hosts" $match.hosts "paths" $match.paths -}}
+{{- $parser := dict "llm" (dict "protocol" $rule.protocol) -}}
+{{- $generated = append $generated (dict "name" $name "matcher" $matcher "parser" $parser "filters" (list $audit)) -}}
+{{- end -}}
+{{- end -}}
+{{- $fallback := list -}}
+{{- if $native -}}
+{{- $last := last $native -}}
+{{- $matcher := $last.matcher | default dict -}}
+{{- /* An omitted or empty matcher matches every request and belongs last. */ -}}
+{{- if and (eq $matcher.hosts nil) (eq $matcher.paths nil) (eq $matcher.filterState nil) -}}
+{{- $fallback = list $last -}}
+{{- $native = initial $native -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $bodyProcessing "filterChains" (concat $native $generated $fallback) -}}
+{{- $_ := set $config $bodyProcessingKey $bodyProcessing -}}
+{{- end -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:

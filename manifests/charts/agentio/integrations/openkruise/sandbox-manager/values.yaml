@@ -16,6 +16,11 @@ agentio:
     caCertConfigMap: agentio-ca-certs
     namespace: sandbox-system
     createNamespace: true
+  llmAudit:
+    enabled: false
+    # Each rule selects an LLM protocol and lists the host/path groups to audit.
+    # Protocols: openai-chat-completions, openai-responses, anthropic-messages.
+    rules: []
   agentiod:
     nameOverride: agentiod
     fullnameOverride: ""
