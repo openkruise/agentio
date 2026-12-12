@@ -155,8 +155,8 @@ func TestResolveScopeAuthorizesEnrolledGatewayPods(t *testing.T) {
 		wantKey        string
 		wantSandboxUID string
 	}{
-		{name: "explicit config with standard label", pod: valid, serviceAccount: "egress", wantClass: model.ClientEgressGateway, wantKey: "demo/egress"},
-		{name: "manual deployment without gateway label", pod: implicit, serviceAccount: "egress", wantClass: model.ClientEgressGateway, wantKey: "demo/egress"},
+		{name: "explicit config with standard label", pod: valid, serviceAccount: "egress", wantClass: model.ClientAgentioEgress, wantKey: "demo/egress"},
+		{name: "manual deployment without gateway label", pod: implicit, serviceAccount: "egress", wantClass: model.ClientAgentioEgress, wantKey: "demo/egress"},
 		{name: "label cannot grant gateway scope", pod: spoofed, serviceAccount: "attacker", wantClass: model.ClientDedicatedZTunnel, wantSandboxUID: "test//Pod/demo/attacker"},
 		{name: "unregistered identity gets only sandbox scope", pod: unconfigured, serviceAccount: "missing", wantClass: model.ClientDedicatedZTunnel, wantSandboxUID: "test//Pod/demo/missing"},
 	} {
@@ -176,7 +176,7 @@ func TestResolveScopeAuthorizesEnrolledGatewayPods(t *testing.T) {
 				t.Fatalf("ResolveScope(): %v", err)
 			}
 			if scope.Class != tc.wantClass || scope.GatewayKey != tc.wantKey ||
-				(tc.wantClass != model.ClientEgressGateway && scope.WorkloadUID != tc.wantSandboxUID) {
+				(tc.wantClass != model.ClientAgentioEgress && scope.WorkloadUID != tc.wantSandboxUID) {
 				t.Fatalf(
 					"ResolveScope() = %+v, want class %s gateway %q sandbox %q",
 					scope,
@@ -216,7 +216,7 @@ func TestResolveScopeAuthorizesEnrolledGatewayAPIPod(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveScope(): %v", err)
 	}
-	if scope.Class != model.ClientEgressGateway || scope.GatewayKey != "demo/egress" {
+	if scope.Class != model.ClientAgentioEgress || scope.GatewayKey != "demo/egress" {
 		t.Fatalf("ResolveScope() = %+v, want Gateway API-owned gateway demo/egress", scope)
 	}
 }
@@ -270,7 +270,7 @@ func TestResolveScopeRejectsUnboundTokensForPodScopes(t *testing.T) {
 			bound:     true,
 			podName:   "egress-rollout-a",
 			podUID:    "gateway-uid",
-			wantClass: model.ClientEgressGateway,
+			wantClass: model.ClientAgentioEgress,
 			wantKey:   "demo/egress",
 		},
 		{
@@ -302,7 +302,7 @@ func TestResolveScopeRejectsUnboundTokensForPodScopes(t *testing.T) {
 			if scope.Class != tc.wantClass {
 				t.Fatalf("ResolveScope() class = %v, want %v", scope.Class, tc.wantClass)
 			}
-			if tc.wantClass == model.ClientEgressGateway && scope.GatewayKey != tc.wantKey {
+			if tc.wantClass == model.ClientAgentioEgress && scope.GatewayKey != tc.wantKey {
 				t.Fatalf("ResolveScope() gateway key = %q, want %q", scope.GatewayKey, tc.wantKey)
 			}
 			if tc.wantClass == model.ClientDedicatedZTunnel && scope.WorkloadUID != tc.wantKey {

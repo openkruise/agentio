@@ -600,7 +600,7 @@ func gatewayResourceOfType(t testing.TB, typeURL, gatewayKey, xdsName, payload s
 
 func gatewayScope() model.ClientScope {
 	return model.ClientScope{
-		Class:       model.ClientEgressGateway,
+		Class:       model.ClientAgentioEgress,
 		WorkloadUID: "gw",
 		Source:      model.SourceRef{Registry: "kubernetes/test", Key: "pod"},
 		Principal:   model.MustServiceAccountPrincipal("demo", "egress"),
@@ -988,7 +988,7 @@ func testResourceValue(resource model.Resource) *anypb.Any {
 	if resource.Value != nil {
 		return resource.Value
 	}
-	encoded, err := resource.Generate(model.ClientScope{Class: model.ClientEgressGateway}, resource.Key.TypeURL)
+	encoded, err := resource.Generate(model.ClientScope{Class: model.ClientAgentioEgress}, resource.Key.TypeURL)
 	if err != nil {
 		panic(err)
 	}

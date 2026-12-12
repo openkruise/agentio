@@ -50,15 +50,13 @@ func TestAgentioEgressReceivesExtProcEDSAndEmptyUpdate(t *testing.T) {
 				Serving:    true,
 			},
 		},
-		DiscoveryAddress: "agentiod:15012",
-		TrustDomain:      "cluster.local",
+		TrustDomain: "cluster.local",
 	}
 	resources, err := networking.Build(inputs)
 	if err != nil {
 		t.Fatal(err)
 	}
 	scope := gatewayScope()
-	scope.Class = model.ClientAgentioEgress
 	server := newTestServer(t, scope, resources, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

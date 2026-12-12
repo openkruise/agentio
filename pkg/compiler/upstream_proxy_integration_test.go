@@ -922,7 +922,6 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 				EgressAuthorization: gatewayACL,
 				Gateway:             model.Gateway{Namespace: "ns", Name: "egress", Config: gatewayConfig},
 				AdditionalExtProcs:  additional,
-				DiscoveryAddress:    "unused:15012",
 				TrustDomain:         "cluster.local",
 				UpstreamTrustBundle: originTrust,
 				ProxyTrustBundle:    proxyTrust,

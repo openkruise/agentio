@@ -45,7 +45,7 @@ func buildGraph(inputs Inputs, failures *failureRecorder, builder krt.OptionsBui
 	policies := newPolicyCollections(inputs, configuration, trafficPolicyInputs, failures, collectionOptions, builder)
 
 	compiledSandboxes := newCompiledSandboxes(inputs, failures, collectionOptions)
-	selectedWorkloadPolicies := newWorkloadPolicies(inputs, policies, compiledSandboxes, failures, collectionOptions)
+	selectedWorkloadPolicies := newWorkloadPolicies(inputs, policies, failures, collectionOptions)
 
 	workloadResources := newWorkloadResources(
 		inputs,

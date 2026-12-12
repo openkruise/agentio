@@ -30,35 +30,15 @@ import (
 	workloadv1 "github.com/openkruise/agentio/api/workload/v1"
 	"github.com/openkruise/agentio/internal/testutil"
 	"github.com/openkruise/agentio/pkg/model"
-	"github.com/openkruise/agentio/pkg/policy"
 )
 
-func TestSecurityProfileTLSActionsReachWorkloadAndSandbox(t *testing.T) {
+func TestTLSActionsReachSharedAndInlineSecurityProfiles(t *testing.T) {
 	fixture := newIncrementalFixture(t)
-	workload := testWorkload("demo", "client", "10.1.0.1")
-	fixture.workloads.ConditionalUpdateObject(workload)
 	profile := model.SecurityProfile{Name: "tls", Namespace: "demo"}
 	sandbox := model.Sandbox{UID: "inline-tls", Namespace: "demo"}
 	await := func(want *securityv1.SNIPolicy) {
 		t.Helper()
-		wantLegacy := policy.LegacySNIPolicy(want)
 		testutil.Eventually(t, func() bool {
-			resource, found := currentSnapshot(
-				t,
-				fixture.compiler,
-			).Get(model.ResourceKey{TypeURL: model.AddressType, Name: workload.UID})
-			if !found {
-				return false
-			}
-			address := new(workloadv1.Address)
-			if err := resourceValue(t, resource).UnmarshalTo(address); err != nil {
-				t.Fatal(err)
-			}
-			got := new(extensionsv1.SniTrafficPolicy)
-			compatibilityExtension(t, address.GetWorkload(), "sni-traffic-policy", got)
-			if !proto.Equal(got, wantLegacy) {
-				return false
-			}
 			body, found := currentSnapshot(
 				t,
 				fixture.compiler,
@@ -77,19 +57,8 @@ func TestSecurityProfileTLSActionsReachWorkloadAndSandbox(t *testing.T) {
 			if manifest == nil {
 				return false
 			}
-			if !proto.Equal(inlineProfileAt(t, manifest).GetSniPolicy(), want) {
-				return false
-			}
-			for _, extension := range manifest.Extensions {
-				if extension.MessageIs(got) {
-					if err := extension.UnmarshalTo(got); err != nil {
-						t.Fatal(err)
-					}
-					return proto.Equal(got, wantLegacy)
-				}
-			}
-			return false
-		}, "TLS action and original ports reach both xDS extensions")
+			return len(manifest.Extensions) == 1 && proto.Equal(inlineProfileAt(t, manifest).GetSniPolicy(), want)
+		}, "TLS actions and original ports reach shared and inline SecurityProfiles")
 	}
 	for _, tc := range []struct {
 		action agentsv1alpha1.TLSActionType
@@ -324,7 +293,7 @@ func TestSandboxSecurityProfileInline(t *testing.T) {
 		"Sandbox deletion")
 }
 
-func TestSecurityProfileBindingDrivesSNIProjection(t *testing.T) {
+func TestSecurityProfileBindingsFollowAcceptedSNIRules(t *testing.T) {
 	fixture := newIncrementalFixture(t, func(inputs *Inputs) {
 		inputs.SandboxMode = false
 	})
@@ -374,11 +343,22 @@ func TestSecurityProfileBindingDrivesSNIProjection(t *testing.T) {
 			if err := resourceValue(t, resource).UnmarshalTo(address); err != nil {
 				t.Fatal(err)
 			}
-			sni := &extensionsv1.SniTrafficPolicy{}
-			compatibilityExtension(t, address.GetWorkload(), "sni-traffic-policy", sni)
 			var gotHosts []string
-			for _, rule := range sni.Rules {
-				gotHosts = append(gotHosts, rule.GetMatch().GetSni()...)
+			for _, name := range names {
+				resource, ok := currentSnapshot(
+					t,
+					fixture.compiler,
+				).Get(model.ResourceKey{TypeURL: model.SecurityProfileType, Name: name})
+				if !ok {
+					return false
+				}
+				profile := new(securityv1.SecurityProfile)
+				if err := resource.Value.UnmarshalTo(profile); err != nil {
+					t.Fatal(err)
+				}
+				for _, rule := range profile.GetSniPolicy().GetRules() {
+					gotHosts = append(gotHosts, rule.GetMatch().GetSni()...)
+				}
 			}
 			refs := &extensionsv1.PolicyReference{}
 			foundRefs := compatibilityExtension(t, address.GetWorkload(), "security-profile-reference", refs)
@@ -386,7 +366,7 @@ func TestSecurityProfileBindingDrivesSNIProjection(t *testing.T) {
 				refs.TypeUrl == model.SecurityProfileType && slices.Equal(policyReferenceNames(refs.Resources), names)
 		}, "one ordered binding drives references and SNI")
 	}
-	// Unlike the old SNI binding, specificity does not outrank the EPE name tie-break.
+	// Workloads reference shared profiles in evaluation order.
 	both := []string{global.ResourceName(), selected.ResourceName()}
 	await(workload, both, []string{"global.example", "selected.example"})
 	await(other, []string{global.ResourceName()}, []string{"global.example"})

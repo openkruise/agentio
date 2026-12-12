@@ -17,18 +17,20 @@ package policy
 import (
 	"testing"
 
+	securityv1 "github.com/openkruise/agentio/api/security/v1"
+
 	"google.golang.org/protobuf/proto"
 
 	extensionsv1 "github.com/openkruise/agentio/api/extensions/v1"
 )
 
 func TestCompiledPolicyEqualityAndOptionalAttachment(t *testing.T) {
-	base := CompiledPolicy[*extensionsv1.SniTrafficPolicy]{
+	base := CompiledPolicy[*securityv1.SNIPolicy]{
 		Name:   "demo/allow",
-		Policy: &extensionsv1.SniTrafficPolicy{},
+		Policy: &securityv1.SNIPolicy{},
 	}
 	clone := base
-	clone.Policy = proto.Clone(base.Policy).(*extensionsv1.SniTrafficPolicy)
+	clone.Policy = proto.Clone(base.Policy).(*securityv1.SNIPolicy)
 	if !base.Equals(clone) || base.PolicyAttachment() != nil {
 		t.Fatal("equivalent unbound policies must compare equal and have no attachment")
 	}

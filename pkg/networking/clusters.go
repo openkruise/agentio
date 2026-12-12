@@ -23,8 +23,6 @@ import (
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpointv3 "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
-	dfpclusterv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/clusters/dynamic_forward_proxy/v3"
-	dfpcommonv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/common/dynamic_forward_proxy/v3"
 	internalupstreamv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/internal_upstream/v3"
 	rawbufferv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/raw_buffer/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
@@ -70,56 +68,50 @@ func (b *resourceBuilder) buildClusters(config effectiveConfig) ([]*clusterv3.Cl
 	result := []*clusterv3.Cluster{
 		b.buildInternalCluster(MainInternal),
 		b.buildInternalCluster(MainForward),
-		b.buildPassthroughCluster(),
-		b.buildForwardCluster(TLSConnectOriginate, false, true, tlsSettings),
+		b.buildPassthroughCluster(PassthroughCluster),
+		b.buildHTTPSCluster(tlsSettings),
 		b.buildTLSOriginateCluster(TLSProxyOriginate, originSocket),
 	}
-	if b.legacyGateway {
-		result = append(result, b.buildForwardCluster(HTTPDynamicForwardProxy, true, false, nil))
-	} else {
-		for _, secure := range []bool{false, true} {
-			name := UpstreamProxyHTTP
-			if secure {
-				name = UpstreamProxyHTTPS
-			}
-			cluster := b.buildPassthroughCluster()
-			cluster.Name, cluster.AltStatName = name, delimitedStatsPrefix(name)
-			if timeout := features.GatewayProxyTCPUserTimeout; timeout > 0 {
-				// Use the Linux gateway's socket constants regardless of the control plane OS.
-				cluster.UpstreamBindConfig = &corev3.BindConfig{
-					SocketOptions: []*corev3.SocketOption{{
-						Description: "TCP_USER_TIMEOUT",
-						Level:       6,  // IPPROTO_TCP
-						Name:        18, // TCP_USER_TIMEOUT
-						Value:       &corev3.SocketOption_IntValue{IntValue: timeout.Milliseconds()},
-						State:       corev3.SocketOption_STATE_PREBIND,
-					}},
-				}
-			}
-			cluster.TypedExtensionProtocolOptions = map[string]*anypb.Any{
-				httpProtocolOptionsType: proxyHTTPProtocolOptions,
-			}
-			if secure {
-				cluster.TransportSocket = b.tlsOriginateSocket(tlsSettings, b.proxyTrustBundle)
-			}
-			result = append(result, cluster)
+	for _, secure := range []bool{false, true} {
+		name := UpstreamProxyHTTP
+		if secure {
+			name = UpstreamProxyHTTPS
 		}
-		result = append(result, b.proxyTunnelCluster(originSocket))
+		cluster := b.buildPassthroughCluster(name)
+		if timeout := features.GatewayProxyTCPUserTimeout; timeout > 0 {
+			// Use the Linux gateway's socket constants regardless of the control plane OS.
+			cluster.UpstreamBindConfig = &corev3.BindConfig{
+				SocketOptions: []*corev3.SocketOption{{
+					Description: "TCP_USER_TIMEOUT",
+					Level:       6,  // IPPROTO_TCP
+					Name:        18, // TCP_USER_TIMEOUT
+					Value:       &corev3.SocketOption_IntValue{IntValue: timeout.Milliseconds()},
+					State:       corev3.SocketOption_STATE_PREBIND,
+				}},
+			}
+		}
+		cluster.TypedExtensionProtocolOptions = map[string]*anypb.Any{
+			httpProtocolOptionsType: proxyHTTPProtocolOptions,
+		}
+		if secure {
+			cluster.TransportSocket = b.tlsOriginateSocket(tlsSettings, b.proxyTrustBundle)
+		}
+		result = append(result, cluster)
 	}
+	result = append(result, b.proxyTunnelCluster(originSocket))
 	if len(config.gateway.GetTcpPassthrough()) > 0 {
 		result = append(result, b.buildInternalCluster(TCPPassthrough))
 	}
-	if !b.legacyGateway {
-		passthrough := b.buildForwardCluster(TLSPassthrough, true, false, nil)
-		passthrough.TypedExtensionProtocolOptions = nil
-		result = append(result, passthrough)
-		if len(config.gateway.GetServiceEntries()) > 0 {
-			result = append(result, b.buildTLSOriginateCluster(TLSEndpointOriginate, originSocket))
-		}
-		cluster := b.buildExtProcCluster(&configv1.ExtProcProvider{Service: "127.0.0.1", Port: 9002}, PorterCluster)
-		cluster.ClusterDiscoveryType = &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC}
-		result = append(result, cluster)
+	passthrough := b.buildPassthroughCluster(TLSPassthrough)
+	passthrough.TypedExtensionProtocolOptions = nil
+	result = append(result, passthrough)
+	if len(config.gateway.GetServiceEntries()) > 0 {
+		result = append(result, b.buildTLSOriginateCluster(TLSEndpointOriginate, originSocket))
 	}
+
+	cluster := b.buildExtProcCluster(&configv1.ExtProcProvider{Service: "127.0.0.1", Port: 9002}, PorterCluster)
+	cluster.ClusterDiscoveryType = &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC}
+	result = append(result, cluster)
 	if config.extProc != nil {
 		result = append(result, b.buildExtProcCluster(config.extProc, ExtProcCluster))
 	}
@@ -177,16 +169,16 @@ func (b *resourceBuilder) buildInternalCluster(name string) *clusterv3.Cluster {
 	}
 }
 
-func (b *resourceBuilder) buildPassthroughCluster() *clusterv3.Cluster {
+func (b *resourceBuilder) buildPassthroughCluster(name string) *clusterv3.Cluster {
 	return &clusterv3.Cluster{
-		Name:                 PassthroughCluster,
-		AltStatName:          delimitedStatsPrefix(PassthroughCluster),
+		Name:                 name,
+		AltStatName:          delimitedStatsPrefix(name),
 		ClusterDiscoveryType: &clusterv3.Cluster_Type{Type: clusterv3.Cluster_ORIGINAL_DST},
 		ConnectTimeout:       durationpb.New(features.GatewayConnectTimeout),
 		LbPolicy:             clusterv3.Cluster_CLUSTER_PROVIDED,
 		CircuitBreakers:      defaultCircuitBreakers(),
 		TypedExtensionProtocolOptions: map[string]*anypb.Any{
-			httpProtocolOptionsType: b.downstreamHTTPOptions(!b.legacyGateway),
+			httpProtocolOptionsType: b.downstreamHTTPOptions(true),
 		},
 	}
 }
@@ -197,10 +189,7 @@ func (b *resourceBuilder) buildTLSOriginateCluster(
 	name string,
 	socket *corev3.TransportSocket,
 ) *clusterv3.Cluster {
-	cluster := b.buildPassthroughCluster()
-
-	cluster.Name = name
-	cluster.AltStatName = delimitedStatsPrefix(name)
+	cluster := b.buildPassthroughCluster(name)
 	options := b.pack(&httpupstreamv3.HttpProtocolOptions{
 		CommonHttpProtocolOptions: &corev3.HttpProtocolOptions{IdleTimeout: durationpb.New(upstreamHTTPIdleTimeout)},
 		UpstreamProtocolOptions: &httpupstreamv3.HttpProtocolOptions_AutoConfig{
@@ -239,30 +228,8 @@ func (b *resourceBuilder) tlsOriginateSocket(
 	}
 }
 
-func (b *resourceBuilder) buildForwardCluster(
-	name string,
-	allowInsecure, originateTLS bool,
-	settings *configv1.UpstreamTlsSettings,
-) *clusterv3.Cluster {
-	cluster := b.buildPassthroughCluster()
-	cluster.Name = name
-	cluster.AltStatName = delimitedStatsPrefix(name)
-	if b.legacyGateway {
-		typed := b.pack(&dfpclusterv3.ClusterConfig{
-			ClusterImplementationSpecifier: &dfpclusterv3.ClusterConfig_DnsCacheConfig{
-				DnsCacheConfig: b.dnsCacheConfig(),
-			},
-			AllowInsecureClusterOptions: allowInsecure,
-		})
-		cluster.ClusterDiscoveryType = &clusterv3.Cluster_ClusterType{ClusterType: &clusterv3.Cluster_CustomClusterType{
-			Name:        "envoy.clusters.dynamic_forward_proxy",
-			TypedConfig: typed,
-		}}
-	}
-
-	if !originateTLS {
-		return cluster
-	}
+func (b *resourceBuilder) buildHTTPSCluster(settings *configv1.UpstreamTlsSettings) *clusterv3.Cluster {
+	cluster := b.buildPassthroughCluster(TLSConnectOriginate)
 	opts := b.pack(&httpupstreamv3.HttpProtocolOptions{
 		CommonHttpProtocolOptions: &corev3.HttpProtocolOptions{IdleTimeout: durationpb.New(upstreamHTTPIdleTimeout)},
 		UpstreamHttpProtocolOptions: &corev3.UpstreamHttpProtocolOptions{
@@ -271,7 +238,7 @@ func (b *resourceBuilder) buildForwardCluster(
 		},
 		UpstreamProtocolOptions: &httpupstreamv3.HttpProtocolOptions_AutoConfig{
 			AutoConfig: &httpupstreamv3.HttpProtocolOptions_AutoHttpConfig{
-				HttpProtocolOptions:  &corev3.Http1ProtocolOptions{EnableTrailers: !b.legacyGateway},
+				HttpProtocolOptions:  &corev3.Http1ProtocolOptions{EnableTrailers: true},
 				Http2ProtocolOptions: &corev3.Http2ProtocolOptions{},
 			},
 		},
@@ -426,30 +393,6 @@ func (b *resourceBuilder) buildExtProcCluster(provider *configv1.ExtProcProvider
 		}
 	}
 	return cluster
-}
-
-func (b *resourceBuilder) dnsCacheConfig() *dfpcommonv3.DnsCacheConfig {
-	config := &dfpcommonv3.DnsCacheConfig{
-		Name:            DNSCacheName,
-		DnsLookupFamily: clusterv3.Cluster_V4_ONLY,
-		MaxHosts:        wrapperspb.UInt32(16384),
-		DnsCacheCircuitBreaker: &dfpcommonv3.DnsCacheCircuitBreakers{
-			MaxPendingRequests: wrapperspb.UInt32(4096),
-		},
-		HostTtl: durationpb.New(2 * time.Minute),
-	}
-	if settings := b.dnsCacheSettings; settings != nil {
-		if settings.MaxHosts != nil {
-			config.MaxHosts = wrapperspb.UInt32(settings.GetMaxHosts())
-		}
-		if settings.MaxPendingRequests != nil {
-			config.DnsCacheCircuitBreaker = &dfpcommonv3.DnsCacheCircuitBreakers{
-				MaxPendingRequests: wrapperspb.UInt32(settings.GetMaxPendingRequests()),
-			}
-		}
-	}
-
-	return config
 }
 
 func defaultCircuitBreakers() *clusterv3.CircuitBreakers {

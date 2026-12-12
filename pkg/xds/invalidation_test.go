@@ -52,14 +52,16 @@ func TestDemandObservesIntermediatePublication(t *testing.T) {
 				if transient {
 					initial = dependencies
 				}
-				server := newTestServer(t, gatewayScope(), initial, nil)
+				scope := gatewayScope()
+				name := "a"
+				if typeURL == model.AddressType {
+					scope = ztunnelScope()
+					name = "*"
+				}
+				server := newTestServer(t, scope, initial, nil)
 				stream := newFakeStream(t.Context(), 1)
 				subscription := server.resources.Subscribe(t.Context(), model.ClientScope{})
 				watches := map[string]*watchState{}
-				name := "a"
-				if typeURL == model.AddressType {
-					name = "*"
-				}
 				request := func() {
 					t.Helper()
 					if err := server.server.handleRequest(

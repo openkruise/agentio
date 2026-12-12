@@ -35,125 +35,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prometheus/common/expfmt"
-	prommodel "github.com/prometheus/common/model"
 	"google.golang.org/protobuf/encoding/protojson"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
-	"github.com/openkruise/agentio/pkg/model"
-	"github.com/openkruise/agentio/pkg/networking/telemetry"
 )
-
-// Run this with a legacy Istio proxy that supplies the istio.stats extension.
-func TestLegacyEnvoyHTTPMetrics(t *testing.T) {
-	binary := os.Getenv("AGENTIO_TEST_LEGACY_ENVOY_BINARY")
-	if binary == "" {
-		t.Skip("set AGENTIO_TEST_LEGACY_ENVOY_BINARY to an Istio Envoy binary")
-	}
-	output, err := telemetry.Build(telemetry.Inputs{
-		Gateway:       model.Gateway{Namespace: "test", Name: "egress", Config: &configv1.EgressGateway{}},
-		RootNamespace: "test",
-		LegacyGateway: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	filter, err := protojson.Marshal(output.HTTPMetrics)
-	if err != nil {
-		t.Fatal(err)
-	}
-	business, admin := runCompatibilityEnvoy(t, binary, fmt.Sprintf(`{
-      "stats_flush_on_admin":true,
-      "static_resources":{"listeners":[{
-        "name":"business","address":{"socket_address":{"address":"127.0.0.1","port_value":0}},
-        "filter_chains":[{"filters":[{"name":"envoy.filters.network.http_connection_manager","typed_config":{
-          "@type":"type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
-          "stat_prefix":"test","route_config":{"name":"test","virtual_hosts":[{"name":"all","domains":["*"],"routes":[
-            {"match":{"path":"/ok"},"direct_response":{"status":200}},
-            {"match":{"path":"/error"},"direct_response":{"status":503}}
-          ]}]},"http_filters":[%s,{"name":"envoy.filters.http.router","typed_config":{"@type":"type.googleapis.com/envoy.extensions.filters.http.router.v3.Router"}}]
-        }}]}]
-      }]},"admin":{"address":{"socket_address":{"address":"127.0.0.1","port_value":0}}}
-    }`, filter))
-	client := &http.Client{Timeout: 2 * time.Second}
-	defer client.CloseIdleConnections()
-	for _, tc := range []struct {
-		path   string
-		status int
-	}{{"/ok", 200}, {"/error", 503}, {"/missing", 404}} {
-		for range 3 {
-			r, err := client.Get("http://" + business + tc.path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := r.Body.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if r.StatusCode != tc.status {
-				t.Fatalf("%s: %d", tc.path, r.StatusCode)
-			}
-		}
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		r, err := client.Get("http://" + admin + "/stats/prometheus")
-		if err != nil {
-			t.Fatal(err)
-		}
-		parser := expfmt.NewTextParser(prommodel.UTF8Validation)
-		families, err := parser.TextToMetricFamilies(r.Body)
-		if err := r.Body.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		counts := map[string]float64{}
-		durations := map[string]uint64{}
-		for name, family := range families {
-			if !strings.HasPrefix(name, "istio_") || name == "istio_build" {
-				continue
-			}
-			if name != "istio_requests_total" && name != "istio_request_duration_milliseconds" {
-				t.Fatalf("unexpected metric family %s", name)
-			}
-			for _, metric := range family.Metric {
-				labels := map[string]string{}
-				for _, label := range metric.Label {
-					labels[label.GetName()] = label.GetValue()
-				}
-				if len(labels) != 2 || labels["response_code"] == "" || labels["response_flags"] == "" {
-					t.Fatalf("unexpected labels: %v", labels)
-				}
-				wantFlag := "-"
-				if labels["response_code"] == "404" {
-					wantFlag = "NR"
-				}
-				if labels["response_flags"] != wantFlag {
-					t.Fatal(labels)
-				}
-				if name == "istio_requests_total" {
-					counts[labels["response_code"]] += metric.GetCounter().GetValue()
-				} else {
-					durations[labels["response_code"]] += metric.GetHistogram().GetSampleCount()
-					if len(metric.GetHistogram().GetBucket()) == 0 {
-						t.Fatal("missing duration buckets")
-					}
-				}
-			}
-		}
-		if counts["200"] == 3 && counts["503"] == 3 && counts["404"] == 3 && durations["200"] == 3 &&
-			durations["503"] == 3 &&
-			durations["404"] == 3 {
-			t.Logf("legacy gateway metrics: requests=%v duration_counts=%v; exactly two dimensions", counts, durations)
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("requests=%v durations=%v", counts, durations)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-}
 
 func TestEnvoyStaticSNIOverlap(t *testing.T) {
 	binary := os.Getenv("AGENTIO_TEST_ENVOY_BINARY")
@@ -187,7 +72,7 @@ func TestEnvoyStaticSNIOverlap(t *testing.T) {
 	for _, mode := range []string{"static", "native", "wildcard"} {
 		t.Run(mode, func(t *testing.T) {
 			// Exercise the production terminate subtree without a CONNECT policy producer.
-			b := &resourceBuilder{legacyGateway: true}
+			b := &resourceBuilder{}
 			matcher := b.staticSNIMatcher(&configv1.TlsTerminationConfig{
 				IncludeHosts: []string{
 					"same.test",
@@ -201,7 +86,6 @@ func TestEnvoyStaticSNIOverlap(t *testing.T) {
 				ExcludeHosts: []string{"same.test", "same.test", "*.overlap.test", "*.overlap.test"},
 			}, forwardTLSChain)
 			if mode != "static" {
-				b.legacyGateway = false
 				excluded := []string{"same.test", "SAME.test.", "*.overlap.test", "*.OVERLAP.test."}
 				if mode == "wildcard" {
 					excluded = []string{"*"}
@@ -285,7 +169,6 @@ func TestEnvoyStaticSNIOverlap(t *testing.T) {
 
 }
 
-// Both tests exercise production-generated extensions in a minimal real Envoy bootstrap.
 func runCompatibilityEnvoy(t *testing.T, binary, config string) (string, string) {
 	t.Helper()
 	directory := t.TempDir()

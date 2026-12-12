@@ -33,11 +33,10 @@ type ServiceTarget struct {
 
 // EndpointBinding keeps an EDS publication identity with its accepted Service target.
 type EndpointBinding struct {
-	Key           model.ResourceKey
-	XDSName       string
-	GatewayOwner  string
-	AgentioEgress bool
-	Target        ServiceTarget
+	Key          model.ResourceKey
+	XDSName      string
+	GatewayOwner string
+	Target       ServiceTarget
 }
 
 // BuildResource resolves current endpoints without recompiling the owning gateway.
@@ -48,8 +47,7 @@ func (b EndpointBinding) BuildResource(services []model.Service, endpoints []mod
 		return model.Resource{}, err
 	}
 	return model.NewResource(b.Key, b.XDSName, model.Prebuilt(value), nil, model.ResourceFacts{
-		GatewayOwner:  b.GatewayOwner,
-		AgentioEgress: b.AgentioEgress,
+		GatewayOwner: b.GatewayOwner,
 	})
 }
 

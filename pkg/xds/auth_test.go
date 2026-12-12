@@ -83,10 +83,10 @@ func TestScopeAllowsGatewayOwnedResources(t *testing.T) {
 		owner   string
 		allowed bool
 	}{
-		{name: "own gateway", scope: model.ClientScope{Class: model.ClientEgressGateway, GatewayKey: "demo/egress"}, owner: "demo/egress", allowed: true},
-		{name: "other gateway", scope: model.ClientScope{Class: model.ClientEgressGateway, GatewayKey: "demo/other"}, owner: "demo/egress"},
-		{name: "unowned resource", scope: model.ClientScope{Class: model.ClientEgressGateway, GatewayKey: "demo/egress"}},
-		{name: "empty gateway key", scope: model.ClientScope{Class: model.ClientEgressGateway}},
+		{name: "own gateway", scope: model.ClientScope{Class: model.ClientAgentioEgress, GatewayKey: "demo/egress"}, owner: "demo/egress", allowed: true},
+		{name: "other gateway", scope: model.ClientScope{Class: model.ClientAgentioEgress, GatewayKey: "demo/other"}, owner: "demo/egress"},
+		{name: "unowned resource", scope: model.ClientScope{Class: model.ClientAgentioEgress, GatewayKey: "demo/egress"}},
+		{name: "empty gateway key", scope: model.ClientScope{Class: model.ClientAgentioEgress}},
 		{name: "dedicated client", scope: model.ClientScope{Class: model.ClientDedicatedZTunnel, GatewayKey: "demo/egress"}, owner: "demo/egress"},
 		{name: "shared client", scope: model.ClientScope{Class: model.ClientSharedZTunnel, GatewayKey: "demo/egress"}, owner: "demo/egress"},
 	} {
@@ -107,10 +107,17 @@ func TestScopeAllowsGatewayOwnedResources(t *testing.T) {
 	}
 }
 
-func TestStandaloneSNIPolicyTypeIsUnknown(t *testing.T) {
-	for _, class := range []model.ClientClass{model.ClientDedicatedZTunnel, model.ClientSharedZTunnel, model.ClientEgressGateway} {
-		if known, allowed := typeAccess(class, model.SniTrafficPolicyType); known || allowed {
-			t.Fatalf("standalone SNI type access for %v = (%v, %v), want unknown and denied", class, known, allowed)
+func TestLegacyGatewayTypesAreUnknown(t *testing.T) {
+	for _, typ := range []string{
+		"type.googleapis.com/agentio.extensions.SniTrafficPolicy",
+		"type.googleapis.com/istio.mesh.v1alpha1.ProxyConfig",
+	} {
+		for _, class := range []model.ClientClass{
+			model.ClientDedicatedZTunnel, model.ClientSharedZTunnel, model.ClientAgentioEgress, model.ClientEPE,
+		} {
+			if known, allowed := typeAccess(class, typ); known || allowed {
+				t.Fatalf("%s access to %s: known=%v allowed=%v", class, typ, known, allowed)
+			}
 		}
 	}
 }
@@ -126,7 +133,7 @@ func TestEPETypeAccess(t *testing.T) {
 	}
 }
 
-func TestWorkloadTypeIsGatewayOnly(t *testing.T) {
+func TestGatewayCanSubscribeToWorkloadButZTunnelCannot(t *testing.T) {
 	for _, class := range []model.ClientClass{
 		model.ClientSharedZTunnel,
 		model.ClientDedicatedZTunnel,
@@ -135,7 +142,7 @@ func TestWorkloadTypeIsGatewayOnly(t *testing.T) {
 			t.Errorf("typeAccess(%q, WorkloadType) must be known and denied", class)
 		}
 	}
-	if known, allowed := typeAccess(model.ClientEgressGateway, model.WorkloadType); !known || !allowed {
+	if known, allowed := typeAccess(model.ClientAgentioEgress, model.WorkloadType); !known || !allowed {
 		t.Fatal("egress gateway cannot subscribe WorkloadType")
 	}
 }

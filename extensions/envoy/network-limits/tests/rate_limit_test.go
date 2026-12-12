@@ -42,9 +42,8 @@ func TestEnvoyGeneratedConnectRateLimit(t *testing.T) {
       ]
     }}`), settings))
 	resources, err := networking.Build(networking.Inputs{
-		Gateway:          model.Gateway{Namespace: "agentio-system", Name: "egress", Config: settings},
-		DiscoveryAddress: "agentiod:15012",
-		TrustDomain:      "cluster.local",
+		Gateway:     model.Gateway{Namespace: "agentio-system", Name: "egress", Config: settings},
+		TrustDomain: "cluster.local",
 	})
 	must(t, err)
 	var rateFilter object

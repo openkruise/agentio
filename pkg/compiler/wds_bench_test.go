@@ -25,7 +25,7 @@ import (
 
 func BenchmarkBuildWDSAddress(b *testing.B) {
 	for _, count := range []int{0, 40, 160, 640} {
-		b.Run(fmt.Sprintf("rules=%d", count), func(b *testing.B) {
+		b.Run(fmt.Sprintf("references=%d", count), func(b *testing.B) {
 			input := benchmarkWDSProjection(count)
 			b.ReportAllocs()
 			for b.Loop() {
@@ -38,10 +38,10 @@ func BenchmarkBuildWDSAddress(b *testing.B) {
 }
 
 func BenchmarkWDSResourceLifecycle(b *testing.B) {
-	for _, rules := range []int{0, 40, 160, 640} {
-		input := benchmarkWDSProjection(rules)
+	for _, references := range []int{0, 40, 160, 640} {
+		input := benchmarkWDSProjection(references)
 		for _, clients := range []int{1, 10, 100} {
-			b.Run(fmt.Sprintf("rules=%d/clients=%d", rules, clients), func(b *testing.B) {
+			b.Run(fmt.Sprintf("references=%d/clients=%d", references, clients), func(b *testing.B) {
 				scopes := make([]model.ClientScope, clients)
 				for index := range scopes {
 					scopes[index] = model.ClientScope{Class: model.ClientAgentioEgress, WorkloadUID: fmt.Sprint(index)}
@@ -64,10 +64,10 @@ func BenchmarkWDSResourceLifecycle(b *testing.B) {
 }
 
 func BenchmarkWDSResourceRetention(b *testing.B) {
-	for _, rules := range []int{0, 40, 160, 640} {
-		input := benchmarkWDSProjection(rules)
+	for _, references := range []int{0, 40, 160, 640} {
+		input := benchmarkWDSProjection(references)
 		for _, formats := range []int{0, 1, 2} {
-			b.Run(fmt.Sprintf("rules=%d/formats=%d", rules, formats), func(b *testing.B) {
+			b.Run(fmt.Sprintf("references=%d/formats=%d", references, formats), func(b *testing.B) {
 				const count = 2000
 				runtime.GC()
 				var before, after runtime.MemStats
@@ -82,7 +82,7 @@ func BenchmarkWDSResourceRetention(b *testing.B) {
 						for format := range formats {
 							scope := model.ClientScope{Class: model.ClientAgentioEgress}
 							if format == 1 {
-								scope.Class = model.ClientEgressGateway
+								scope.Class = model.ClientSharedZTunnel
 							}
 							if _, err := resource.Encode(scope, model.WorkloadType); err != nil {
 								b.Fatal(err)
@@ -101,16 +101,16 @@ func BenchmarkWDSResourceRetention(b *testing.B) {
 	}
 }
 
-func benchmarkWDSProjection(rules int) wdsProjection {
+func benchmarkWDSProjection(references int) wdsProjection {
 	input := wdsProjection{Workload: projectionTestWorkload()}
-	if rules > 0 {
-		input.SNIPolicy = &extensionsv1.SniTrafficPolicy{}
-		for index := range rules {
-			input.SNIPolicy.Rules = append(input.SNIPolicy.Rules, &extensionsv1.SniRule{
-				Match:  &extensionsv1.SniMatch{Sni: []string{fmt.Sprintf("api-%03d.example.com", index)}},
-				Action: extensionsv1.SniAction_SNI_ACTION_PASSTHROUGH,
-			})
-		}
+	for index := range references {
+		input.SecurityProfileReferences = append(
+			input.SecurityProfileReferences,
+			&extensionsv1.PolicyResourceReference{
+				Name: fmt.Sprintf("namespaced/demo/profile-%03d", index),
+				Uid:  fmt.Sprint(index),
+			},
+		)
 	}
 	return input
 }

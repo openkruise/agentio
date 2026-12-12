@@ -18,11 +18,12 @@ import (
 	"strings"
 	"testing"
 
+	securityv1 "github.com/openkruise/agentio/api/security/v1"
+
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 	"google.golang.org/protobuf/proto"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/pkg/model"
 )
 

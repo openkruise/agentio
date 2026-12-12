@@ -30,7 +30,6 @@ import (
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
-	meshv1alpha1 "istio.io/api/mesh/v1alpha1"
 
 	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/model"
@@ -40,30 +39,26 @@ import (
 
 // Gateway resource names identify the listeners, routes and clusters emitted below.
 const (
-	ConnectTerminate   = "connect_terminate"
-	MainInternal       = "main_internal"
-	MainForward        = "main_forward"
-	TCPPassthrough     = "tcp_passthrough"
-	PassthroughCluster = "PassthroughCluster"
-	HTTPForwardProxy   = "http_forward_proxy"
-	// HTTPDynamicForwardProxy is the legacy proxyv2 cluster and route name.
-	HTTPDynamicForwardProxy = "http_dynamic_forward_proxy"
-	TLSConnectOriginate     = "tls_connect_originate"
-	TLSProxyOriginate       = "tls_proxy_originate"
-	TLSEndpointOriginate    = "tls_endpoint_originate"
-	TLSPassthrough          = "tls_passthrough"
-	ExtProcCluster          = "sandbox-ext-proc"
-	PorterCluster           = "agentio-porter"
-	DNSCacheName            = "agentio_dns_cache"
-	UpstreamProxyHTTP       = "agentio.proxy.http"
-	UpstreamProxyHTTPS      = "agentio.proxy.https"
+	ConnectTerminate     = "connect_terminate"
+	MainInternal         = "main_internal"
+	MainForward          = "main_forward"
+	TCPPassthrough       = "tcp_passthrough"
+	PassthroughCluster   = "PassthroughCluster"
+	HTTPForwardProxy     = "http_forward_proxy"
+	TLSConnectOriginate  = "tls_connect_originate"
+	TLSProxyOriginate    = "tls_proxy_originate"
+	TLSEndpointOriginate = "tls_endpoint_originate"
+	TLSPassthrough       = "tls_passthrough"
+	ExtProcCluster       = "sandbox-ext-proc"
+	PorterCluster        = "agentio-porter"
+	DNSCacheName         = "agentio_dns_cache"
+	UpstreamProxyHTTP    = "agentio.proxy.http"
+	UpstreamProxyHTTPS   = "agentio.proxy.https"
 )
 
 type Inputs struct {
 	// ProxyTrustBundle contains the CA PEM used for SecurityProfile HTTPS proxy connections.
-	ProxyTrustBundle string
-	// LegacyGateway preserves the Istio-derived proxy wire contract during rolling upgrades.
-	LegacyGateway              bool
+	ProxyTrustBundle           string
 	Gateway                    model.Gateway
 	GlobalExtProc              *configv1.ExtProcProvider
 	AdditionalExtProcs         []*configv1.ExtProcProvider
@@ -77,10 +72,9 @@ type Inputs struct {
 	TelemetryClusterID         string
 	Telemetry                  []model.Telemetry
 	TelemetryProviderOverrides *model.TelemetryProviderOverrides
-	DiscoveryAddress           string
 	TrustDomain                string
 	// UpstreamTrustBundle contains validated public and additional upstream CA PEM.
-	// Direct builders without a bundle use the legacy gateway-local CA file.
+	// Direct builders without a bundle use the gateway-local CA file.
 	UpstreamTrustBundle string
 }
 
@@ -129,23 +123,8 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 	if err := inputs.EgressAuthorization.Validate(); err != nil {
 		return nil, err
 	}
-	if inputs.LegacyGateway && len(inputs.EgressAuthorization.GetDeniedCidrs()) > 0 {
-		return nil, fmt.Errorf("egressAuthorization.deniedCIDRs is not supported in legacy gateway mode")
-	}
 	if err := inputs.Gateway.ValidateForUse(); err != nil {
 		return nil, err
-	}
-	if features.GatewayNetworkLimits && inputs.LegacyGateway && inputs.Gateway.Config.GetBandwidthLimit() != nil {
-		return nil, fmt.Errorf("bandwidthLimit requires the community gateway image; legacy proxyv2 is unsupported")
-	}
-	if features.GatewayNetworkLimits && inputs.LegacyGateway &&
-		inputs.Gateway.Config.GetConnectConcurrencyLimit() != nil {
-		return nil, fmt.Errorf(
-			"connectConcurrencyLimit requires the community gateway image; legacy proxyv2 is unsupported",
-		)
-	}
-	if inputs.DiscoveryAddress == "" {
-		return nil, fmt.Errorf("discovery address is required")
 	}
 	if inputs.TrustDomain == "" {
 		return nil, fmt.Errorf("trust domain is required")
@@ -177,7 +156,6 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 		inputs.Gateway.Config.GetAccessLogFormat() != nil {
 		effective.telemetry, err = telemetry.Build(telemetry.Inputs{
 			Gateway:           inputs.Gateway,
-			LegacyGateway:     inputs.LegacyGateway,
 			RootNamespace:     inputs.TelemetryRootNamespace,
 			ClusterID:         inputs.TelemetryClusterID,
 			Telemetry:         inputs.Telemetry,
@@ -189,7 +167,6 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 	}
 	b := &resourceBuilder{
 		proxyTrustBundle:    inputs.ProxyTrustBundle,
-		legacyGateway:       inputs.LegacyGateway,
 		upstreamTrustBundle: inputs.UpstreamTrustBundle,
 		egressAuthorization: inputs.EgressAuthorization,
 		dnsCacheSettings:    inputs.Gateway.Config.GetDnsCache(),
@@ -207,14 +184,11 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 	if err != nil {
 		return nil, err
 	}
-	extensionConfigurations := b.extensions
-	if !inputs.LegacyGateway {
-		extension, err := b.bodyProcessingExtension(inputs.BodyProcessing)
-		if err != nil {
-			return nil, fmt.Errorf("build body processing extension: %w", err)
-		}
-		extensionConfigurations = append(extensionConfigurations, extension)
+	extension, err := b.bodyProcessingExtension(inputs.BodyProcessing)
+	if err != nil {
+		return nil, fmt.Errorf("build body processing extension: %w", err)
 	}
+	extensionConfigurations := append(b.extensions, extension)
 	if len(inputs.GatewayPatches) > 0 {
 		patches := envoyfilterpatch.NewPatchSet(inputs.GatewayPatches)
 		clusters, err = envoyfilterpatch.ApplyClusters(patches, clusters)
@@ -225,7 +199,7 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 		// Keep its position during patching so they cannot replace the SNI policy.
 		deadlineSlot := &listenerv3.ListenerFilter{Name: "envoy.filters.listener.dynamic_modules"}
 		for _, l := range listeners {
-			if !features.GatewayNetworkLimits && !inputs.LegacyGateway && l.Name == MainInternal {
+			if !features.GatewayNetworkLimits && l.Name == MainInternal {
 				l.ListenerFilters = slices.Insert(l.ListenerFilters, 1, deadlineSlot)
 			}
 		}
@@ -234,7 +208,7 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 			return nil, fmt.Errorf("apply EnvoyFilter listener patches: %w", err)
 		}
 		for _, l := range listeners {
-			if !features.GatewayNetworkLimits && !inputs.LegacyGateway && l.Name == MainInternal {
+			if !features.GatewayNetworkLimits && l.Name == MainInternal {
 				l.ListenerFilters = slices.DeleteFunc(l.ListenerFilters, func(f *listenerv3.ListenerFilter) bool {
 					return proto.Equal(f, deadlineSlot)
 				})
@@ -262,9 +236,6 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 		resources = append(resources, resource)
 	}
 	resourcePrefix := inputs.Gateway.ResourceName() + "|"
-	if !inputs.LegacyGateway {
-		resourcePrefix += "agentio-egress|"
-	}
 	var bindings []EndpointBinding
 	for i, provider := range append([]*configv1.ExtProcProvider{effective.extProc}, effective.additionalExtProcs...) {
 		if provider.GetServiceRef() == nil {
@@ -289,11 +260,10 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 			Port:      port,
 		}
 		bindings = append(bindings, EndpointBinding{
-			Key:           model.ResourceKey{TypeURL: model.EndpointType, Name: resourcePrefix + name},
-			XDSName:       name,
-			GatewayOwner:  inputs.Gateway.ResourceName(),
-			AgentioEgress: !inputs.LegacyGateway,
-			Target:        target,
+			Key:          model.ResourceKey{TypeURL: model.EndpointType, Name: resourcePrefix + name},
+			XDSName:      name,
+			GatewayOwner: inputs.Gateway.ResourceName(),
+			Target:       target,
 		})
 	}
 	for _, message := range routes {
@@ -316,25 +286,6 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 			return nil, err
 		}
 		resources = append(resources, resource)
-	}
-	if inputs.LegacyGateway {
-		resource, err := scopedResource(
-			inputs.Gateway,
-			model.ProxyConfigType,
-			"agentio-proxy",
-			&meshv1alpha1.ProxyConfig{DiscoveryAddress: inputs.DiscoveryAddress},
-		)
-		if err != nil {
-			return nil, err
-		}
-		resources = append(resources, resource)
-	} else {
-		// Same Envoy names, separate cache keys and selection facts. A mixed
-		// rollout must never replace the other proxy's resource graph.
-		for i := range resources {
-			resources[i].Key.Name = resourcePrefix + resources[i].XDSName
-			resources[i].Facts.AgentioEgress = true
-		}
 	}
 	return &GatewayCompilation{StaticResources: resources, EndpointBindings: bindings}, nil
 }
@@ -401,11 +352,4 @@ func scopedResource(gateway model.Gateway, typeURL, name string, message proto.M
 // AdditionalExtProcName is the Envoy filter and cluster name of a named processor.
 func AdditionalExtProcName(provider *configv1.ExtProcProvider) string {
 	return "agentio.additional-ext-proc." + provider.GetName()
-}
-
-func (b *resourceBuilder) httpForwardName() string {
-	if b.legacyGateway {
-		return HTTPDynamicForwardProxy
-	}
-	return HTTPForwardProxy
 }
