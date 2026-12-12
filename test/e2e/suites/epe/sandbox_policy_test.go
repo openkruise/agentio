@@ -159,7 +159,13 @@ func TestSandboxInlinePolicyLifecycle(t *testing.T) {
 	check("Hostname=", http.StatusOK)
 	f.rules(t, caller, sandboxHTTPRules("sandbox-v1", 451))
 	check("sandbox-v1", 451)
-	f.rules(t, caller, sandboxHTTPRules("sandbox-v2", 452))
+	f.rules(t, caller, `- name: block
+  match:
+    - domains: ["*"]
+      paths: [{type: Exact, value: /sandbox-block}]
+  actions:
+    block: {statusCode: 452, body: sandbox-v2}
+`)
 	check("sandbox-v2", 452)
 	f.staleProfiles(t, 0)
 	// Both publishers must observe the invalid update before checking retained rules.
@@ -234,6 +240,32 @@ func TestSandboxE2BNetwork(t *testing.T) {
 			reply := f.check(t, caller, id, path, true, http.StatusOK, "RequestHeader=X-Sandbox-Policy:e2b-https")
 			verifyMITM(t, reply)
 		}
+	}) {
+		return
+	}
+	if !t.Run("YAML native and E2B policies", func(t *testing.T) {
+		f.annotations(t, caller, map[string]any{
+			"agents.kruise.io/security-profile": `rules:
+  - name: native-block
+    match:
+      - domains: ["*"]
+        schemes: [http]
+        paths: [{type: Exact, value: /sandbox-block}]
+    actions:
+      block: {statusCode: 451, body: yaml-block}
+`,
+			"agents.kruise.io/e2b-network": fmt.Sprintf(`allowInternetAccess: false
+network:
+  allowOut: [%[1]q]
+  rules:
+    %[1]q:
+      - transform:
+          headers: {X-Sandbox-Policy: yaml-e2b}
+`, host),
+		})
+		f.check(t, caller, caller.id, "/sandbox-block", false, http.StatusUnavailableForLegalReasons, "yaml-block")
+		reply := f.check(t, caller, caller.id, path, true, http.StatusOK, "RequestHeader=X-Sandbox-Policy:yaml-e2b")
+		verifyMITM(t, reply)
 	}) {
 		return
 	}

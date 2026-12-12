@@ -285,10 +285,23 @@ func (s *Server) inlineSource(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	annotations := map[string]string{}
+	decode := r.URL.Query().Get("decode") == "true"
+	source := obj.GetAnnotations()
+	annotations := map[string]any{}
 	for _, key := range []string{kruise.AnnotationSecurityProfile, agents.AnnotationSecurityRules, kruise.AnnotationE2BNetwork} {
-		if val, ok := obj.GetAnnotations()[key]; ok {
-			annotations[key] = val
+		val, ok := source[key]
+		if !ok {
+			continue
+		}
+		annotations[key] = val
+		if decode && val != "" {
+			data, err := kruise.PolicyAnnotationJSON(val)
+			if err != nil {
+				// Keep the original source visible when the published policy is stale.
+				slog.DebugContext(r.Context(), "display invalid sandbox annotation", "key", key, "error", err)
+				continue
+			}
+			annotations[key] = json.RawMessage(data)
 		}
 	}
 	return annotations, nil

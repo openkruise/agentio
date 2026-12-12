@@ -11,7 +11,6 @@ import {
   labelFor,
   note,
   notices,
-  parseJSON,
   pill,
   pretty,
   query,
@@ -203,9 +202,10 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
               query({ namespace: p.namespace || ns })
           )
         ).data
-      else if (p.kind === 'Sandbox')
-        result = (await api('sandboxes/' + encodeURIComponent(p.name) + query({ namespace: p.namespace }))).data
-      else result = (await api('config')).data
+      else if (p.kind === 'Sandbox') {
+        const params = query({ namespace: p.namespace, decode: !!ruleName })
+        result = (await api('sandboxes/' + encodeURIComponent(p.name) + params)).data
+      } else result = (await api('config')).data
       if (ticket === sourceVersion) live = result
     } catch (e) {
       if (ticket === sourceVersion) liveError = e
@@ -229,12 +229,8 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
         Object.hasOwn(live, k)
       )
       if (annotationKey) {
-        try {
-          const decoded = parseJSON(live[annotationKey])
-          body = Array.isArray(decoded) ? { rules: decoded } : decoded
-        } catch {
-          body = live[annotationKey]
-        } // Show the original invalid annotation.
+        const decoded = live[annotationKey]
+        body = Array.isArray(decoded) ? { rules: decoded } : decoded
       }
     }
     const idx = body?.rules?.findIndex((r) => r.name === ruleName) ?? -1

@@ -31,7 +31,7 @@ import (
 )
 
 // AnnotationSecurityRules is the Sandbox annotation that carries the
-// normalized rule chain: a JSON array of v1alpha1.SecurityRule.
+// normalized rule chain as a YAML or JSON array of v1alpha1.SecurityRule.
 const AnnotationSecurityRules = v1alpha1.AnnotationSecurityRules
 
 // NewSandboxProfile compiles the combined rule chain of one Sandbox into a

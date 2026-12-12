@@ -26,6 +26,8 @@ Per-Sandbox rules obey the same authoring rule. A Sandbox is an OpenKruise Sandb
 
 ## Sandbox policy annotations
 
+Each Sandbox policy annotation accepts a single JSON or YAML document. Use a mapping for `agents.kruise.io/security-profile` and `agents.kruise.io/e2b-network`, and a list for the legacy `agents.kruise.io/security-rules`. Use `|` for multiline values so Kubernetes receives a string. Quote wildcards such as `"*.example.com"` in YAML.
+
 A Sandbox can declare both annotations below. Agentio combines them into **one** inline SecurityProfile, evaluated after shared SecurityProfiles and GlobalSecurityProfiles:
 
 ```text
@@ -38,22 +40,30 @@ Terminal actions stop this chain. In particular, an E2B domain bypass or TLS pas
 metadata:
   annotations:
     agents.kruise.io/security-profile: |
-      {
-        "rules": [{
-          "name": "native-header",
-          "match": [{"domains": ["api.example.com"], "schemes": ["https"]}],
-          "actions": {"headerManipulation": {"set": [{"name": "x-native", "value": "demo"}]}}
-        }],
-        "tcpRules": [{"name": "deny-private", "match": [{"cidrs": ["10.0.0.0/8"]}], "action": "Deny"}]
-      }
+      rules:
+        - name: native-header
+          match:
+            - domains: [api.example.com]
+              schemes: [https]
+          actions:
+            headerManipulation:
+              set:
+                - name: x-native
+                  value: demo
+      tcpRules:
+        - name: deny-private
+          match:
+            - cidrs: ["10.0.0.0/8"]
+          action: Deny
     agents.kruise.io/e2b-network: |
-      {
-        "allowInternetAccess": false,
-        "network": {
-          "allowOut": ["api.example.com"],
-          "rules": {"api.example.com": [{"transform": {"headers": {"X-Tenant": "demo"}}}]}
-        }
-      }
+      allowInternetAccess: false
+      network:
+        allowOut: [api.example.com]
+        rules:
+          api.example.com:
+            - transform:
+                headers:
+                  X-Tenant: demo
 ```
 
 `security-profile` contains `rules`, `tcpRules`, `inputs`, and `audit`, without metadata, selector, or priority. ConfigMap inputs must use the Sandbox namespace. Token transformations use platform-configured CredentialProviders and their existing Sandbox-token authorization; direct Secret references are rejected for this entry point. Header assignments use the same [Go templates](#go-templates) as SecurityProfile resources. Token-transformation templates and input expressions retain their native behavior.
