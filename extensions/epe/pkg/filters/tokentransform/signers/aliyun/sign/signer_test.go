@@ -237,7 +237,9 @@ func TestSignatureVersion_String(t *testing.T) {
 // the parent package's TestSignResignsSLSV4.
 func TestSLSV4Query(t *testing.T) {
 	req := RequestSnapshot{
-		Method: "POST", Host: "demo.cn-hongkong.log.aliyuncs.com", Path: "/logstores/store/logs",
+		Method: "POST",
+		Host:   "demo.cn-hongkong.log.aliyuncs.com",
+		Path:   "/logstores/store/logs",
 		Headers: map[string]string{
 			"content-type":      "application/json",
 			"x-log-bodyrawsize": "15",

@@ -276,7 +276,12 @@ func (inventory *resourceInventory) page(query url.Values, page int) any {
 		rows = append(rows, inventory.rows[i])
 	}
 	return map[string]any{
-		"at": inventory.at, "counts": counts, "unavailable": inventory.unavailable,
-		"page": page, "pageSize": resourcePageSize, "total": total, "rows": rows,
+		"at":          inventory.at,
+		"counts":      counts,
+		"unavailable": inventory.unavailable,
+		"page":        page,
+		"pageSize":    resourcePageSize,
+		"total":       total,
+		"rows":        rows,
 	}
 }

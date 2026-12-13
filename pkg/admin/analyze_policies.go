@@ -83,8 +83,9 @@ func (s *Server) checkPolicies(
 }
 
 type selectorCheck struct {
-	pods, baseline labelSource
-	cache          map[string]bool
+	pods     labelSource
+	baseline labelSource
+	cache    map[string]bool
 }
 
 func (r *selectorCheck) check(c *analysisCheck, obj *unstructured.Unstructured) error {

@@ -146,8 +146,9 @@ func TestPublishedSandboxSnapshot(t *testing.T) {
 	}
 	h := NewHandler(sources, nil, nil, "system")
 	for _, tc := range []struct {
-		target, name string
-		want         diagnosis.Publication
+		target string
+		name   string
+		want   diagnosis.Publication
 	}{
 		{"workload", "runner", diagnosis.Publication{State: "published", Sandboxes: 1}},
 		{"", "sb", diagnosis.Publication{State: "published", WorkloadName: "runner", WorkloadNamespace: "demo", InlineRules: 3}},

@@ -40,15 +40,24 @@ import (
 
 // ObservationOptions selects independent, opt-in workbench data sources.
 type ObservationOptions struct {
-	MetricsBackend, LogsBackend                                                       string
-	Interval, Retention                                                               time.Duration
-	TailLines                                                                         int64
-	EPEName                                                                           string
-	PortForward                                                                       bool
-	MaxLogPods                                                                        int
-	LogBudget                                                                         int64
-	PrometheusURL, PrometheusTokenFile, PrometheusSelector, PrometheusCredentialsFile string
-	SLSEndpoint, SLSRegion, SLSLogstore, SLSQuery, SLSCredentialsFile                 string
+	MetricsBackend            string
+	LogsBackend               string
+	Interval                  time.Duration
+	Retention                 time.Duration
+	TailLines                 int64
+	EPEName                   string
+	PortForward               bool
+	MaxLogPods                int
+	LogBudget                 int64
+	PrometheusURL             string
+	PrometheusTokenFile       string
+	PrometheusSelector        string
+	PrometheusCredentialsFile string
+	SLSEndpoint               string
+	SLSRegion                 string
+	SLSLogstore               string
+	SLSQuery                  string
+	SLSCredentialsFile        string
 }
 
 // BindFlags registers the same options for shared and local workbenches.
@@ -257,17 +266,21 @@ const (
 )
 
 type podSource struct {
-	core               typedcore.CoreV1Interface
-	slots              chan struct{}
-	namespace, epeName string
+	core      typedcore.CoreV1Interface
+	slots     chan struct{}
+	namespace string
+	epeName   string
 }
 
 type podTarget struct {
-	Component          string `json:"component"`
-	Name               string `json:"name"`
-	container, ip, uid string
-	port, restarts     int32
-	ready              bool
+	Component string `json:"component"`
+	Name      string `json:"name"`
+	container string
+	ip        string
+	uid       string
+	port      int32
+	restarts  int32
+	ready     bool
 }
 
 func observationComponent(labels map[string]string, epeName string) (component, container string) {

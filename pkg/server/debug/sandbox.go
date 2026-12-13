@@ -135,7 +135,9 @@ func publicationSummary(
 		return diagnosis.Publication{}, err
 	}
 	result := diagnosis.Publication{
-		State: report.State, WorkloadName: report.WorkloadName, WorkloadNamespace: report.WorkloadNamespace,
+		State:             report.State,
+		WorkloadName:      report.WorkloadName,
+		WorkloadNamespace: report.WorkloadNamespace,
 	}
 	result.InlineRules, err = report.InlineRuleCount()
 	return result, err

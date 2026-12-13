@@ -162,8 +162,13 @@ func TestAutomaticForward(t *testing.T) {
 		t.Fatalf("second request opened a different Pod connection: %s, %v", again, err)
 	}
 	s := &Server{rootNamespace: "system"}
-	opts := ObservationOptions{PortForward: true, MetricsBackend: "direct", LogsBackend: "off",
-		Interval: time.Second, Retention: time.Minute}
+	opts := ObservationOptions{
+		PortForward:    true,
+		MetricsBackend: "direct",
+		LogsBackend:    "off",
+		Interval:       time.Second,
+		Retention:      time.Minute,
+	}
 	if err := s.ConfigureObservation(&rest.Config{Host: kube.URL}, opts); err != nil {
 		t.Fatal(err)
 	}

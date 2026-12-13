@@ -148,7 +148,11 @@ func TestAnalyzerRegistration(t *testing.T) {
 }
 
 func TestRuleOrder(t *testing.T) {
-	for _, tc := range []struct{ path, rules, want string }{
+	for _, tc := range []struct {
+		path  string
+		rules string
+		want  string
+	}{
 		{"rules", `[{"match":[{"domains":["api"]}],"actions":{"block":{}}},
   {"match":[{"domains":["api"]}],"actions":{"bypass":true}}]`, "RuleConflict"},
 		{"rules", `[{"match":[{"domains":["api"]}],"actions":{"block":{}}},

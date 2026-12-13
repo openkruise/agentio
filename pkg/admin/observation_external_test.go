@@ -62,9 +62,11 @@ func TestExternalObservation(t *testing.T) {
 	mux.HandleFunc("POST /logstores/access/logs", func(w http.ResponseWriter, r *http.Request) {
 		logs.Add(1)
 		var body struct {
-			From, To, Line int64
-			Reverse        bool
-			Query          string
+			From    int64
+			To      int64
+			Line    int64
+			Reverse bool
+			Query   string
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)

@@ -36,11 +36,12 @@ type directMetrics struct {
 }
 
 type metricsSampler struct {
-	interval, retention time.Duration
-	backend             string
-	collect             func(context.Context, *metricsReport) error
-	sampling            chan struct{}
-	last                metricsReport
+	interval  time.Duration
+	retention time.Duration
+	backend   string
+	collect   func(context.Context, *metricsReport) error
+	sampling  chan struct{}
+	last      metricsReport
 }
 
 type metricsReport struct {

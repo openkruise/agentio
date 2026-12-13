@@ -97,7 +97,10 @@ epe_plugin_calls_total{outcome="error"} 2`); err != nil {
 		}
 	})
 	cfg := &rest.Config{Host: kube.URL, BearerToken: "test"}
-	for _, tc := range []struct{ metrics, logs bool }{{}, {true, false}, {false, true}, {true, true}} {
+	for _, tc := range []struct {
+		metrics bool
+		logs    bool
+	}{{}, {true, false}, {false, true}, {true, true}} {
 		var opts ObservationOptions
 		opts.BindFlags(flag.NewFlagSet("admin", flag.ContinueOnError))
 		opts.EPEName, opts.TailLines = "custom-epe", 2
@@ -169,8 +172,13 @@ func TestObservationWithoutPods(t *testing.T) {
 	}))
 	defer kube.Close()
 	s := &Server{rootNamespace: "system"}
-	opts := ObservationOptions{MetricsBackend: "direct", LogsBackend: "podLogs", Interval: time.Second,
-		Retention: time.Minute, TailLines: 500}
+	opts := ObservationOptions{
+		MetricsBackend: "direct",
+		LogsBackend:    "podLogs",
+		Interval:       time.Second,
+		Retention:      time.Minute,
+		TailLines:      500,
+	}
 	if err := s.ConfigureObservation(&rest.Config{Host: kube.URL}, opts); err != nil {
 		t.Fatal(err)
 	}

@@ -224,7 +224,9 @@ func TestTCPCheckpointIsDistinctFromHTTPRule(t *testing.T) {
 			`{"rules":[{"name":"tcpRules","match":[{"domains":["other.test"]}],"actions":{"block":{}}}]}`,
 		),
 		TcpPolicy: &security.TCPPolicy{Rules: []*security.TCPRule{{
-			Name: "check", Match: []*security.TCPMatch{{}}, Action: security.TCPAction_TCP_ACTION_DENY,
+			Name:   "check",
+			Match:  []*security.TCPMatch{{}},
+			Action: security.TCPAction_TCP_ACTION_DENY,
 		}}},
 	}
 	raw, err := proto.Marshal(profile)

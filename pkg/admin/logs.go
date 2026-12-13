@@ -206,7 +206,11 @@ func (l *podLogs) read(ctx context.Context, t podTarget, limit int64) logSource 
 	source := logSource{podTarget: t}
 	tail, seconds := l.tail+1, int64(logWindow.Seconds())
 	stream, err := l.source.core.Pods(l.source.namespace).GetLogs(t.Name, &v1.PodLogOptions{
-		Container: t.container, Timestamps: true, TailLines: &tail, LimitBytes: &limit, SinceSeconds: &seconds,
+		Container:    t.container,
+		Timestamps:   true,
+		TailLines:    &tail,
+		LimitBytes:   &limit,
+		SinceSeconds: &seconds,
 	}).Stream(ctx)
 	if err != nil {
 		source.Error = err.Error()
@@ -251,15 +255,17 @@ func parseRequest(t podTarget, line []byte) (requestLog, bool) {
 	row := requestLog{At: at}
 	if t.Component == gateway {
 		var msg struct {
-			ID                   string      `json:"request_id"`
-			Namespace            string      `json:"workload_namespace"`
-			Workload             string      `json:"workload_name"`
-			Host                 string      `json:"authority_for"`
-			SNI                  string      `json:"requested_server_name"`
-			Flags                string      `json:"response_flags"`
-			Code                 json.Number `json:"response_code"`
-			Duration             json.Number
-			Scheme, Method, Path string
+			ID        string      `json:"request_id"`
+			Namespace string      `json:"workload_namespace"`
+			Workload  string      `json:"workload_name"`
+			Host      string      `json:"authority_for"`
+			SNI       string      `json:"requested_server_name"`
+			Flags     string      `json:"response_flags"`
+			Code      json.Number `json:"response_code"`
+			Duration  json.Number
+			Scheme    string
+			Method    string
+			Path      string
 		}
 		if json.Unmarshal(data, &msg) != nil || msg.Code == "" {
 			return requestLog{}, false
@@ -274,8 +280,15 @@ func parseRequest(t podTarget, line []byte) (requestLog, bool) {
 		}
 	} else {
 		var msg struct {
-			Msg, RequestID, Pod, Method, Host, Path, Outcome string
-			Actions, Skipped                                 []string
+			Msg       string
+			RequestID string
+			Pod       string
+			Method    string
+			Host      string
+			Path      string
+			Outcome   string
+			Actions   []string
+			Skipped   []string
 		}
 		if json.Unmarshal(data, &msg) != nil || msg.Msg != "egress request handled" || msg.Outcome == "" {
 			return requestLog{}, false

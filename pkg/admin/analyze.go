@@ -71,7 +71,8 @@ func (c *analysisCheck) add(issue diagnostic, name, evidence string) {
 }
 
 type diagnostic struct {
-	code, severity string
+	code     string
+	severity string
 }
 
 func problem(code string) diagnostic { return diagnostic{code, "error"} }
@@ -157,6 +158,10 @@ func (s *Server) analyze(r *http.Request) (any, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	checks := runAnalyzers(s.analyzers(ctx, ns))
-	return analysisReport{At: time.Now().UTC(), TookMS: time.Since(start).Milliseconds(),
-		SystemNamespace: s.rootNamespace, Checks: checks}, nil
+	return analysisReport{
+		At:              time.Now().UTC(),
+		TookMS:          time.Since(start).Milliseconds(),
+		SystemNamespace: s.rootNamespace,
+		Checks:          checks,
+	}, nil
 }
