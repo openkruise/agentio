@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="sub-title">
+  <title id="sub-title">Agentio · 橘子号</title>
+  <g transform="translate(65 65) scale(.878) rotate(-13 235 223)" fill="#25204E" stroke="#25204E" stroke-linecap="round" stroke-linejoin="round" stroke-width="10">
+    <g id="propeller">
+      <path fill="#72CFCE" d="M24 253C-49 116 -68 236 23 266C-44 357 54 388 31 270Z"/>
+      <path fill="#72CFCE" d="M24 232L127 202V317L24 290Q8 260 24 232Z"/>
+      <circle cx="24" cy="262" r="22" fill="#FFB448"/>
+    </g>
+    <path fill="#FF6657" d="M60 216C60 107 146 28 256 28S452 107 452 216C452 269 392 297 256 297S60 269 60 216Z"/>
+    <path stroke="none" fill="#FF9E3F" d="M68 212C76 104 160 34 256 34S435 104 444 212Q256 95 68 212Z"/>
+    <path stroke="none" fill="#FFD867" d="M106 142Q153 15 308 45Q181 46 106 142Z"/>
+    <path fill="#FFF6CC" stroke-width="8" d="M98 222C96 5 416 5 414 222Q397 272 256 272Q115 272 98 222Z"/>
+    <path fill="#FFFDF0" stroke="none" d="M123 182Q164 75 259 76Q336 78 377 163Q263 105 123 182Z"/>
+    <path stroke="#FFF6CC" stroke-width="11" fill="none" d="M107 119Q136 76 188 59M209 52L217 50"/>
+    <g id="navigators" stroke-width="8">
+      <g transform="translate(14 -5) scale(.94) rotate(10 178 181)">
+        <path fill="#FF9E3F" d="M147 208H220V266H147Z"/>
+        <path d="M175 150V122"/><circle fill="#FF6657" cx="175" cy="118" r="10"/>
+        <rect fill="#FFB448" x="125" y="143" width="112" height="80" rx="33"/>
+        <rect fill="#25204E" stroke="none" x="152" y="161" width="82" height="47" rx="20"/>
+        <path d="M181 178V188M209 177V187" stroke="#FFF6CC" stroke-width="10"/>
+      </g>
+      <g transform="translate(15 4) scale(.94) rotate(-9 322 169)">
+        <path fill="#7CEAD8" d="M281 205H360V265H281Z"/>
+        <path d="M322 134V102"/><circle fill="#7CEAD8" cx="322" cy="102" r="10"/>
+        <rect fill="#7CEAD8" x="263" y="125" width="117" height="92" rx="37"/>
+        <rect fill="#25204E" stroke="none" x="266" y="147" width="88" height="53" rx="23"/>
+        <path stroke="#7CEAD8" stroke-width="10" d="M291 164V176M320 164V176"/>
+      </g>
+      <path fill="#FFF6CC" d="M169 200L230 210L283 193L343 205L335 272H175Z"/>
+      <path fill="#FFB448" d="M169 200L230 210L227 271H175Z"/>
+      <path fill="#72CFCE" d="M283 193L343 205L335 272H278Z"/>
+      <path d="M201 221L228 231L263 216L307 223" fill="none" stroke-width="4" stroke-dasharray="4 8"/>
+      <circle cx="307" cy="223" r="5" stroke="none"/>
+      <circle fill="#FFD867" cx="169" cy="215" r="13"/>
+      <circle fill="#7CEAD8" cx="343" cy="217" r="13"/>
+    </g>
+    <g id="hull">
+      <path fill="#FF9E3F" d="M60 203Q253 322 452 197C496 183 484 333 381 381C330 407 154 393 92 322C65 291 32 217 60 203Z"/>
+      <path fill="#FF6657" stroke="none" d="M58 236Q249 344 469 222C469 336 353 418 171 369Q90 346 58 236Z"/>
+      <path fill="#9E355F" stroke="none" d="M100 315C247 416 413 324 468 248C461 329 386 401 267 384Q154 372 100 315Z"/>
+      <path fill="#FFF6CC" stroke="none" d="M74 223Q257 323 446 212Q277 336 74 223Z"/>
+      <path fill="#FFB448" d="M154 307C88 326 101 387 137 385C191 381 272 330 246 311Q225 287 154 307Z"/>
+      <path stroke="none" fill="#FF6657" d="M129 377Q220 307 242 315Q242 338 170 372Q149 382 129 377Z"/>
+    </g>
+  </g>
+</svg>

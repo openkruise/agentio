@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="skiff-title">
+  <title id="skiff-title">Agentio · 纸舟</title>
+  <g transform="translate(0 30)">
+    <g id="sails">
+      <path fill="#ED3E33" d="M188 113L60 266L188 243Z"/>
+      <path fill="#FF9430" d="M188 113L60 266L149 223Z"/>
+      <path fill="#D32B40" d="M188 113L149 223L188 243Z"/>
+      <path fill="#FFB82F" d="M204 24L409 229L204 253Z"/>
+      <path fill="#FF692F" d="M204 24L288 169L204 253Z"/>
+      <path fill="#ED3E33" d="M204 24L246 211L204 253Z"/>
+      <path fill="#FF9430" d="M204 24L409 229L288 169Z"/>
+    </g>
+    <path id="cockpit" fill="#A51C46" d="M27 279L219 300L483 227L278 360L173 358Z"/>
+    <g id="sailor" transform="translate(-16 1) rotate(-9 326 259)">
+      <path fill="#262046" d="M267 316V254Q267 202 320 202H337Q390 202 390 254V316Z"/>
+      <path d="M320 234V252M357 234V252" stroke="#FFE89C" stroke-width="14" stroke-linecap="round"/>
+    </g>
+    <g id="hull">
+      <path fill="#ED3E33" d="M27 279L217 319L187 377L114 353Z"/>
+      <path fill="#FF9430" d="M27 279L150 349L217 319Z"/>
+      <path fill="#D32B40" d="M114 353L483 227L366 363L205 414Z"/>
+      <path fill="#FF692F" d="M114 353L483 227L205 414Z"/>
+      <path fill="#D32B40" d="M205 414L366 305.7L366 363Z"/>
+      <path fill="#A51C46" d="M366 305.7L483 227L366 363Z"/>
+    </g>
+  </g>
+</svg>
