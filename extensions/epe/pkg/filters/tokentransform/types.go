@@ -35,6 +35,7 @@ import (
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/credential"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
 )
 
@@ -186,11 +187,11 @@ type When struct {
 
 // Met reports whether the condition holds. Header lookup is lower-cased:
 // Envoy normalizes header names. A nil When always holds.
-func (w *When) Met(headers map[string]string) bool {
+func (w *When) Met(headers httpreq.Headers) bool {
 	if w == nil {
 		return true
 	}
-	v := headers[strings.ToLower(w.Header)]
+	v := headers.Last(strings.ToLower(w.Header))
 	return v != "" && w.Re.MatchString(v)
 }
 

@@ -30,7 +30,7 @@ func TestStringResponseStatusAndRequestID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state.stream.Response.Status != 429 || state.stream.Response.Headers["retry-after"] != "3" {
+	if state.stream.Response.Status != 429 || state.stream.Response.Headers.Last("retry-after") != "3" {
 		t.Fatalf("lost response inputs: %+v", state.stream.Response)
 	}
 	headers := &extpb.HttpHeaders{Headers: &corev3.HeaderMap{Headers: []*corev3.HeaderValue{{Key: "X-Request-Id", Value: "agentgateway-id"}}}}

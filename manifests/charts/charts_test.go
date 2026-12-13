@@ -27,7 +27,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/yaml"
 )
 
@@ -472,21 +471,19 @@ func TestStaticEgressGateway(t *testing.T) {
 }
 
 func TestStaticGatewayCPULimit(t *testing.T) {
-	for _, override := range []string{"", "3"} {
-		t.Run("override="+override, func(t *testing.T) {
-			args := []string{"--show-only", "templates/gateway/deployment.yaml",
-				"--set", "egressGateway.enabled=true", "--set", "egressGateway.resources.limits.cpu=2"}
-			want := corev1.EnvVar{
-				Name: "AGENTIO_CPU_LIMIT",
-				ValueFrom: &corev1.EnvVarSource{ResourceFieldRef: &corev1.ResourceFieldSelector{
-					Resource: "limits.cpu",
-					Divisor:  resource.MustParse("1"),
-				}},
-			}
-			if override != "" {
-				args = append(args, "--set-string", "egressGateway.env.AGENTIO_CPU_LIMIT="+override)
-				want = corev1.EnvVar{Name: "AGENTIO_CPU_LIMIT", Value: override}
-			}
+	for _, tc := range []struct {
+		name string
+		want string
+		args []string
+	}{
+		{"default request", "500m", nil},
+		{"CPU limit preferred", "2", []string{"--set", "egressGateway.resources.limits.cpu=2"}},
+		{"explicit override", "3", []string{"--set", "egressGateway.resources.limits.cpu=2", "--set-string", "egressGateway.env.AGENTIO_CPU_LIMIT=3"}},
+		{"no CPU resources", "", []string{"--set", "egressGateway.resources.requests.cpu=null"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"--show-only", "templates/gateway/deployment.yaml",
+				"--set", "egressGateway.enabled=true"}, tc.args...)
 			var deployment appsv1.Deployment
 			if err := yaml.Unmarshal([]byte(renderAgentio(t, args...)), &deployment); err != nil {
 				t.Fatal(err)
@@ -497,16 +494,20 @@ func TestStaticGatewayCPULimit(t *testing.T) {
 					continue
 				}
 				for _, env := range container.Env {
-					if env.Name == want.Name {
+					if env.Name == "AGENTIO_CPU_LIMIT" {
 						found = append(found, env)
 					}
 				}
 			}
-			if len(found) != 1 {
-				t.Fatalf("expected exactly one AGENTIO_CPU_LIMIT, got %v", found)
+			wantCount := 1
+			if tc.want == "" {
+				wantCount = 0
 			}
-			if !reflect.DeepEqual(found[0], want) {
-				t.Fatalf("AGENTIO_CPU_LIMIT = %+v, want %+v", found[0], want)
+			if len(found) != wantCount {
+				t.Fatalf("AGENTIO_CPU_LIMIT entries = %d, want %d (%v)", len(found), wantCount, found)
+			}
+			if wantCount == 1 && found[0].Value != tc.want {
+				t.Fatalf("AGENTIO_CPU_LIMIT = %q, want %q", found[0].Value, tc.want)
 			}
 		})
 	}

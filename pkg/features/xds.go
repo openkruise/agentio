@@ -26,16 +26,6 @@ import (
 )
 
 var (
-	KRTDebounceAfter = env.Register(
-		"AGENTIO_KRT_DEBOUNCE",
-		200*time.Millisecond,
-		"Quiet period before platform TrafficPolicy and SecurityProfile events are distributed; Sandbox inputs and their embedded policies are not debounced.",
-	).Get()
-	KRTDebounceMax = env.Register(
-		"AGENTIO_KRT_DEBOUNCE_MAX",
-		time.Second,
-		"Maximum wait for policy event distribution during continuous policy updates.",
-	).Get()
 	PushDebounceAfter = env.Register(
 		"AGENTIO_PUSH_DEBOUNCE",
 		time.Duration(0),
@@ -134,12 +124,6 @@ func validateXDS() error {
 	}
 	if MaxServerConnectionAge < 0 {
 		return fmt.Errorf("max server connection age must not be negative")
-	}
-	if KRTDebounceAfter <= 0 {
-		return fmt.Errorf("KRT debounce quiet period must be positive")
-	}
-	if KRTDebounceMax < KRTDebounceAfter {
-		return fmt.Errorf("KRT debounce maximum wait must be at least the quiet period")
 	}
 	if PushDebounceAfter < 0 {
 		return fmt.Errorf("push debounce quiet period must not be negative")

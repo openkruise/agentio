@@ -31,16 +31,7 @@ import (
 // are the CPU and allocations EPE spends per callout regardless of how fast the
 // endpoint answers. That is the part a code change can regress.
 //
-// The body-size axis is the one to watch. A callout with a body still walks it
-// twice: bodyText copies it into a string (invocation.go:185), Invocation.Validate
-// scans it for UTF-8, and json.Marshal writes a second, escaped copy into the
-// payload (client.go:101). BenchmarkCalloutCPUPath/serialize charges all of it
-// together; the stage benchmarks below split it so the shares are visible.
-//
-// bodyText used to scan for UTF-8 as well, which made three passes for two
-// invariants. The scan now lives only in Validate, which cannot give it up:
-// json.Marshal replaces invalid bytes with U+FFFD instead of failing, so without
-// it a mangled body would reach the endpoint and its verdict would be trusted.
+// The body-size axis measures the cost of Base64 encoding and JSON serialization.
 
 // Sinks defeat dead-code elimination. They are typed rather than one `any`
 // because assigning a struct to an interface heap-allocates a copy, which would
@@ -54,10 +45,6 @@ var (
 	benchErr     error
 )
 
-// benchRequestID is the correlation id the benchmark stream carries, so the
-// invocation the builder produces is priced with one present.
-const benchRequestID = "req-bench"
-
 // benchBodySizes spans a header-sized payload, a typical agent request, and
 // DefaultMaxBodyBytes — the largest body a default config will send.
 var benchBodySizes = []int{1 << 10, 64 << 10, 1 << 20}
@@ -67,42 +54,52 @@ var benchBodySizes = []int{1 << 10, 64 << 10, 1 << 20}
 // request and a real upstream response always include. The credentials are
 // present so HeaderModeAll copies them like any other header.
 func benchStream(nOperator int) *filter.Stream {
-	reqHeaders := map[string]string{
-		"content-type":  "application/json",
-		"authorization": "Bearer caller-credential",
-		"cookie":        "session=abc",
+	reqHeaders := httpreq.Headers{
+		":method":       {"POST"},
+		":scheme":       {"https"},
+		":authority":    {"api.example.com"},
+		":path":         {"/v1/run?debug=true&trace=1"},
+		"content-type":  {"application/json"},
+		"x-request-id":  {"req-bench"},
+		"authorization": {"Bearer caller-credential"},
+		"cookie":        {"session=abc"},
 	}
-	respHeaders := map[string]string{
-		"content-type": "application/json",
-		"set-cookie":   "session=upstream-minted",
+	respHeaders := httpreq.Headers{
+		":status":      {"200"},
+		"content-type": {"application/json"},
+		"set-cookie":   {"session=upstream-minted"},
 	}
 	for i := 0; i < nOperator; i++ {
 		suffix := strconv.Itoa(i)
-		reqHeaders["x-agent-"+suffix] = "request-value-" + suffix
-		respHeaders["x-upstream-"+suffix] = "response-value-" + suffix
+		reqHeaders["x-agent-"+suffix] = []string{"request-value-" + suffix}
+		respHeaders["x-upstream-"+suffix] = []string{"response-value-" + suffix}
 	}
-	return &filter.Stream{RequestContext: filter.RequestContext{Caller: filter.CallerContext{
-		Token: &filter.SandboxToken{AccessToken: "secret-token", SandboxClientID: "client-1"},
-		Subject: subject.Subject{
-			Workload: subject.Workload{
-				Namespace: "default",
-				Name:      "agent-0",
-				IP:        "10.0.0.8",
-				Labels:    map[string]string{"app": "agent", "version": "v2"},
+	return &filter.Stream{
+		RequestContext: filter.RequestContext{Caller: filter.CallerContext{
+			Token: &filter.SandboxToken{AccessToken: "secret-token", SandboxClientID: "client-1"},
+			Subject: subject.Subject{
+				Workload: subject.Workload{
+					Namespace: "default",
+					Name:      "agent-0",
+					IP:        "10.0.0.8",
+					Labels:    map[string]string{"app": "agent", "version": "v2"},
+				},
 			},
 		},
-	},
-		RequestID: benchRequestID,
-		Request: httpreq.HTTPRequest{
-			Host:     "api.example.com",
-			Port:     443,
-			Path:     "/v1/run",
-			RawQuery: "debug=true&trace=1",
-			Method:   "POST",
-			Scheme:   "https",
-			Headers:  reqHeaders,
-		}},
-		StreamRuntime: filter.StreamRuntime{Response: httpreq.HTTPResponse{Status: 200, Headers: respHeaders}},
+			RequestID: reqHeaders.Last("x-request-id"),
+			Request: httpreq.HTTPRequest{
+				Host:     "api.example.com",
+				Port:     443,
+				Path:     "/v1/run",
+				RawQuery: "debug=true&trace=1",
+				Method:   "POST",
+				Scheme:   "https",
+				Headers:  reqHeaders,
+			}},
+		StreamRuntime: filter.StreamRuntime{
+			Info:     filter.NewStreamInfo(),
+			Response: httpreq.HTTPResponse{Status: 200, Headers: respHeaders},
+		},
 	}
 }
 
@@ -141,10 +138,7 @@ func benchConfig(b *testing.B, cfg Config) Config {
 	return effective
 }
 
-// benchBody builds a valid UTF-8 body of about n bytes, shaped like the JSON an
-// agent actually sends. It is deliberately all ASCII: utf8.Valid has a fast path
-// for ASCII runs, so every body number here is a floor for traffic carrying
-// multi-byte text.
+// benchBody builds a representative JSON request body of about n bytes.
 func benchBody(n int) filter.Body {
 	const chunk = `{"role":"user","content":"summarise the quarterly revenue report"},`
 	var sb strings.Builder
@@ -191,8 +185,7 @@ func newBenchClient(b *testing.B, phase Phase, mutate, serialize bool) *benchCli
 // Response in the response phase, and Decision.Validate rejects the other.
 func (c *benchClient) decision(phase Phase) Decision {
 	d := Decision{
-		Version: ProtocolVersion,
-		Action:  actionPtr(ActionContinue),
+		Action: ActionContinue,
 	}
 	if !c.mutate {
 		return d
@@ -207,9 +200,9 @@ func (c *benchClient) decision(phase Phase) Decision {
 	return d
 }
 
-func (c *benchClient) Call(_ context.Context, _ string, inv Invocation) (Decision, error) {
+func (c *benchClient) Call(_ context.Context, _, _ string, inv Invocation) (Decision, error) {
 	if !c.serialize {
-		return c.decision(inv.Phase), nil
+		return c.decision(inv.Phase()), nil
 	}
 	payload, err := json.Marshal(inv)
 	if err != nil {
@@ -227,7 +220,6 @@ func (c *benchClient) Call(_ context.Context, _ string, inv Invocation) (Decisio
 func benchFilter(b *testing.B, cfg Config, client Client) filter.Filter {
 	b.Helper()
 	return NewDescriptor(Deps{Client: client}).New(filter.RuleConfig[Config]{
-		ID:  testUnitID(),
 		Cfg: benchConfig(b, cfg),
 	})
 }
@@ -242,20 +234,8 @@ func benchFilter(b *testing.B, cfg Config, client Client) filter.Filter {
 // caller can grow those two maps and not the allowlist one. none allocates
 // nothing.
 //
-// denylist is the one to read closely, because it is the recommended baseline and
-// the most expensive mode: about +22% over all at 8 headers and +30% at 32.
-//
-// The reason is not the obvious one. forwardedHeaders rebuilds the `denied` set on
-// every invocation from a cfg.Denylist that Effective already fixed at load time,
-// which reads like a memoisation candidate — but the measurements say it is not
-// worth memoising. The gap over all scales with the header count rather than with
-// the denylist length (about 101ns over 11 headers and 320ns over 35, the same
-// per-header rate), so the fixed set-build is lost in the noise. What costs is the
-// per-header lookup and individual assignment, against all's bulk maps.Copy.
-//
-// Allocations are identical to all, which is the other thing not to misread: the
-// `denied` set never escapes forwardedHeaders, so it stays on the stack and never
-// shows up in B/op. This mode is a CPU cost, not a memory one.
+// Both all and denylist copy ordinary headers. Denylist also removes each
+// configured header from the copy.
 func BenchmarkBuildRequestInvocation(b *testing.B) {
 	for _, headers := range []int{8, 32} {
 		modes := []struct {
@@ -272,16 +252,14 @@ func BenchmarkBuildRequestInvocation(b *testing.B) {
 			b.Run(name, func(b *testing.B) {
 				cfg := benchConfig(b, Config{Request: &PhaseConfig{Headers: mode.cfg}})
 				st := benchStream(headers)
-				id := testUnitID()
-				// Guard the fixture: a builder that errors would otherwise be
-				// benchmarked on its error path.
-				if _, err := buildRequestInvocation(cfg, id, st, filter.Body{}); err != nil {
-					b.Fatalf("buildRequestInvocation: %v", err)
-				}
 				b.ReportAllocs()
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
-					benchInv, _ = buildRequestInvocation(cfg, id, st, filter.Body{})
+					var err error
+					benchInv, err = buildRequestInvocation(cfg, st, filter.Body{})
+					if err != nil {
+						b.Fatal(err)
+					}
 				}
 			})
 		}
@@ -297,16 +275,16 @@ func BenchmarkBuildRequestInvocationBody(b *testing.B) {
 		b.Run(benchSizeName(size), func(b *testing.B) {
 			cfg := benchConfig(b, Config{Request: &PhaseConfig{Body: true}})
 			st := benchStream(8)
-			id := testUnitID()
 			body := benchBody(size)
-			if _, err := buildRequestInvocation(cfg, id, st, body); err != nil {
-				b.Fatalf("buildRequestInvocation: %v", err)
-			}
 			b.SetBytes(int64(len(body.Bytes)))
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				benchInv, _ = buildRequestInvocation(cfg, id, st, body)
+				var err error
+				benchInv, err = buildRequestInvocation(cfg, st, body)
+				if err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}
@@ -325,28 +303,25 @@ func BenchmarkBuildResponseInvocation(b *testing.B) {
 				Body:    collect,
 			}})
 			st := benchStream(8)
-			id := testUnitID()
 			var body filter.Body
 			if collect {
 				body = benchBody(size)
 				b.SetBytes(int64(len(body.Bytes)))
 			}
-			if _, err := buildResponseInvocation(cfg, id, st, body); err != nil {
-				b.Fatalf("buildResponseInvocation: %v", err)
-			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				benchInv, _ = buildResponseInvocation(cfg, id, st, body)
+				var err error
+				benchInv, err = buildResponseInvocation(cfg, st, body)
+				if err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}
 }
 
-// BenchmarkInvocationValidate prices the check the filter runs before spending a
-// round trip (filter.go:142). With a body it is one full UTF-8 scan, and it is
-// the only one left: this is the sole enforcement point for the contract, so
-// whatever it costs is what the invariant costs.
+// BenchmarkInvocationValidate measures the phase and caller checks.
 func BenchmarkInvocationValidate(b *testing.B) {
 	for _, size := range append([]int{0}, benchBodySizes...) {
 		b.Run(benchSizeName(size), func(b *testing.B) {
@@ -360,7 +335,7 @@ func BenchmarkInvocationValidate(b *testing.B) {
 				body = benchBody(size)
 				b.SetBytes(int64(len(body.Bytes)))
 			}
-			inv, err := buildRequestInvocation(cfg, testUnitID(), benchStream(8), body)
+			inv, err := buildRequestInvocation(cfg, benchStream(8), body)
 			if err != nil {
 				b.Fatalf("buildRequestInvocation: %v", err)
 			}
@@ -393,7 +368,7 @@ func BenchmarkMarshalInvocation(b *testing.B) {
 				body = benchBody(size)
 				b.SetBytes(int64(len(body.Bytes)))
 			}
-			inv, err := buildRequestInvocation(cfg, testUnitID(), benchStream(8), body)
+			inv, err := buildRequestInvocation(cfg, benchStream(8), body)
 			if err != nil {
 				b.Fatalf("buildRequestInvocation: %v", err)
 			}
@@ -410,12 +385,8 @@ func BenchmarkMarshalInvocation(b *testing.B) {
 	}
 }
 
-// BenchmarkDecisionValidate prices the answer-side check, which runs per callout
-// against the phase being answered (filter.go:157). The mutation count axis
-// matters because every header mutation is name-validated here and then
-// name-validated again in headerOps (apply.go:114). No invocation is built:
-// Validate reads nothing but the phase, so its cost is independent of the
-// exchange size.
+// BenchmarkDecisionValidate measures validation for the active phase,
+// varying the number of header mutations.
 func BenchmarkDecisionValidate(b *testing.B) {
 	for _, mutations := range []int{0, 1, 8} {
 		b.Run("mutations="+strconv.Itoa(mutations), func(b *testing.B) {
@@ -432,10 +403,9 @@ func BenchmarkDecisionValidate(b *testing.B) {
 	}
 	b.Run("respond", func(b *testing.B) {
 		status := 403
-		body := "blocked by policy"
+		body := Body("blocked by policy")
 		d := Decision{
-			Version:  ProtocolVersion,
-			Action:   actionPtr(ActionRespond),
+			Action:   ActionRespond,
 			Reason:   "callout denied the request",
 			Response: &ResponseMutation{StatusCode: &status, Body: &body},
 		}
@@ -450,9 +420,7 @@ func BenchmarkDecisionValidate(b *testing.B) {
 	})
 }
 
-// BenchmarkDecisionAction prices the translation into an engine action, whose
-// cost is headerOps re-validating and lower-casing every mutation name
-// (apply.go:104).
+// BenchmarkDecisionAction measures validation and conversion into an engine action.
 func BenchmarkDecisionAction(b *testing.B) {
 	for _, mutations := range []int{0, 1, 8} {
 		b.Run("mutations="+strconv.Itoa(mutations), func(b *testing.B) {
@@ -536,8 +504,7 @@ func benchHeadersPath(b *testing.B, ctx context.Context, client Client) {
 // each with a distinct name so headerOps cannot benefit from repetition.
 func benchContinueDecision(phase Phase, n int) Decision {
 	d := Decision{
-		Version: ProtocolVersion,
-		Action:  actionPtr(ActionContinue),
+		Action: ActionContinue,
 	}
 	if n == 0 {
 		return d

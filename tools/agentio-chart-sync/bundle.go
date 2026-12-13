@@ -232,9 +232,6 @@ type chartImageValues struct {
 }
 
 type sandboxControllerSourceValues struct {
-	Sandbox struct {
-		Enabled bool `json:"enabled"`
-	} `json:"sandbox"`
 	Global struct {
 		Hub             string `json:"hub"`
 		Tag             string `json:"tag"`
@@ -413,7 +410,8 @@ func generatedSandboxControllerValuesBlock(content []byte) ([]byte, error) {
 	}
 	generated := map[string]any{
 		"agentio": map[string]any{
-			"sandbox": map[string]any{"enabled": values.Sandbox.Enabled},
+			// Sandboxes are the integration's only workload source; always default on.
+			"sandbox": map[string]any{"enabled": true},
 			"trafficProxy": map[string]any{
 				"controlPlaneNamespace":   "sandbox-system",
 				"controlPlaneService":     service,
@@ -723,6 +721,7 @@ func prepareSandboxManagerValues(content []byte) ([]byte, error) {
 	}
 	root := document.Content[0]
 	setIntegrationGatewayModes(root)
+	setIntegrationSandboxEnabled(root)
 	removeYAMLMappingKeys(root, "profile", "cni", "ztunnel")
 	removeYAMLMappingKeys(yamlMappingValue(root, "egressGateway"), "agentgateway")
 	if global := yamlMappingValue(root, "global"); global != nil {

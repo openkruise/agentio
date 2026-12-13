@@ -54,11 +54,8 @@ type Request struct {
 	headers map[string]string // lowercase keys (Envoy convention)
 }
 
-// RequestFrom projects the transport tuple into the expression-visible
-// Request view. All fields are forwarded deliberately; a future HTTPRequest
-// field carrying sensitive data must be excluded here — this function is
-// the exposure choke point. Maps are shared, not copied; Headers is
-// lowercase-keyed by httpreq's contract.
+// RequestFrom projects the transport tuple into the view shared by templates
+// and CEL. Each header is exposed as its last value, keyed by lowercase name.
 func RequestFrom(r httpreq.HTTPRequest) Request {
 	return Request{
 		Host:    r.Host,
@@ -67,7 +64,7 @@ func RequestFrom(r httpreq.HTTPRequest) Request {
 		Scheme:  r.Scheme,
 		Method:  r.Method,
 		Query:   r.Query,
-		headers: r.Headers,
+		headers: r.Headers.LastValues(),
 	}
 }
 

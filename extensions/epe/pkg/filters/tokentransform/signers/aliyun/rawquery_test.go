@@ -54,7 +54,7 @@ func TestSnapshotFromStream_CarriesWireQueryVerbatim(t *testing.T) {
 				Path:     "/obj",
 				RawQuery: tc.rawQuery,
 				Query:    parsed,
-				Headers:  map[string]string{":authority": "bucket.oss-cn-hangzhou.aliyuncs.com"},
+				Headers:  httpreq.Headers{":authority": {"bucket.oss-cn-hangzhou.aliyuncs.com"}},
 			}}}
 			snap := snapshotFromStream(st)
 			if snap.RawQuery != tc.rawQuery {

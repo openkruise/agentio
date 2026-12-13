@@ -37,6 +37,7 @@ type resourceBuilder struct {
 	upstreamTrustBundle string
 	egressAuthorization *configv1.EgressAuthorization
 	dnsCacheSettings    *configv1.DnsCacheSettings
+	extProcTLSSecrets   map[string]ExtProcTLSSecrets
 	extensions          []*corev3.TypedExtensionConfig
 	err                 error
 }

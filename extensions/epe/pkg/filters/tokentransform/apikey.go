@@ -27,6 +27,7 @@ import (
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/eval"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
 )
 
@@ -116,7 +117,7 @@ func (apiKeySigner) Prepare(st *filter.Stream, scope *inputs.Scope, cfg any) (an
 	}
 	prepared := make([]PreparedHeader, 0)
 	seen := make(map[string]struct{})
-	var requestHeaders map[string]string
+	var requestHeaders httpreq.Headers
 	if st != nil {
 		requestHeaders = st.Request.Headers
 	}
@@ -153,7 +154,7 @@ func (apiKeySigner) Prepare(st *filter.Stream, scope *inputs.Scope, cfg any) (an
 			if scope != nil {
 				original = scope.Request().Header(name)
 			} else if st != nil {
-				original = st.Request.Headers[name]
+				original = st.Request.Headers.Last(name)
 			}
 			prepared = append(prepared, PreparedHeader{
 				Name:          name,

@@ -21,6 +21,13 @@ import (
 	"testing"
 )
 
+func TestAdminSubcommandUsesWorkbenchFlags(t *testing.T) {
+	err := run(context.Background(), []string{"admin", "--agentiod-service=invalid/name"})
+	if err == nil || !strings.Contains(err.Error(), "invalid agentiod Service name") {
+		t.Fatalf("expected workbench service validation, got %v", err)
+	}
+}
+
 func TestRunRejectsPlaintextDiscoveryPort(t *testing.T) {
 	err := run(context.Background(), []string{"--discovery-address=:15010"})
 	if err == nil {
@@ -69,7 +76,7 @@ func TestPrintEnvFlagDumpsTheEnvironment(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, expected := range []string{
-				"AGENTIO_PUSH_DEBOUNCE", "AGENTIO_KRT_DEBOUNCE",
+				"AGENTIO_PUSH_DEBOUNCE",
 				"AGENTIO_SANDBOX_MODE",
 				"AGENTIO_ENABLE_POLICY_STATUS",
 				"AGENTIO_CA_ROOT_LIFETIME", "AGENTIO_LOG_LEVEL", "AGENTIO_LOG_FORMAT",

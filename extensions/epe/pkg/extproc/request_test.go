@@ -26,6 +26,7 @@ import (
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extProcV3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	structpb "google.golang.org/protobuf/types/known/structpb"
@@ -238,6 +239,42 @@ func TestExtractRequestID(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := extractRequestID(tc.headers); got != tc.want {
 				t.Errorf("extractRequestID() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHandleRequestHeadersSetsStreamRequestID(t *testing.T) {
+	srv := NewServer(ServerDeps{})
+	for _, tc := range []struct {
+		name      string
+		requestID string
+	}{
+		{name: "incoming ID", requestID: "caller-request-id"},
+		{name: "missing ID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			headers := makeRequestHeaders("api.example.com", "/", "GET")
+			if tc.requestID != "" {
+				headers.Headers.Headers = append(headers.Headers.Headers, &corev3.HeaderValue{
+					Key:      "x-request-id",
+					RawValue: []byte(tc.requestID),
+				})
+			}
+			state := newStreamState()
+			if _, err := srv.HandleRequestHeaders(t.Context(), headers, nil, state); err != nil {
+				t.Fatal(err)
+			}
+			if got := state.stream.RequestID; got != tc.requestID {
+				t.Errorf("request context ID = %q, want %q", got, tc.requestID)
+			}
+			id := state.stream.Info.RequestID
+			if tc.requestID == "" {
+				if _, err := uuid.Parse(id); err != nil {
+					t.Errorf("stream request ID = %q, want a UUID", id)
+				}
+			} else if id != tc.requestID {
+				t.Errorf("stream request ID = %q, want %q", id, tc.requestID)
 			}
 		})
 	}

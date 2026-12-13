@@ -50,12 +50,11 @@ spec:
             - --stats-eviction-interval={{ . }}
             {{- end }}
           env:
-            {{- if not (hasKey .Values.agentio.egressGateway.env "AGENTIO_CPU_LIMIT") }}
+            {{- /* Fall back to the CPU request: an unset limits.cpu resourceFieldRef resolves to node allocatable. */}}
+            {{- $cpuBudget := coalesce (dig "limits" "cpu" "" .Values.agentio.egressGateway.resources) (dig "requests" "cpu" "" .Values.agentio.egressGateway.resources) }}
+            {{- if and $cpuBudget (not (hasKey .Values.agentio.egressGateway.env "AGENTIO_CPU_LIMIT")) }}
             - name: AGENTIO_CPU_LIMIT
-              valueFrom:
-                resourceFieldRef:
-                  resource: limits.cpu
-                  divisor: "1"
+              value: {{ $cpuBudget | quote }}
             {{- end }}
             - name: CA_ADDR
               value: {{ include "agentio.gateway.xdsAddress" . | quote }}

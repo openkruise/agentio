@@ -26,3 +26,13 @@ type SourceIdentity struct {
 type SourceReader interface {
 	Lookup(ResourceKey) (SourceIdentity, bool)
 }
+
+// MatchesSource keeps a complete Sandbox publication during updates of the same
+// source, but excludes an object recreated under the same resource key.
+func (r Resource) MatchesSource(source SourceReader) bool {
+	if source == nil {
+		return true
+	}
+	identity, found := source.Lookup(r.Key)
+	return found && identity.UID == r.Facts.SourceIdentity.UID
+}

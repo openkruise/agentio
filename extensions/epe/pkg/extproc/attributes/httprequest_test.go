@@ -21,10 +21,11 @@ import (
 	"testing"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 )
 
 func TestParseHTTPRequest(t *testing.T) {
-	h1 := map[string]string{":authority": "api.openai.com", ":path": "/v1/chat", ":method": "POST"}
+	h1 := httpreq.Headers{":authority": {"api.openai.com"}, ":path": {"/v1/chat"}, ":method": {"POST"}}
 	info1 := parseHTTPRequest(context.Background(), h1)
 	if info1.Host != "api.openai.com" {
 		t.Errorf("expected host 'api.openai.com', got %q", info1.Host)
@@ -36,7 +37,7 @@ func TestParseHTTPRequest(t *testing.T) {
 		t.Errorf("expected method 'POST', got %q", info1.Method)
 	}
 
-	h2 := map[string]string{"host": "example.com", ":path": "/api"}
+	h2 := httpreq.Headers{"host": {"example.com"}, ":path": {"/api"}}
 	info2 := parseHTTPRequest(context.Background(), h2)
 	if info2.Host != "example.com" {
 		t.Errorf("expected host 'example.com', got %q", info2.Host)
@@ -99,10 +100,10 @@ func TestSplitPathAndQuery(t *testing.T) {
 // TestParseHTTPRequest_SplitsHostAndPath verifies the front-door parser splits
 // ":authority" into Host+Port and ":path" into Path+Query.
 func TestParseHTTPRequest_SplitsHostAndPath(t *testing.T) {
-	info := parseHTTPRequest(context.Background(), map[string]string{
-		":authority": "api.example.com:8443",
-		":path":      "/v1/chat?x=1&y=2",
-		":method":    "POST",
+	info := parseHTTPRequest(context.Background(), httpreq.Headers{
+		":authority": {"api.example.com:8443"},
+		":path":      {"/v1/chat?x=1&y=2"},
+		":method":    {"POST"},
 	})
 	if info.Host != "api.example.com" {
 		t.Errorf("expected host=api.example.com, got %q", info.Host)
@@ -118,10 +119,10 @@ func TestParseHTTPRequest_SplitsHostAndPath(t *testing.T) {
 	}
 
 	// Falls back to "host" header when :authority is absent.
-	info2 := parseHTTPRequest(context.Background(), map[string]string{
-		"host":    "fallback.example.com:1234",
-		":path":   "/p",
-		":method": "GET",
+	info2 := parseHTTPRequest(context.Background(), httpreq.Headers{
+		"host":    {"fallback.example.com:1234"},
+		":path":   {"/p"},
+		":method": {"GET"},
 	})
 	if info2.Host != "fallback.example.com" || info2.Port != 1234 {
 		t.Errorf("expected host=fallback.example.com:1234, got %q:%d", info2.Host, info2.Port)
@@ -131,7 +132,7 @@ func TestParseHTTPRequest_SplitsHostAndPath(t *testing.T) {
 	}
 
 	// Empty headers map yields zero HTTPRequest (with non-nil Headers map).
-	info3 := parseHTTPRequest(context.Background(), map[string]string{})
+	info3 := parseHTTPRequest(context.Background(), httpreq.Headers{})
 	if info3.Host != "" || info3.Path != "" || info3.Method != "" || info3.Port != 0 {
 		t.Errorf("expected empty info, got %+v", info3)
 	}
@@ -141,10 +142,10 @@ func TestParseHTTPRequest_SplitsHostAndPath(t *testing.T) {
 // string does not panic; the DEBUG log branch is exercised but the returned
 // Query may be empty or partial.
 func TestParseHTTPRequest_MalformedQuery(t *testing.T) {
-	info := parseHTTPRequest(context.Background(), map[string]string{
-		":authority": "api.example.com",
-		":path":      "/v1/chat?%zz",
-		":method":    "GET",
+	info := parseHTTPRequest(context.Background(), httpreq.Headers{
+		":authority": {"api.example.com"},
+		":path":      {"/v1/chat?%zz"},
+		":method":    {"GET"},
 	})
 	if info.Path != "/v1/chat" {
 		t.Errorf("expected path '/v1/chat', got %q", info.Path)
@@ -154,20 +155,20 @@ func TestParseHTTPRequest_MalformedQuery(t *testing.T) {
 // TestParseHTTPRequest_ExtractsScheme verifies that the :scheme pseudo-header
 // is propagated to HTTPRequest.Scheme.
 func TestParseHTTPRequest_ExtractsScheme(t *testing.T) {
-	info := parseHTTPRequest(context.Background(), map[string]string{
-		":authority": "api.example.com",
-		":path":      "/v1/chat",
-		":method":    "GET",
-		":scheme":    "https",
+	info := parseHTTPRequest(context.Background(), httpreq.Headers{
+		":authority": {"api.example.com"},
+		":path":      {"/v1/chat"},
+		":method":    {"GET"},
+		":scheme":    {"https"},
 	})
 	if info.Scheme != "https" {
 		t.Errorf("expected Scheme 'https', got %q", info.Scheme)
 	}
 
-	info2 := parseHTTPRequest(context.Background(), map[string]string{
-		":authority": "api.example.com",
-		":path":      "/v1/chat",
-		":method":    "GET",
+	info2 := parseHTTPRequest(context.Background(), httpreq.Headers{
+		":authority": {"api.example.com"},
+		":path":      {"/v1/chat"},
+		":method":    {"GET"},
 	})
 	if info2.Scheme != "" {
 		t.Errorf("expected empty Scheme when :scheme absent, got %q", info2.Scheme)
@@ -192,13 +193,13 @@ func TestParseHTTPRequest_InfersPortFromScheme(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			h := map[string]string{
-				":authority": tc.authority,
-				":path":      "/",
-				":method":    "GET",
+			h := httpreq.Headers{
+				":authority": {tc.authority},
+				":path":      {"/"},
+				":method":    {"GET"},
 			}
 			if tc.scheme != "" {
-				h[":scheme"] = tc.scheme
+				h[":scheme"] = []string{tc.scheme}
 			}
 			info := parseHTTPRequest(context.Background(), h)
 			if info.Port != tc.wantPort {
@@ -209,10 +210,10 @@ func TestParseHTTPRequest_InfersPortFromScheme(t *testing.T) {
 }
 
 func TestParseHTTPRequest_CONNECTWithoutExplicitPortDoesNotInferProxySchemePort(t *testing.T) {
-	info := parseHTTPRequest(context.Background(), map[string]string{
-		":authority": "target.example.com",
-		":method":    "CONNECT",
-		":scheme":    "https",
+	info := parseHTTPRequest(context.Background(), httpreq.Headers{
+		":authority": {"target.example.com"},
+		":method":    {"CONNECT"},
+		":scheme":    {"https"},
 	})
 	if info.Port != 0 {
 		t.Fatalf("CONNECT port = %d, want 0 when target authority omits it", info.Port)
@@ -238,11 +239,11 @@ func TestInferPortFromScheme(t *testing.T) {
 
 func TestConnectionPolicyMetadataDoesNotChangeHTTPRequest(t *testing.T) {
 	headers := makeHTTPHeaders(
-		map[string]string{
-			":method":                "GET",
-			":authority":             "example.com",
-			":scheme":                "https",
-			"x-agentio-policy-start": "forged",
+		httpreq.Headers{
+			":method":                {"GET"},
+			":authority":             {"example.com"},
+			":scheme":                {"https"},
+			"x-agentio-policy-start": {"forged"},
 		},
 	)
 	_, want := Extract(t.Context(), headers, makeAttrs(t, nil))
@@ -270,16 +271,16 @@ func TestRequestAfterMutationsKeepsOriginalMatchingInput(t *testing.T) {
 		{name: "CONNECT needs explicit port", ops: filter.SetHeader(":method", "CONNECT").HeaderOps, host: "example.com", port: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			headers := map[string]string{":authority": "example.com", ":scheme": "http", ":method": "GET"}
+			headers := httpreq.Headers{":authority": {"example.com"}, ":scheme": {"http"}, ":method": {"GET"}}
 			original := parseHTTPRequest(t.Context(), headers)
 			original.OriginalDestination = netip.MustParseAddrPort("192.0.2.1:80")
 			got := RequestAfterMutations(t.Context(), original, tc.ops)
 			if got.Host != tc.host || got.Port != tc.port || got.OriginalDestination.IsValid() != tc.keepOriginal {
 				t.Fatalf("effective request=%+v", got)
 			}
-			if original.Host != "example.com" || original.Port != 80 || headers[":authority"] != "example.com" ||
-				headers[":scheme"] != "http" ||
-				headers[":method"] != "GET" {
+			if original.Host != "example.com" || original.Port != 80 || headers.Last(":authority") != "example.com" ||
+				headers.Last(":scheme") != "http" ||
+				headers.Last(":method") != "GET" {
 				t.Fatalf("original request changed: %+v", original)
 			}
 		})

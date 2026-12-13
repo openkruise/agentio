@@ -52,11 +52,14 @@ func TestNeedsBody(t *testing.T) {
 			want:    true,
 		},
 		{
-			name:    "V1RPC POST with form body and content-type charset suffix needs body",
-			v:       SignatureV1RPC,
-			method:  "POST",
-			headers: map[string]string{"content-type": "application/x-www-form-urlencoded; charset=utf-8", "content-length": "7"},
-			want:    true,
+			name:   "V1RPC POST with form body and content-type charset suffix needs body",
+			v:      SignatureV1RPC,
+			method: "POST",
+			headers: map[string]string{
+				"content-type":   "application/x-www-form-urlencoded; charset=utf-8",
+				"content-length": "7",
+			},
+			want: true,
 		},
 		{
 			name:    "V1RPC POST without any body headers does not need body (aliyun CLI query-only)",
@@ -170,6 +173,70 @@ func TestDetect(t *testing.T) {
 				},
 			},
 			want: SignatureV1ROA,
+		},
+		{
+			name: "slsv1 by LOG prefix on an SLS endpoint",
+			req: &RequestSnapshot{
+				Host:    "test-project.cn-hangzhou.LOG.aliyuncs.com.",
+				Headers: map[string]string{"authorization": "LOG AK:Base64Signature=="},
+			},
+			want: SignatureSLSV1,
+		},
+		{
+			name: "LOG outside the SLS endpoint suffix",
+			req: &RequestSnapshot{
+				Host:    "test-project.cn-hangzhou.log.aliyuncs.com.example.org",
+				Headers: map[string]string{"authorization": "LOG AK:Base64Signature=="},
+			},
+			want: SignatureUnknown,
+		},
+		{
+			name: "LOG without a signature",
+			req: &RequestSnapshot{
+				Host:    "test-project.cn-hangzhou.log.aliyuncs.com",
+				Headers: map[string]string{"authorization": "LOG AK:"},
+			},
+			want: SignatureUnknown,
+		},
+		{
+			name: "SLS V4 authorization",
+			req: &RequestSnapshot{
+				Host: "test-project.cn-hangzhou.log.aliyuncs.com",
+				Headers: map[string]string{
+					"authorization": "SLS4-HMAC-SHA256 Credential=AK/20240603/cn-hangzhou/sls/aliyun_v4_request,Signature=abc",
+				},
+			},
+			want: SignatureSLSV4,
+		},
+		{
+			name: "SLS V4 outside the endpoint suffix",
+			req: &RequestSnapshot{
+				Host:    "demo.log.aliyuncs.com.example.org",
+				Headers: map[string]string{"authorization": "SLS4-HMAC-SHA256 Credential=test"},
+			},
+			want: SignatureUnknown,
+		},
+		{
+			name: "anonymous SLS WebTracking",
+			req:  &RequestSnapshot{Host: "demo.cn-hangzhou.log.aliyuncs.com", Path: "/logstores/store/track"},
+			want: SignatureUnknown,
+		},
+		{
+			name: "SLS presigned URL",
+			req: &RequestSnapshot{
+				Host:     "demo.cn-hangzhou.log.aliyuncs.com",
+				RawQuery: "AccessKeyId=AK&Expires=1717416060&Signature=signature",
+			},
+			want: SignatureUnknown,
+		},
+		{
+			name: "LOG on a non-SLS endpoint falls back to the V1-RPC query",
+			req: &RequestSnapshot{
+				Host:     "ecs.cn-hangzhou.aliyuncs.com",
+				Headers:  map[string]string{"authorization": "LOG AK:Signature"},
+				RawQuery: "AccessKeyId=AK&Signature=s&SignatureMethod=HMAC-SHA1",
+			},
+			want: SignatureV1RPC,
 		},
 		{
 			name: "v1rpc by query params",

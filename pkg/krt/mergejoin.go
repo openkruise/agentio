@@ -458,10 +458,6 @@ func JoinWithMergeCollection[T any](cs []Collection[T], merge func(ts []T) *T, o
 			synced: synced,
 		},
 	}
-	if o.debounceInterval > 0 {
-		j.eventHandlers.WithDebounce(o.debounceInterval, o.debounceMaxInterval, o.stop)
-	}
-
 	maybeRegisterCollectionForDebugging(j, o.debugger)
 
 	// Create our queue. When it syncs (that is, all items that were present when Run() was called), we mark ourselves as synced.

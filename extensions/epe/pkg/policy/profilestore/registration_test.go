@@ -15,15 +15,73 @@
 package profilestore
 
 import (
+	"strconv"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/policy/securityprofile"
 	"github.com/openkruise/agentio/pkg/krt"
 )
 
+func TestProfilePublicationDebounce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stop := t.Context().Done()
+		initial := inlineProfile("sandbox", "ns", "1")
+		source := krt.NewMutableCollection(nil, []securityprofile.Profile{*initial}, krt.WithStop(stop))
+		profiles := NewSourceCollection(source.AsCollection(), nil, krt.WithStop(stop))
+		profiles.stop = stop
+		profiles.debounceAfter = 10 * time.Millisecond
+		profiles.debounceMax = 25 * time.Millisecond
+		store := NewStore(0)
+		reg := store.RegisterCollection(profiles)
+		defer reg.UnregisterHandler()
+
+		expectVersion := func(want string) {
+			t.Helper()
+			installed, found := store.snapshot.Load().installed.get(keyFor(initial.Meta))
+			if !found || installed.Meta.Version != want {
+				t.Fatalf("want installed version %s, got %v", want, installed)
+			}
+		}
+		update := func(version string, compileError string) {
+			next := *initial
+			next.Meta.Version = version
+			next.CompileError = compileError
+			source.UpdateObject(next)
+			synctest.Wait()
+		}
+		start := time.Now()
+		if !reg.WaitUntilSynced(stop) {
+			t.Fatal("profile registration did not sync")
+		}
+		expectVersion("1")
+		if elapsed := time.Since(start); elapsed >= profiles.debounceAfter {
+			t.Fatalf("initial publication waited for debounce: %v", elapsed)
+		}
+
+		update("2", "")
+		time.Sleep(8 * time.Millisecond)
+		update("3", "invalid")
+		time.Sleep(9 * time.Millisecond)
+		expectVersion("1")
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		expectVersion("2")
+
+		for version := 4; version <= 6; version++ {
+			update(strconv.Itoa(version), "")
+			time.Sleep(8 * time.Millisecond)
+		}
+		expectVersion("2")
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		expectVersion("6")
+	})
+}
+
 func TestProfileRegistrationUnregistersPublicationsAndDeletes(t *testing.T) {
-	for _, backend := range []string{"informer", "xds"} {
+	for _, backend := range []string{"informer", "debounced", "xds"} {
 		t.Run(backend, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				profile := inlineProfile("sandbox", "ns", "1")
@@ -33,10 +91,15 @@ func TestProfileRegistrationUnregistersPublicationsAndDeletes(t *testing.T) {
 					krt.WithStop(t.Context().Done()),
 				)
 				profiles := NewSourceCollection(source.AsCollection(), nil, krt.WithStop(t.Context().Done()))
+				if backend == "debounced" {
+					profiles.stop = t.Context().Done()
+					profiles.debounceAfter = time.Second
+					profiles.debounceMax = time.Second
+				}
 				var reg krt.HandlerRegistration
 				var snapshot func() any
 				var installed func() *securityprofile.Profile
-				if backend == "informer" {
+				if backend != "xds" {
 					s := NewStore(0)
 					reg = s.RegisterCollection(profiles)
 					snapshot = func() any { return s.snapshot.Load() }
@@ -57,11 +120,21 @@ func TestProfileRegistrationUnregistersPublicationsAndDeletes(t *testing.T) {
 				if installed() == nil || installed().Meta.Version != "1" {
 					t.Fatal("initial profile was not published")
 				}
-				reg.UnregisterHandler()
 				before := snapshot()
+				if backend == "debounced" {
+					next := *profile
+					next.Meta.Version = "pending"
+					source.UpdateObject(next)
+					synctest.Wait()
+					if snapshot() != before {
+						t.Fatal("debounced update published before its quiet period")
+					}
+				}
+				reg.UnregisterHandler()
 				next := *profile
 				next.Meta.Version = "2"
 				source.UpdateObject(next)
+				time.Sleep(profiles.debounceAfter)
 				synctest.Wait()
 				if snapshot() != before {
 					t.Fatal("unregistered store received a publication")

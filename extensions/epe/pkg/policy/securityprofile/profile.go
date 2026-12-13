@@ -242,14 +242,11 @@ func (rm *Match) matchScheme(scheme string) bool {
 	return false
 }
 
-func (rm *Match) matchHeaders(reqHeaders map[string]string) bool {
+func (rm *Match) matchHeaders(reqHeaders httpreq.Headers) bool {
 	for i := range rm.Headers {
 		h := &rm.Headers[i]
-		val, ok := reqHeaders[h.Name]
-		if !ok {
-			return false
-		}
-		if !h.matchValue(val) {
+		values := reqHeaders[h.Name]
+		if len(values) == 0 || !h.matchValue(values[len(values)-1]) {
 			return false
 		}
 	}

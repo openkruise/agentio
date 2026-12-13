@@ -4,7 +4,7 @@ agentio:
   sandbox:
     # Enable Kruise Sandbox discovery and the sidecar Sandbox Manager together.
     # Requires the Kruise Sandbox CRD; not supported with profile=ambient.
-    enabled: false
+    enabled: true
   global:
     hub: docker.io/openkruise
     tag: latest
@@ -21,6 +21,11 @@ agentio:
     # Each rule selects an LLM protocol and lists the host/path groups to audit.
     # Protocols: openai-chat-completions, openai-responses, anthropic-messages.
     rules: []
+  # Shared policy workbench.
+  admin:
+    enabled: false
+    # Existing Secret with a password key. Leave empty to generate and retain one.
+    passwordSecret: ""
   agentiod:
     nameOverride: agentiod
     fullnameOverride: ""
@@ -110,6 +115,10 @@ agentio:
       secretName: agentio-mitm-ca
       secretNamespace: ""
       signMode: SELF_SIGN
+      # SECRET mode derives a shared Sub CA and publishes OCSP and CRLs at crlOrigin.
+      subCAEnabled: false
+      # Client-reachable HTTP origin for signed CRLs advertised in new certificates.
+      crlOrigin: ""
     config:
       name: agentio-config
       primaryName: agentio-config-primary

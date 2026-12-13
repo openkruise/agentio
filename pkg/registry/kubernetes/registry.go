@@ -17,7 +17,6 @@ package kubernetes
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -53,8 +52,6 @@ type Options struct {
 	AgentioConfigMaps *AgentioConfigMapOptions
 	// ClusterDomain is the DNS suffix used to build service hostnames (default cluster.local).
 	ClusterDomain string
-	DebounceAfter time.Duration
-	DebounceMax   time.Duration
 }
 
 // Registry turns Kubernetes and Agentio state into the model collections the
@@ -78,6 +75,7 @@ type Registry struct {
 	GlobalSecurityProfileObjects krt.Collection[*agentsv1alpha1.GlobalSecurityProfile]
 
 	Sandboxes                  *registry.Source[model.Sandbox]
+	SandboxUIDForName          func(namespace, name string) string
 	Workloads                  krt.Collection[model.Workload]
 	Services                   krt.Collection[model.Service]
 	Endpoints                  krt.Collection[model.Endpoint]
@@ -114,14 +112,6 @@ func New(
 		options.ClusterDomain = defaultClusterDomain
 	}
 
-	// Platform policy sources debounce. Sandbox identity and policies propagate immediately.
-	policyOptions := func(name string) []krt.CollectionOption {
-		return []krt.CollectionOption{
-			krt.WithName(name),
-			krt.WithStop(stop),
-			krt.WithDebounce(options.DebounceAfter, options.DebounceMax),
-		}
-	}
 	derivedOptions := func(name string) []krt.CollectionOption {
 		return []krt.CollectionOption{krt.WithName(name), krt.WithStop(stop)}
 	}
@@ -156,22 +146,22 @@ func New(
 	trafficPolicyObjects := newTrafficPoliciesCollection(
 		kubeClient,
 		stop,
-		policyOptions("traffic-policy-objects")...,
+		derivedOptions("traffic-policy-objects")...,
 	)
 	globalTrafficObjects := newGlobalTrafficPoliciesCollection(
 		kubeClient,
 		stop,
-		policyOptions("global-traffic-policy-objects")...,
+		derivedOptions("global-traffic-policy-objects")...,
 	)
 	securityProfileObjects := newSecurityProfilesCollection(
 		kubeClient,
 		stop,
-		policyOptions("security-profile-objects")...,
+		derivedOptions("security-profile-objects")...,
 	)
 	globalSecurityObjects := newGlobalSecurityProfilesCollection(
 		kubeClient,
 		stop,
-		policyOptions("global-security-profile-objects")...,
+		derivedOptions("global-security-profile-objects")...,
 	)
 	r.ConfigMaps = configMaps
 	r.TrafficPolicyObjects, r.GlobalTrafficPolicyObjects = trafficPolicyObjects, globalTrafficObjects
@@ -193,6 +183,7 @@ func New(
 			TrustDomain: options.TrustDomain,
 		}, stop)
 		r.Sandboxes = sandboxSource.Sandboxes
+		r.SandboxUIDForName = sandboxSource.SandboxUIDForName
 	}
 	// Every eligible Pod remains a communication endpoint, regardless of the
 	// runtime it hosts or the runtime's lifecycle.

@@ -42,13 +42,13 @@ type legacyRctx struct {
 }
 
 func makeRctx(contentType string) *legacyRctx {
-	headers := map[string]string{
+	headers := httpreq.Headers{
 		// Default to a supported MCP protocol version so enforcement-path tests
 		// pass the version gate. Version-specific tests override this key.
-		"mcp-protocol-version": "2025-11-25",
+		"mcp-protocol-version": {"2025-11-25"},
 	}
 	if contentType != "" {
-		headers["content-type"] = contentType
+		headers["content-type"] = []string{contentType}
 	}
 	return &legacyRctx{
 		Request: httpreq.HTTPRequest{

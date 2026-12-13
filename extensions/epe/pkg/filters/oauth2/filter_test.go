@@ -60,7 +60,7 @@ func requestStream(host, path, contentType string) *filter.Stream {
 			Method:  "POST",
 			Scheme:  "https",
 			Port:    9443,
-			Headers: map[string]string{"content-type": contentType, "authorization": "Bearer tool-token"}}},
+			Headers: httpreq.Headers{"content-type": {contentType}, "authorization": {"Bearer tool-token"}}}},
 	}
 }
 func replyJSON(t *testing.T, action filter.Action, status int) map[string]any {
@@ -384,7 +384,7 @@ func TestResourceInjectionUsesIdentityOnEveryRequest(t *testing.T) {
 			source: s,
 		}
 		st := requestStream("api.unrelated.test", "/items", "")
-		st.Request.Headers["authorization"] = incoming
+		st.Request.Headers["authorization"] = []string{incoming}
 		for range 2 {
 			action, err := f.OnRequestHeaders(t.Context(), st)
 			if err != nil || action.Kind() != filter.KindContinue {
@@ -394,7 +394,7 @@ func TestResourceInjectionUsesIdentityOnEveryRequest(t *testing.T) {
 				t.Fatalf("header=%v", action.Mutations())
 			}
 		}
-		if len(s.calls) != 2 || st.Request.Headers["authorization"] != incoming {
+		if len(s.calls) != 2 || st.Request.Headers.Last("authorization") != incoming {
 			t.Fatal("cached token or mutated read-only request")
 		}
 	}

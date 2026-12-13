@@ -15,7 +15,7 @@
 # limitations under the License.
 
 # Match the release-0.1 runtime, including its firewall tools.
-ARG BASE_IMAGE=gcr.io/istio-release/base:1.29-2026-04-09T19-02-21@sha256:0336dad724a520726f79cbcf3448a62b7f1f4a5dbb94923223233246f5026f22
+ARG BASE_IMAGE=docker.io/istio/base:1.29-2026-04-09T19-02-21@sha256:0336dad724a520726f79cbcf3448a62b7f1f4a5dbb94923223233246f5026f22
 FROM ${BASE_IMAGE}
 WORKDIR /
 ARG TARGETARCH

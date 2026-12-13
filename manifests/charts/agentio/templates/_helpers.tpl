@@ -37,6 +37,9 @@
 {{- end -}}
 
 {{- define "agentio.validate" -}}
+{{- if and .Values.agentiod.mitm.subCAEnabled (ne .Values.agentiod.mitm.signMode "SECRET") -}}
+{{- fail "agentiod.mitm.subCAEnabled requires signMode=SECRET" -}}
+{{- end -}}
 {{- if and .Values.egressGateway.enabled (ne (include "gateway.serviceAccountName" .) (include "gateway.fullname" .)) -}}
 {{- fail "egressGateway.serviceAccount.name must match the gateway name; set egressGateway.fullnameOverride to rename the gateway and its identity together" -}}
 {{- end -}}
@@ -103,6 +106,15 @@
 {{- fail "epe.credentialProvider.mtls.secret.namespace and name are required when source=secret" -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{- define "admin.selectorLabels" -}}
+app.kubernetes.io/name: agentio-admin
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{- define "agentio.adminPasswordSecretName" -}}
+{{- default (printf "%s-admin-password" .Release.Name) .Values.admin.passwordSecret -}}
 {{- end -}}
 
 {{- define "agentiod.name" -}}

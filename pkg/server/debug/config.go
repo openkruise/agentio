@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/openkruise/agentio/pkg/compiler"
+	"github.com/openkruise/agentio/pkg/diagnosis"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
@@ -53,10 +54,7 @@ type configDebugMetadata struct {
 	CreationTimestamp *time.Time `json:"creationTimestamp,omitempty"`
 }
 
-type configDebugFailure struct {
-	Key     string `json:"key"`
-	Message string `json:"message"`
-}
+type configDebugFailure = diagnosis.Failure
 
 func configDebugSnapshotAt(
 	now time.Time,
@@ -167,7 +165,7 @@ func configDebugItemMatches(item configDebugItem, filter configDebugFilter) bool
 }
 
 func configDebugAgentioConfig(configuration model.AgentioConfiguration) (configDebugItem, error) {
-	spec, err := marshalConfigDebugProto(configuration.Value)
+	spec, err := diagnosis.MarshalRedactedProto(configuration.Value)
 	return configDebugItem{
 		Kind: "AgentioConfig",
 		Metadata: configDebugMetadata{
@@ -183,7 +181,7 @@ func configDebugTrafficPolicy(policy model.TrafficPolicy) (configDebugItem, erro
 	if policy.Global {
 		kind, namespace = "GlobalTrafficPolicy", ""
 	}
-	spec, err := marshalConfigDebugJSON(policy.Spec)
+	spec, err := diagnosis.MarshalRedactedJSON(policy.Spec)
 	return configDebugItem{
 		Kind: kind,
 		Metadata: configDebugMetadata{
@@ -201,8 +199,8 @@ func configDebugSecurityProfile(profile model.SecurityProfile) (configDebugItem,
 		kind, namespace = "GlobalSecurityProfile", ""
 	}
 	safeSpec := profile.Spec.DeepCopy()
-	redactConfigDebugSecurityProfile(safeSpec)
-	spec, err := marshalConfigDebugJSON(safeSpec)
+	diagnosis.RedactSecurityProfile(safeSpec)
+	spec, err := diagnosis.MarshalRedactedJSON(safeSpec)
 	return configDebugItem{
 		Kind: kind,
 		Metadata: configDebugMetadata{
@@ -215,7 +213,7 @@ func configDebugSecurityProfile(profile model.SecurityProfile) (configDebugItem,
 }
 
 func configDebugGateway(gateway model.Gateway) (configDebugItem, error) {
-	spec, err := marshalConfigDebugProto(gateway.Config)
+	spec, err := diagnosis.MarshalRedactedProto(gateway.Config)
 	return configDebugItem{
 		Kind: "Gateway",
 		Metadata: configDebugMetadata{

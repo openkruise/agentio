@@ -62,8 +62,9 @@ type Inputs struct {
 	Gateway                    model.Gateway
 	GlobalExtProc              *configv1.ExtProcProvider
 	AdditionalExtProcs         []*configv1.ExtProcProvider
-	BodyProcessing             *structpb.Struct
+	ExtProcTLSSecrets          map[string]ExtProcTLSSecrets
 	EgressAuthorization        *configv1.EgressAuthorization
+	BodyProcessing             *structpb.Struct
 	Services                   []model.Service
 	Endpoints                  []model.Endpoint
 	GatewayPatches             []model.GatewayPatch
@@ -76,6 +77,13 @@ type Inputs struct {
 	// UpstreamTrustBundle contains validated public and additional upstream CA PEM.
 	// Direct builders without a bundle use the legacy gateway-local CA file.
 	UpstreamTrustBundle string
+}
+
+// ExtProcTLSSecrets names the resolved ADS secrets for a processor cluster.
+// A cluster with Kubernetes certificate references but no entry has no upstream endpoints.
+type ExtProcTLSSecrets struct {
+	Certificate       string
+	ValidationContext string
 }
 
 type effectiveConfig struct {
@@ -178,6 +186,7 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 		upstreamTrustBundle: inputs.UpstreamTrustBundle,
 		egressAuthorization: inputs.EgressAuthorization,
 		dnsCacheSettings:    inputs.Gateway.Config.GetDnsCache(),
+		extProcTLSSecrets:   inputs.ExtProcTLSSecrets,
 	}
 	clusters, err := b.clusters(effective)
 	if err != nil {
@@ -241,7 +250,12 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 		}
 		name := ExtProcCluster
 		if i > 0 {
-			name = additionalExtProcName(provider)
+			name = AdditionalExtProcName(provider)
+		}
+		if model.ExtProcUsesCertificateRefs(provider.GetTls()) {
+			if _, ready := inputs.ExtProcTLSSecrets[name]; !ready {
+				continue
+			}
 		}
 		port := provider.GetPort()
 		if port == 0 {
@@ -362,7 +376,8 @@ func scopedResource(gateway model.Gateway, typeURL, name string, message proto.M
 	}, nil
 }
 
-func additionalExtProcName(provider *configv1.ExtProcProvider) string {
+// AdditionalExtProcName is the Envoy filter and cluster name of a named processor.
+func AdditionalExtProcName(provider *configv1.ExtProcProvider) string {
 	return "agentio.additional-ext-proc." + provider.GetName()
 }
 

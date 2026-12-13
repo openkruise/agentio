@@ -434,7 +434,7 @@ func TestParseLegacyWhenNormalizesIntoHeaderSelector(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	st, scope := testRequest(map[string]string{"x-guard": "disabled"})
+	st, scope := testRequest(map[string][]string{"x-guard": {"disabled"}})
 	prepared, empty, err := prepareAPIKey(t, st, scope, cfg.SignerCfg.(ApiKeyConfig))
 	if err != nil {
 		t.Fatal(err)

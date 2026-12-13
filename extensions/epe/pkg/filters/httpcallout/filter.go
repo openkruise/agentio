@@ -34,7 +34,6 @@ import (
 type Filter struct {
 	filter.PassThrough
 	cfg    Config
-	id     filter.UnitID
 	client Client
 }
 
@@ -66,7 +65,7 @@ func NewDescriptor(deps Deps) filter.Descriptor[Config] {
 			return filter.PhaseResponseHeaders
 		},
 		New: func(rule filter.RuleConfig[Config]) filter.Filter {
-			return &Filter{cfg: rule.Cfg, id: rule.ID, client: deps.Client}
+			return &Filter{cfg: rule.Cfg, client: deps.Client}
 		},
 	}
 }
@@ -116,46 +115,36 @@ func (f *Filter) OnResponseBody(ctx context.Context, st *filter.Stream, body fil
 // identically wherever it was reached from. body is the zero Body in the headers
 // phase, which the builder ignores because that phase collects none.
 func (f *Filter) requestCallout(ctx context.Context, st *filter.Stream, body filter.Body) (filter.Action, error) {
-	inv, err := buildRequestInvocation(f.cfg, f.id, st, body)
+	inv, err := buildRequestInvocation(f.cfg, st, body)
 	if err != nil {
 		return filter.Action{}, err
 	}
-	return f.callout(ctx, PhaseRequest, inv)
+	return f.callout(ctx, st, inv)
 }
 
 func (f *Filter) responseCallout(ctx context.Context, st *filter.Stream, body filter.Body) (filter.Action, error) {
-	inv, err := buildResponseInvocation(f.cfg, f.id, st, body)
+	inv, err := buildResponseInvocation(f.cfg, st, body)
 	if err != nil {
 		return filter.Action{}, err
 	}
-	return f.callout(ctx, PhaseResponse, inv)
+	return f.callout(ctx, st, inv)
 }
 
 // callout sends one invocation and translates the answer. Every failure is
 // returned as an error so the framework's OnError policy resolves it; this
 // filter never hand-builds a deny, which is also what keeps the endpoint URL and
 // the remote's text out of anything the client can see.
-func (f *Filter) callout(ctx context.Context, phase Phase, inv Invocation) (filter.Action, error) {
-	// Validate what EPE built before spending a network round trip on it: a
-	// malformed invocation is an EPE bug, and the endpoint's rejection of it
-	// would be a far less specific error.
-	if err := inv.Validate(); err != nil {
-		return filter.Action{}, err
-	}
+func (f *Filter) callout(ctx context.Context, st *filter.Stream, inv Invocation) (filter.Action, error) {
 	if f.client == nil {
 		return filter.Action{}, fmt.Errorf("callout client is not configured")
 	}
-	decision, err := f.client.Call(ctx, f.cfg.Provider, inv)
+	phase := inv.Phase()
+	decision, err := f.client.Call(ctx, f.cfg.Provider, st.Info.RequestID, inv)
 	if err != nil {
 		// Wrapping names the phase for the log; the client already scrubbed the
 		// endpoint out, and the client never sees this text because the
 		// framework generates the deny from OnError.
 		return filter.Action{}, fmt.Errorf("%s-phase callout failed: %w", phase, err)
-	}
-	// The phase is what the answer's shape is judged against: which object it
-	// may mutate depends on the direction being intercepted.
-	if err := decision.Validate(phase); err != nil {
-		return filter.Action{}, err
 	}
 	return decisionAction(phase, decision)
 }

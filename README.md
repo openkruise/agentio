@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="logo/agentio-icon-transparent.png" alt="Agentio logo" width="180">
+  <img src="logo/concepts/shared-chart.svg" alt="Agentio logo" width="180">
 </p>
 
 <p align="center">
@@ -31,6 +31,10 @@ For a detailed comparison, see [Why not just Istio?](docs/concepts/why-not-just-
 ## Quick Start
 
 Install Agentio, enroll a workload, and apply your first traffic policy with the [getting started guide](docs/getting-started.md).
+
+Inspect the policies published for a Pod and its bound Sandboxes and trace an HTTP request using the [read-only policy workbench](docs/design/policy-admin-workbench.md).
+
+Connect a gRPC external processor or an HTTP webhook to process outbound traffic. See [Egress gateway extensions](docs/concepts/egress-gateway-extensions.md).
 
 ## License & Attribution
 

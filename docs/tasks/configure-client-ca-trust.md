@@ -64,6 +64,43 @@ The two container lists replace (not append to) their global counterparts. The l
 
 The webhook selectors are mutually exclusive: each selected Pod reaches the injector once, even when both CA and sidecar injection are enabled. Agentiod waits for its namespace cache to synchronize before accepting injection requests. CA bundle distribution remains independent of Namespace/Pod injection labels and opt-outs.
 
+## Mount the bundle at a system CA file
+
+Some clients read a fixed system CA file even when the injector sets trust environment variables. To support these clients, define the permitted file paths in Helm values. Choose paths that match your application images. The default `systemBundlePaths` map is empty.
+
+```yaml
+agentiod:
+  injector:
+    clientTrust:
+      enabled: true
+      systemBundlePaths:
+        debian: /etc/ssl/certs/ca-certificates.crt
+        alpine: /etc/ssl/cert.pem
+        rhel: /etc/pki/tls/certs/ca-bundle.crt
+```
+
+Set the Pod annotation to a single YAML or JSON object that maps exact container names to preset names. For a Deployment, put the annotation under `spec.template.metadata.annotations`. Use a block scalar (`|`) to keep a multiline YAML value as a string.
+
+```yaml
+metadata:
+  annotations:
+    sidecar.agentio.kruise.io/client-trust-system-bundle: |
+      app: debian
+      worker: alpine
+```
+
+The equivalent JSON form fits on one line.
+
+```yaml
+metadata:
+  annotations:
+    sidecar.agentio.kruise.io/client-trust-system-bundle: '{"app":"debian","worker":"alpine"}'
+```
+
+The annotation applies only to containers already selected for client trust. In this example, `app` and `worker` each receive an extra read-only mount at their chosen path. Other selected containers use the standard bundle directory and environment variables. The injector rejects malformed mappings, unknown presets and conflicting mounts.
+
+Each file mount uses the volume and projected file identified by `files.caBundle`. The injector points the container's trust variables at the system path, subject to `envConflictPolicy`. The mount hides the image's original CA file, so include any required private roots in the bundle. Kubernetes pins the file at Pod creation through [`subPath`](https://kubernetes.io/docs/concepts/configuration/configmap/#mounted-configmaps-are-updated-automatically). **Recreate these Pods whenever the bundle changes.**
+
 ## Add public and private CA sources
 
 ```yaml
@@ -117,9 +154,9 @@ agentiod:
       envConflictPolicy: Preserve
 ```
 
-Omit `mounts` to use the managed bundle. Explicit mounts replace the default and require an explicit `files.caBundle`. Each mount requires explicit `items`, is read-only, and does not use `subPath`.
+Omit `mounts` to use the managed bundle. Explicit mounts replace the default and require an explicit `files.caBundle`. Each configured directory mount is read-only and requires explicit `items`.
 
-`env` lists only environment variable names; every listed variable receives the `files.caBundle` path. Every selected container also receives `AGENTIO_TRUST_BUNDLE`, which custom clients must read and load into their TLS trust context:
+`env` lists only environment variable names. Every listed variable receives the container's bundle path, which defaults to `files.caBundle`. Every selected container also receives `AGENTIO_TRUST_BUNDLE`, which custom clients must read and load into their TLS trust context:
 
 ```python
 import os

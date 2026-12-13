@@ -67,13 +67,13 @@ func blacklistCfg() Config {
 
 // runRawBody drives the body phase with raw bytes and caller-supplied headers,
 // defaulting the protocol version to a supported one.
-func runRawBody(t *testing.T, cfg Config, headers map[string]string, body []byte) filter.Action {
+func runRawBody(t *testing.T, cfg Config, headers httpreq.Headers, body []byte) filter.Action {
 	t.Helper()
 	if headers == nil {
-		headers = map[string]string{}
+		headers = httpreq.Headers{}
 	}
 	if _, ok := headers[mcpProtocolVersionHeader]; !ok {
-		headers[mcpProtocolVersionHeader] = "2025-11-25"
+		headers[mcpProtocolVersionHeader] = []string{"2025-11-25"}
 	}
 	st := &filter.Stream{RequestContext: filter.RequestContext{Request: httpreq.HTTPRequest{Headers: headers}}}
 	f := New(filter.RuleConfig[Config]{ID: filter.UnitID{Scope: "ns/p", Name: "r"}, Cfg: cfg})
@@ -118,7 +118,7 @@ func TestOnRequestBody(t *testing.T) {
 	tests := []struct {
 		name    string
 		cfg     Config
-		headers map[string]string
+		headers httpreq.Headers
 		body    func(t *testing.T) []byte
 		want    filter.ActionKind
 	}{
@@ -129,7 +129,7 @@ func TestOnRequestBody(t *testing.T) {
 			// decompressing MCP server executes what the ACL never read.
 			name:    "gzip-encoded denied call is decoded and judged",
 			cfg:     blacklistCfg(),
-			headers: map[string]string{"content-encoding": "gzip"},
+			headers: httpreq.Headers{"content-encoding": {"gzip"}},
 			body:    func(t *testing.T) []byte { return gzipped(t, deniedCall) },
 			want:    filter.KindStop,
 		},
@@ -139,7 +139,7 @@ func TestOnRequestBody(t *testing.T) {
 			// being denied.
 			name:    "gzip-encoded allowed call passes",
 			cfg:     whitelistCfg(),
-			headers: map[string]string{"content-encoding": "gzip"},
+			headers: httpreq.Headers{"content-encoding": {"gzip"}},
 			body:    func(t *testing.T) []byte { return gzipped(t, allowedCall) },
 			want:    filter.KindContinue,
 		},
@@ -212,7 +212,7 @@ func TestOnRequestBody(t *testing.T) {
 			// upstream decides what to do with it.
 			name:    "long coding chain is refused, verdict follows defaultAction",
 			cfg:     blacklistCfg(),
-			headers: map[string]string{"content-encoding": "gzip, gzip, gzip, gzip"},
+			headers: httpreq.Headers{"content-encoding": {"gzip, gzip, gzip, gzip"}},
 			body:    func(t *testing.T) []byte { return nestedGzip(t, make([]byte, 1<<20), 4) },
 			want:    filter.KindContinue,
 		},
@@ -220,7 +220,7 @@ func TestOnRequestBody(t *testing.T) {
 			// A single coding — what real clients send — still works.
 			name:    "single coding still decodes",
 			cfg:     blacklistCfg(),
-			headers: map[string]string{"content-encoding": "gzip"},
+			headers: httpreq.Headers{"content-encoding": {"gzip"}},
 			body:    func(t *testing.T) []byte { return gzipped(t, deniedCall) },
 			want:    filter.KindStop,
 		},
@@ -329,7 +329,7 @@ func TestParse_NormalizesUnsupportedVersionAction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	act := runRawBody(t, cfg, map[string]string{mcpProtocolVersionHeader: "1999-01-01"}, []byte(deniedCall))
+	act := runRawBody(t, cfg, httpreq.Headers{mcpProtocolVersionHeader: {"1999-01-01"}}, []byte(deniedCall))
 	if act.Kind() != filter.KindContinue {
 		t.Errorf("unsupportedVersionAction %q was not honoured as passthrough", "Passthrough")
 	}

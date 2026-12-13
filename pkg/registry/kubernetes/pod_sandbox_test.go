@@ -123,6 +123,9 @@ func TestRegistryPodSandboxesAndRuntimeOwnership(t *testing.T) {
 					return s != nil && s.Attester != nil &&
 						s.Attester.WorkloadUID == podsource.WorkloadUID("test", warm)
 				}, "runtime binding joins ordinary Pod Sandboxes")
+				if uid := r.SandboxUIDForName("demo", "pool"); uid != "kruise:assigned-sandbox" {
+					t.Fatalf("cached delivery UID for demo/pool = %q", uid)
+				}
 			}
 			want := 0
 			if kruiseEnabled {
@@ -295,6 +298,16 @@ func TestPodPoliciesReachWorkloadsWithoutSandboxes(t *testing.T) {
 				return w != nil && len(w.AuthorizationPolicies) == 0 && len(w.Extensions) == 4 &&
 					slices.Equal(c.PolicyNames(w.Uid, model.PolicyKindTrafficPolicy), []string{refs[0], refs[2]})
 			}, "Pod label updates reselect Workload policies")
+
+			if err := client.AgentsAPI().AgentsV1alpha1().TrafficPolicies("demo").
+				Delete(ctx, selected.Name, metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			testutil.Eventually(t, func() bool {
+				w := getWorkload("injected")
+				return w != nil && len(w.AuthorizationPolicies) == 0 &&
+					slices.Equal(c.PolicyNames(w.Uid, model.PolicyKindTrafficPolicy), []string{refs[0], refs[2]})
+			}, "TrafficPolicy deletion withdraws Workload policy references")
 		})
 	}
 }

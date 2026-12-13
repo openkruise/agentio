@@ -122,7 +122,7 @@ func TestEvalWhen_RequestFieldAccess(t *testing.T) {
 			name: "complex expression with headers",
 			expr: `result == "blocked" && request.headers["x-priority"] == "high"`,
 			scope: Scope{
-				Scope:  *inputs.NewScope(inputs.RequestFrom(httpreq.HTTPRequest{Headers: map[string]string{"x-priority": "high"}}), inputs.Workload{}, inputs.Profile{}, inputs.Rule{}, nil),
+				Scope:  *inputs.NewScope(inputs.RequestFrom(httpreq.HTTPRequest{Headers: httpreq.Headers{"x-priority": {"high"}}}), inputs.Workload{}, inputs.Profile{}, inputs.Rule{}, nil),
 				Result: "blocked",
 			},
 			want: true,

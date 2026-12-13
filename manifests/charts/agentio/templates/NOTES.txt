@@ -1,5 +1,13 @@
 Agentio was installed with the {{ .Values.profile }} profile.
 
+{{- if and .Values.admin .Values.admin.enabled }}
+
+Open the policy workbench at http://localhost:8080 after starting this forward.
+  kubectl -n {{ .Release.Namespace }} port-forward service/agentio-admin 8080:8080
+Read the password with this command and sign in as admin.
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "agentio.adminPasswordSecretName" . }} -o jsonpath='{.data.password}' | base64 --decode
+{{- end }}
+
 Control plane:
   {{ include "agentiod.fullname" . }}.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}:15012
 

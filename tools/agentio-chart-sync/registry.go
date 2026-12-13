@@ -145,6 +145,7 @@ func adaptIntegrationNamespace(target string, agentio *yamlv3.Node, controller b
 	if namespace := yamlMappingValue(yamlMappingValue(agentio, parent), key); namespace != nil {
 		namespace.Value = "sandbox-system"
 	}
+	setIntegrationSandboxEnabled(agentio)
 	if controller {
 		return nil
 	}
@@ -268,6 +269,14 @@ Qualified repositories retain their host. Digests take precedence over tags. */}
 {{- end -}}
 {{- end -}}
 `
+
+// Sandboxes are the only workload source in the OpenKruise integration, so the
+// integration defaults Sandbox discovery on even though the standalone chart does not.
+func setIntegrationSandboxEnabled(root *yamlv3.Node) {
+	if enabled := yamlMappingValue(yamlMappingValue(root, "sandbox"), "enabled"); enabled != nil {
+		enabled.Value = "true"
+	}
+}
 
 func setIntegrationGatewayModes(root *yamlv3.Node) {
 	if enabled := yamlMappingValue(yamlMappingValue(root, "egressGateway"), "enabled"); enabled != nil {

@@ -77,7 +77,7 @@ func TestCalloutProcess(t *testing.T) {
 		defer s.Close()
 		url = s.URL
 	case "epe":
-		f := newFixtureWithEndpoints(t, *processEndpoint, *processUpstream)
+		f := newFixtureWithEndpoints(t, *processEndpoint, *processUpstream, nil)
 		url = f.url
 	default:
 		t.Fatalf("unknown role %q", *processRole)
@@ -90,8 +90,8 @@ func TestCalloutProcess(t *testing.T) {
 
 func newIsolatedFixture(t *testing.T) *fixture {
 	t.Helper()
-	if *envoyImage == "" {
-		t.Skip("set -envoy-image to run isolated load")
+	if *envoyImage == "" && *envoyBinary == "" {
+		t.Skip("set -envoy-image or -envoy-binary to run isolated load")
 	}
 	dir := *processArtifacts
 	if dir == "" {
@@ -125,6 +125,7 @@ func newIsolatedFixture(t *testing.T) *fixture {
 			"-callout-connection-window=" + strconv.Itoa(*calloutConnectionWindow),
 			"-callout-process-ready=" + ready,
 			"-envoy-image=" + *envoyImage,
+			"-envoy-binary=" + *envoyBinary,
 			"-callout-forward-headers=" + strconv.FormatBool(*forwardHeaders),
 			"-callout-process-endpoint=" + endpoint,
 			"-callout-process-upstream=" + upstream,

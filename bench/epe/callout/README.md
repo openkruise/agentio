@@ -9,16 +9,23 @@ go test -race ./bench/epe/callout/... ./test/fixtures/httpcallout/... \
   ./extensions/epe/pkg/filters/httpcallout ./extensions/epe/pkg/extensionprovider
 ```
 
-The Envoy integration test requires Linux with Docker host networking and a local Envoy image:
+Run the Envoy integration tests on Linux with a local Envoy image and Docker host networking:
 
 ```sh
-go test -v ./bench/epe/callout -run '^TestEnvoyE2E$' \
+go test -v ./bench/epe/callout -run '^TestEnvoy(E2E|CalloutPhases)$' \
   -args -envoy-image envoyproxy/envoy:v1.39.4
 ```
 
-The path is HTTP client → Envoy → real EPE ext_proc gRPC server → real provider HTTP client → callout server; allowed traffic also reaches a real HTTP echo upstream. EPE policy projection, engine, body buffering and mutations use production code. The fixture injects a static policy resolver and synthetic workload identity through Envoy filter state. It does **not** deploy agentiod, Kubernetes, xDS policy distribution, TLS, or a production EPE main process. Absent `-envoy-image`, Docker tests explicitly skip.
+For a kind test Pod with Envoy installed, copy in the Linux test binary built for the Pod's architecture and run:
 
-The e2e matrix covers both phases, fail-open/closed, all endpoint modes, exact call counts (no silent identity bypass or retries), upstream reachability, header and body mutations, and same-provider recovery after faults. Each invocation creates a named temporary Envoy container and removes it on completion. Other containers and clusters are untouched. Do not run concurrently with capacity measurements on the same machine.
+```sh
+/tmp/callout.test -test.v -test.run '^TestEnvoyCalloutPhases$' -envoy-binary /usr/local/bin/envoy
+/tmp/callout.test -test.v -test.run '^TestEnvoyCalloutPhases$' -envoy-binary /usr/local/bin/envoy -callout-http2
+```
+
+The test starts a dedicated Envoy listener, EPE ext_proc server, HTTPCallout endpoint and HTTP origin on ephemeral loopback ports. EPE policy projection, buffering and mutations use production code. The fixture uses a static policy resolver and sets workload identity through Envoy filter state. The integration tests skip when both Envoy flags are omitted.
+
+`TestEnvoyCalloutPhases` checks the request and response POSTs, their shared `X-Request-ID`, caller metadata, binary bodies, and bidirectional header and body mutations. It also verifies that a denial keeps the request from reaching the origin. `TestEnvoyE2E` covers failure policies and same-provider recovery.
 
 ## Performance and stability
 
@@ -31,7 +38,7 @@ go test -v ./bench/epe/callout -run '^TestEnvoyLoad$' -timeout 15m -args \
   -callout-rounds 10 -callout-body 1024
 ```
 
-Each round must complete all requests, validate every expected response and observe exactly one callout per request. `RESULT` JSON records throughput, latency, error counts, per-second counts, post-GC heap, goroutines, FDs and active callouts. Heap samples include measurement arrays retained for reporting; compare rounds with identical sizes. A round has a 10-minute safety deadline; deadline expiry fails instead of reporting a partial run as success. Body sizes are 0..1 MiB, with the fixture policy limit set to 2 MiB.
+Each round must complete all requests, validate every expected response and observe the expected POST count. The baseline sends zero. Each enabled direction sends one POST when it reaches the callout, including when body collection is enabled. `RESULT` JSON records throughput, latency, error counts, per-second counts, post-GC heap, goroutines, FDs and active callouts. Heap samples include measurement arrays retained for reporting; compare rounds with identical sizes. A round has a 10-minute safety deadline; deadline expiry fails instead of reporting a partial run as success. Body sizes are 0..1 MiB, with the fixture policy limit set to 2 MiB.
 
 `-callout-path` selects `/request/<mode>/<open|closed>`, `/response/<mode>/<open|closed>` or `/headers/<mode>/<open|closed>`. `/baseline` keeps Envoy and EPE but resolves no callout rule. Load validation supports unchanged echo bodies with HTTP 200, or an expected non-200 status via `-callout-status` (e.g. 500 for fault/fail-closed). Mutation and custom-response contents are checked by e2e, not the load mode.
 
@@ -55,7 +62,7 @@ for phase in headers request; do
 done
 ```
 
-Without that flag, headers are not forwarded (`headers.mode: none`); the `/headers/` route then sends only request metadata, without buffering a body.
+Without that flag, `headers.mode: none` hides ordinary headers. The `/headers/` route sends one request invocation with the request target and available caller context.
 
 ## Isolated EPE measurements
 
@@ -86,7 +93,7 @@ For connection saturation, `python3 compare-h2c.py --slow-sweep` compares HTTP/1
 
 For flow-control diagnosis, `-callout-connection-window` sets the endpoint's HTTP/2 connection receive window in bytes; zero uses Go's default. It propagates to isolated endpoint processes and leaves the per-stream window unchanged. EPE cannot enlarge a peer's receive window from its client configuration. A high stream cap sharing a small connection window can increase flow-control waits and lock contention when sending large bodies. Tune the server window independently from the client stream cap and measure both memory and tail latency.
 
-See [capacity planning and measured results](../../../docs/reference/epe-configuration.md#capacity-planning-and-measured-defaults) for cold-start validation, the controlled 1 MiB comparison, default pool capacity and idle-retention tradeoffs. Keep generated JSON, raw logs and profiles outside the repository.
+See [capacity planning and measured results](../../../docs/reference/epe-configuration.md#sizing-the-connection-pool) for cold-start validation, the controlled 1 MiB comparison, default pool capacity and idle-retention tradeoffs. Keep generated JSON, raw logs and profiles outside the repository.
 
 ## Protocol default capacity matrix
 
@@ -98,4 +105,4 @@ Raw logs and structured records go to `default-results/`; overloaded cases retai
 Fixed-rate latency includes waiting in the load generator, and reported throughput includes final draining; use successful completions, errors and the per-second bins together when judging whether a requested rate is sustainable.
 The harness sets the EPE ext_proc cluster's `max_requests` and `max_pending_requests` to 8,192 so Envoy's default 1,024-request circuit breaker does not reject the high-concurrency cases before they reach the callout pool.
 Use `--prefix capacity-` to select the 500ms HTTP2 capacity-boundary cases, or `--output <directory>` to retain a separate repeat.
-The [configuration reference](../../../docs/reference/epe-configuration.md#capacity-planning-and-measured-defaults) summarizes the measured capacity boundaries, overload failures and idle-retention tradeoff.
+The [configuration reference](../../../docs/reference/epe-configuration.md#sizing-the-connection-pool) summarizes the measured capacity boundaries, overload failures and idle-retention tradeoff.

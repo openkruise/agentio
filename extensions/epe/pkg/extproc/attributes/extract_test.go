@@ -42,11 +42,13 @@ func makeAttrs(t testing.TB, fields map[string]any) map[string]*structpb.Struct 
 	return map[string]*structpb.Struct{ExtProcAttrsKey: inner}
 }
 
-// makeHTTPHeaders builds an extProcPb.HttpHeaders from a plain map.
-func makeHTTPHeaders(kv map[string]string) *extProcPb.HttpHeaders {
+// makeHTTPHeaders builds Envoy header entries from the test's header values.
+func makeHTTPHeaders(headers httpreq.Headers) *extProcPb.HttpHeaders {
 	hm := &corev3.HeaderMap{}
-	for k, v := range kv {
-		hm.Headers = append(hm.Headers, &corev3.HeaderValue{Key: k, RawValue: []byte(v)})
+	for name, values := range headers {
+		for _, value := range values {
+			hm.Headers = append(hm.Headers, &corev3.HeaderValue{Key: name, RawValue: []byte(value)})
+		}
 	}
 	return &extProcPb.HttpHeaders{Headers: hm}
 }
@@ -81,20 +83,20 @@ func TestExtractSandboxMetadataPrecedence(t *testing.T) {
 }
 
 func TestExtract(t *testing.T) {
-	fullHeaders := map[string]string{
-		":authority": "api.example.com:8443",
-		":path":      "/v1/chat?x=1",
-		":method":    "POST",
-		":scheme":    "https",
+	fullHeaders := httpreq.Headers{
+		":authority": {"api.example.com:8443"},
+		":path":      {"/v1/chat?x=1"},
+		":method":    {"POST"},
+		":scheme":    {"https"},
 	}
-	connectHeaders := map[string]string{
-		":authority": "target.example.com:443",
-		":method":    "CONNECT",
-		":scheme":    "http",
+	connectHeaders := httpreq.Headers{
+		":authority": {"target.example.com:443"},
+		":method":    {"CONNECT"},
+		":scheme":    {"http"},
 	}
 	// parseHTTPRequest stores the (lowercased) header map into
 	// HTTPRequest.Headers — the single canonical header holder.
-	fullReq := func(port int32, headers map[string]string) httpreq.HTTPRequest {
+	fullReq := func(port int32, headers httpreq.Headers) httpreq.HTTPRequest {
 		return httpreq.HTTPRequest{
 			Host:     "api.example.com",
 			Port:     port,
@@ -111,7 +113,7 @@ func TestExtract(t *testing.T) {
 	tests := []struct {
 		name       string
 		attrFields map[string]any
-		headers    map[string]string
+		headers    httpreq.Headers
 		wantCaller filter.CallerContext
 		wantReq    httpreq.HTTPRequest
 		wantValid  bool
@@ -555,12 +557,12 @@ func TestExtractWorkloadIdentityPrecedence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// These inner request headers must never override the captured
 			// CONNECT context, including when that context is missing.
-			headers := makeHTTPHeaders(map[string]string{
-				":method":                      "GET",
-				":authority":                   "api.example.com",
-				":path":                        "/",
-				"x-agentio-workload-name":      "application-pod",
-				"x-agentio-workload-namespace": "application-ns",
+			headers := makeHTTPHeaders(httpreq.Headers{
+				":method":                      {"GET"},
+				":authority":                   {"api.example.com"},
+				":path":                        {"/"},
+				"x-agentio-workload-name":      {"application-pod"},
+				"x-agentio-workload-namespace": {"application-ns"},
 			})
 			caller, req := Extract(context.Background(), headers, makeAttrs(t, tc.fields))
 			workload := caller.Subject.Workload
@@ -580,12 +582,12 @@ func TestExtractWorkloadIdentityPrecedence(t *testing.T) {
 }
 
 func TestExtractPolicyIdentitiesFromCapturedContext(t *testing.T) {
-	headers := makeHTTPHeaders(map[string]string{
-		":method":                "GET",
-		":authority":             "api.example.com",
-		":path":                  "/",
-		"x-agentio-workload-uid": "forged-workload",
-		"x-agentio-sandbox-id":   "forged-sandbox",
+	headers := makeHTTPHeaders(httpreq.Headers{
+		":method":                {"GET"},
+		":authority":             {"api.example.com"},
+		":path":                  {"/"},
+		"x-agentio-workload-uid": {"forged-workload"},
+		"x-agentio-sandbox-id":   {"forged-sandbox"},
 	})
 	for _, captured := range []bool{false, true} {
 		fields := map[string]any{FilterStateWorkloadNamespace: "ns", FilterStateWorkloadName: "pod"}
@@ -634,7 +636,7 @@ func TestExtractOriginalDestination(t *testing.T) {
 			})
 			_, req := Extract(
 				t.Context(),
-				makeHTTPHeaders(map[string]string{":authority": "api.example:443", ":method": tc.method}),
+				makeHTTPHeaders(httpreq.Headers{":authority": {"api.example:443"}, ":method": {tc.method}}),
 				attrs,
 			)
 			var want netip.AddrPort
@@ -653,10 +655,10 @@ func TestExtractOriginalDestination(t *testing.T) {
 	_, req := Extract(
 		t.Context(),
 		makeHTTPHeaders(
-			map[string]string{
-				":authority":          "api.example:443",
-				":method":             "GET",
-				"destination.address": "192.0.2.2:443",
+			httpreq.Headers{
+				":authority":          {"api.example:443"},
+				":method":             {"GET"},
+				"destination.address": {"192.0.2.2:443"},
 			},
 		),
 		attrs,

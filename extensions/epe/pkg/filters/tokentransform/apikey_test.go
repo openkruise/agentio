@@ -40,7 +40,7 @@ func mustAPIKeyConfig(t *testing.T, rules ...headerSpec) ApiKeyConfig {
 	return cfg
 }
 
-func testRequest(headers map[string]string) (*filter.Stream, *inputs.Scope) {
+func testRequest(headers httpreq.Headers) (*filter.Stream, *inputs.Scope) {
 	req := httpreq.HTTPRequest{
 		Host:    "api.example.com",
 		Port:    443,
@@ -107,7 +107,7 @@ func (l *observedSizeList) Iterator() traits.Iterator {
 
 func TestAPIKeyPrepareTargets(t *testing.T) {
 	t.Run("static names include absent headers and capture snapshot values", func(t *testing.T) {
-		st, scope := testRequest(map[string]string{"authorization": "caller"})
+		st, scope := testRequest(httpreq.Headers{"authorization": {"caller"}})
 		cfg := mustAPIKeyConfig(t, headerSpec{
 			Names: []string{"Authorization", "X-Backend-Authorization"},
 			Value: valueSourceSpec{Value: ptr.To("fixed")},
@@ -136,7 +136,7 @@ func TestAPIKeyPrepareTargets(t *testing.T) {
 	})
 
 	t.Run("selector sees all original x-prefixed headers", func(t *testing.T) {
-		st, scope := testRequest(map[string]string{"x-a": "1", "x-b": "2", "authorization": "caller"})
+		st, scope := testRequest(httpreq.Headers{"x-a": {"1"}, "x-b": {"2"}, "authorization": {"caller"}})
 		cfg := mustAPIKeyConfig(t, headerSpec{
 			CEL:   ptr.To(`request.headers.filter(name, name.startsWith("x-"))`),
 			Value: valueSourceSpec{Value: ptr.To("fixed")},
@@ -153,8 +153,10 @@ func TestAPIKeyPrepareTargets(t *testing.T) {
 	})
 
 	t.Run("selector sees every placeholder-valued header", func(t *testing.T) {
-		st, scope := testRequest(map[string]string{
-			"authorization": "${AGENTIO_TOKEN}", "x-api-key": "${AGENTIO_TOKEN}", "x-other": "keep",
+		st, scope := testRequest(httpreq.Headers{
+			"authorization": {"ignored", "${AGENTIO_TOKEN}"},
+			"x-api-key":     {"${AGENTIO_TOKEN}"},
+			"x-other":       {"keep"},
 		})
 		cfg := mustAPIKeyConfig(t, headerSpec{
 			CEL:   ptr.To(`request.headers.filter(name, request.headers[name] == "${AGENTIO_TOKEN}")`),
@@ -172,7 +174,7 @@ func TestAPIKeyPrepareTargets(t *testing.T) {
 	})
 
 	t.Run("empty selector result is a successful no-op", func(t *testing.T) {
-		st, scope := testRequest(map[string]string{"authorization": "caller"})
+		st, scope := testRequest(httpreq.Headers{"authorization": {"caller"}})
 		cfg := mustAPIKeyConfig(t, headerSpec{
 			CEL:   ptr.To(`request.headers.filter(name, name.startsWith("x-missing-"))`),
 			Value: valueSourceSpec{Value: ptr.To("fixed")},
@@ -184,7 +186,7 @@ func TestAPIKeyPrepareTargets(t *testing.T) {
 	})
 
 	t.Run("selector requires an evaluation scope", func(t *testing.T) {
-		st, _ := testRequest(map[string]string{"x-a": "1"})
+		st, _ := testRequest(httpreq.Headers{"x-a": {"1"}})
 		cfg := mustAPIKeyConfig(t, headerSpec{
 			CEL:   ptr.To(`request.headers.filter(name, name.startsWith("x-"))`),
 			Value: valueSourceSpec{Value: ptr.To("fixed")},
@@ -234,7 +236,7 @@ func TestAPIKeyPrepareTargets(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st, scope := testRequest(map[string]string{"x-a": "1"})
+			st, scope := testRequest(httpreq.Headers{"x-a": {"1"}})
 			cfg := mustAPIKeyConfig(t, tc.rules...)
 			prepared, empty, err := (apiKeySigner{}).Prepare(st, scope, cfg)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -247,9 +249,9 @@ func TestAPIKeyPrepareTargets(t *testing.T) {
 	}
 
 	t.Run("more than sixty-four dynamic targets", func(t *testing.T) {
-		headers := make(map[string]string, 65)
+		headers := make(httpreq.Headers, 65)
 		for i := 0; i < 65; i++ {
-			headers[fmt.Sprintf("x-token-%02d", i)] = "placeholder"
+			headers[fmt.Sprintf("x-token-%02d", i)] = []string{"placeholder"}
 		}
 		st, scope := testRequest(headers)
 		cfg := mustAPIKeyConfig(t, headerSpec{
@@ -286,7 +288,7 @@ func TestAPIKeyPrepareTargets(t *testing.T) {
 	})
 
 	t.Run("all selectors observe the original snapshot", func(t *testing.T) {
-		original := map[string]string{"x-first": "${AGENTIO_TOKEN}", "x-second": "${AGENTIO_TOKEN}"}
+		original := httpreq.Headers{"x-first": {"${AGENTIO_TOKEN}"}, "x-second": {"${AGENTIO_TOKEN}"}}
 		st, scope := testRequest(original)
 		cfg := mustAPIKeyConfig(
 			t,
@@ -305,7 +307,7 @@ func TestAPIKeyPrepareTargets(t *testing.T) {
 				err,
 			)
 		}
-		wantHeaders := map[string]string{"x-first": "${AGENTIO_TOKEN}", "x-second": "${AGENTIO_TOKEN}"}
+		wantHeaders := httpreq.Headers{"x-first": {"${AGENTIO_TOKEN}"}, "x-second": {"${AGENTIO_TOKEN}"}}
 		if !reflect.DeepEqual(st.Request.Headers, wantHeaders) {
 			t.Fatalf("Prepare mutated stream headers: got %v, want %v", st.Request.Headers, wantHeaders)
 		}
@@ -314,10 +316,10 @@ func TestAPIKeyPrepareTargets(t *testing.T) {
 	t.Run("scope snapshot wins over stream and nil scope falls back", func(t *testing.T) {
 		st := &filter.Stream{
 			RequestContext: filter.RequestContext{
-				Request: httpreq.HTTPRequest{Headers: map[string]string{"x-api-key": "stream"}},
+				Request: httpreq.HTTPRequest{Headers: httpreq.Headers{"x-api-key": {"stream"}}},
 			},
 		}
-		snapshot := httpreq.HTTPRequest{Headers: map[string]string{"x-api-key": "snapshot"}}
+		snapshot := httpreq.HTTPRequest{Headers: httpreq.Headers{"x-api-key": {"snapshot"}}}
 		scope := inputs.NewScope(inputs.RequestFrom(snapshot), inputs.Workload{}, inputs.Profile{}, inputs.Rule{}, nil)
 		cfg := mustAPIKeyConfig(t, headerSpec{Names: []string{"x-api-key"}, Value: valueSourceSpec{Value: ptr.To("x")}})
 		prepared, _, err := prepareAPIKey(t, st, scope, cfg)
@@ -332,9 +334,9 @@ func TestAPIKeyPrepareTargets(t *testing.T) {
 }
 
 func TestAPIKeyCELCostLimit(t *testing.T) {
-	headers := make(map[string]string, 32)
+	headers := make(httpreq.Headers, 32)
 	for i := 0; i < 32; i++ {
-		headers[fmt.Sprintf("x-cost-%02d", i)] = "caller"
+		headers[fmt.Sprintf("x-cost-%02d", i)] = []string{"caller"}
 	}
 	st, scope := testRequest(headers)
 
@@ -375,7 +377,7 @@ func signPreparedAPIKey(t *testing.T, scope *inputs.Scope, headers ...PreparedHe
 
 func TestAPIKeySign(t *testing.T) {
 	t.Run("literal template and CEL value sources", func(t *testing.T) {
-		st, scope := testRequest(map[string]string{"x-template": "old", "x-cel": "caller"})
+		st, scope := testRequest(httpreq.Headers{"x-template": {"old"}, "x-cel": {"caller"}})
 		cfg := mustAPIKeyConfig(
 			t,
 			headerSpec{Names: []string{"x-literal"}, Value: valueSourceSpec{Value: ptr.To("")}},
@@ -409,7 +411,7 @@ func TestAPIKeySign(t *testing.T) {
 	})
 
 	t.Run("one shared value source applies to multiple names", func(t *testing.T) {
-		st, scope := testRequest(map[string]string{"authorization": "a", "x-api-key": "b"})
+		st, scope := testRequest(httpreq.Headers{"authorization": {"a"}, "x-api-key": {"b"}})
 		cfg := mustAPIKeyConfig(t, headerSpec{
 			Names: []string{"authorization", "x-api-key"},
 			Value: valueSourceSpec{Template: ptr.To("{{ .Token }}:{{ .Header.Name }}:{{ .Header.Value }}")},
@@ -458,7 +460,7 @@ func TestAPIKeySign(t *testing.T) {
 	})
 
 	t.Run("template sees full context and lazy inputs", func(t *testing.T) {
-		st, scope := testRequest(map[string]string{"x-context": "caller"})
+		st, scope := testRequest(httpreq.Headers{"x-context": {"caller"}})
 		cfg := mustAPIKeyConfig(t, headerSpec{
 			Names: []string{"x-context"},
 			Value: valueSourceSpec{Template: ptr.To(
@@ -480,7 +482,7 @@ func TestAPIKeySign(t *testing.T) {
 	})
 
 	t.Run("template inputs stay lazy when unavailable", func(t *testing.T) {
-		req := httpreq.HTTPRequest{Method: "GET", Headers: map[string]string{"x-context": "caller"}}
+		req := httpreq.HTTPRequest{Method: "GET", Headers: httpreq.Headers{"x-context": {"caller"}}}
 		st := &filter.Stream{RequestContext: filter.RequestContext{Request: req}}
 		scope := inputs.NewScope(inputs.RequestFrom(req), inputs.Workload{}, inputs.Profile{}, inputs.Rule{}, nil,
 			inputs.WithInputsError("configmap missing"))
@@ -511,7 +513,7 @@ func TestAPIKeySign(t *testing.T) {
 	})
 
 	t.Run("CEL sees token header and standard context", func(t *testing.T) {
-		st, scope := testRequest(map[string]string{"x-context": "caller"})
+		st, scope := testRequest(httpreq.Headers{"x-context": {"caller"}})
 		cfg := mustAPIKeyConfig(t, headerSpec{
 			Names: []string{"x-context"},
 			Value: valueSourceSpec{Cel: ptr.To(

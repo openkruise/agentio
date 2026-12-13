@@ -1,0 +1,162 @@
+[
+  {
+    "name": "Health check matches the first clause",
+    "namespace": "policy-lab",
+    "pod": "report-runner",
+    "scope": "report-review",
+    "request": {
+      "method": "GET",
+      "url": "https://reports.example.test/healthz"
+    },
+    "expected": {
+      "outcome": "bypass",
+      "rule": "allow-summary",
+      "match": 0
+    }
+  },
+  {
+    "name": "Summary request matches the second clause",
+    "namespace": "policy-lab",
+    "pod": "report-runner",
+    "scope": "report-review",
+    "request": {
+      "method": "GET",
+      "url": "https://reports.example.test:8443/reports/42?view=summary",
+      "headers": {
+        "X-Report-Client": "console"
+      }
+    },
+    "expected": {
+      "outcome": "bypass",
+      "rule": "allow-summary",
+      "match": 1
+    }
+  },
+  {
+    "name": "Missing summary header",
+    "namespace": "policy-lab",
+    "pod": "report-runner",
+    "scope": "report-review",
+    "request": {
+      "method": "GET",
+      "url": "https://reports.example.test:8443/reports/42?view=summary"
+    },
+    "expected": {
+      "outcome": "blocked",
+      "rule": "summary-precondition",
+      "status": 412,
+      "before": "stamp-report"
+    }
+  },
+  {
+    "name": "Original destination port matches 8443",
+    "namespace": "policy-lab",
+    "pod": "report-runner",
+    "scope": "report-review",
+    "request": {
+      "method": "GET",
+      "url": "https://reports.example.test/reports/42?view=summary",
+      "headers": {
+        "X-Report-Client": "console"
+      },
+      "destination": "192.0.2.20:8443"
+    },
+    "expected": {
+      "outcome": "bypass",
+      "rule": "allow-summary",
+      "match": 1
+    }
+  },
+  {
+    "name": "Original destination port overrides the URL port",
+    "namespace": "policy-lab",
+    "pod": "report-runner",
+    "scope": "report-review",
+    "request": {
+      "method": "GET",
+      "url": "https://reports.example.test:8443/reports/42?view=summary",
+      "headers": {
+        "X-Report-Client": "console"
+      },
+      "destination": "192.0.2.20:443"
+    },
+    "expected": {
+      "outcome": "blocked",
+      "rule": "summary-precondition",
+      "status": 412,
+      "before": "stamp-report"
+    }
+  },
+  {
+    "name": "Global rule blocks export deletion",
+    "namespace": "policy-lab",
+    "pod": "report-runner",
+    "scope": "report-review",
+    "request": {
+      "method": "DELETE",
+      "url": "https://reports.example.test/exports/2026-12"
+    },
+    "expected": {
+      "outcome": "blocked",
+      "rule": "deny-export-delete",
+      "status": 403
+    }
+  },
+  {
+    "name": "Sandbox inline rule locks report details",
+    "namespace": "policy-lab",
+    "pod": "report-runner",
+    "scope": "report-review",
+    "request": {
+      "method": "GET",
+      "url": "https://reports.example.test/reports/42?view=detail"
+    },
+    "expected": {
+      "outcome": "blocked",
+      "rule": "lock-detail",
+      "status": 423,
+      "before": "stamp-report"
+    }
+  },
+  {
+    "name": "The same Pod in workload-only scope",
+    "namespace": "policy-lab",
+    "pod": "report-runner",
+    "scope": "workload",
+    "request": {
+      "method": "GET",
+      "url": "https://reports.example.test/reports/42?view=detail"
+    },
+    "expected": {
+      "outcome": "destinationAuthorization"
+    }
+  },
+  {
+    "name": "A plain Pod requests the same report details",
+    "namespace": "policy-lab",
+    "pod": "report-canary",
+    "scope": "workload",
+    "request": {
+      "method": "GET",
+      "url": "https://reports.example.test/reports/42?view=detail"
+    },
+    "expected": {
+      "outcome": "destinationAuthorization"
+    }
+  },
+  {
+    "name": "The global delete rule also applies in the other namespace",
+    "namespace": "policy-lab-west",
+    "pod": "report-runner",
+    "scope": "workload",
+    "request": {
+      "method": "DELETE",
+      "url": "https://reports.example.test/exports/2026-12"
+    },
+    "expected": {
+      "outcome": "blocked",
+      "rule": "deny-export-delete",
+      "status": 403
+    }
+  }
+]

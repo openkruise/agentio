@@ -98,9 +98,6 @@ func NestedJoinWithMergeCollection[T any](
 		regs:        make(map[collectionUID]HandlerRegistration),
 	}
 
-	if o.debounceInterval > 0 {
-		j.mergejoin.eventHandlers.WithDebounce(o.debounceInterval, o.debounceMaxInterval, o.stop)
-	}
 	j.mergejoin.collections = j
 	j.syncer = channelSyncer{
 		name:   j.collectionName,

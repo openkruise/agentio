@@ -38,14 +38,15 @@ func TestApplyReleasedBundlePreservesChartImageRegistry(t *testing.T) {
 		t.Fatalf("prepare released bundle: %v\n%s", err, output)
 	}
 	bundle := filepath.Join(source, "integrations", "openkruise")
-	// Simulate the published 0.2.0 bundle's previous namespace default.
+	// Simulate an older published bundle's previous namespace and Sandbox defaults.
 	for _, component := range []string{"sandbox-manager", "sandbox-controller"} {
 		path := filepath.Join(component, "values.yaml")
 		writeTestFile(
 			t,
 			bundle,
 			path,
-			strings.NewReplacer("sandbox-system", "agentio-system", "egressGateway:\n    enabled: true", "egressGateway:\n    enabled: false", "mode: managed", "mode: disabled").
+			strings.NewReplacer("sandbox-system", "agentio-system", "egressGateway:\n    enabled: true", "egressGateway:\n    enabled: false", "mode: managed", "mode: disabled",
+				"sandbox:\n    enabled: true", "sandbox:\n    enabled: false", "profile=ambient.\n    enabled: true", "profile=ambient.\n    enabled: false").
 				Replace(readTestFile(t, bundle, path)),
 		)
 	}
@@ -68,6 +69,19 @@ func TestApplyReleasedBundlePreservesChartImageRegistry(t *testing.T) {
 	for _, chart := range []string{manager, controller} {
 		if strings.Contains(readTestFile(t, chart, "values.yaml"), "agentio-system") {
 			t.Fatal("apply retained the previous namespace default")
+		}
+		var values struct {
+			Agentio struct {
+				Sandbox struct {
+					Enabled bool `json:"enabled"`
+				} `json:"sandbox"`
+			} `json:"agentio"`
+		}
+		if err := yaml.Unmarshal([]byte(readTestFile(t, chart, "values.yaml")), &values); err != nil {
+			t.Fatal(err)
+		}
+		if !values.Agentio.Sandbox.Enabled {
+			t.Fatalf("%s: apply retained the previous Sandbox-disabled default", chart)
 		}
 	}
 	config := renderSandboxInjectionConfig(t, controller)

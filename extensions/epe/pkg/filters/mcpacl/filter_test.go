@@ -33,9 +33,9 @@ func whitelistCfg() Config {
 }
 
 func streamWithVersion(v string) *filter.Stream {
-	headers := map[string]string{}
+	headers := make(httpreq.Headers)
 	if v != "" {
-		headers[mcpProtocolVersionHeader] = v
+		headers[mcpProtocolVersionHeader] = []string{v}
 	}
 	return &filter.Stream{RequestContext: filter.RequestContext{Request: httpreq.HTTPRequest{Headers: headers}}}
 }
@@ -50,15 +50,15 @@ func streamWithVersion(v string) *filter.Stream {
 // extensions/epe/pkg/testing/securityprofile/mcpacl_scenario_test.go,
 // which use enginetest.NewRequest.
 func streamWithHeaders(version, method, name string) *filter.Stream {
-	headers := map[string]string{}
+	headers := make(httpreq.Headers)
 	if version != "" {
-		headers[mcpProtocolVersionHeader] = version
+		headers[mcpProtocolVersionHeader] = []string{version}
 	}
 	if method != "" {
-		headers[mcpMethodHeader] = method
+		headers[mcpMethodHeader] = []string{method}
 	}
 	if name != "" {
-		headers[mcpNameHeader] = name
+		headers[mcpNameHeader] = []string{name}
 	}
 	return &filter.Stream{RequestContext: filter.RequestContext{Request: httpreq.HTTPRequest{Headers: headers}}}
 }

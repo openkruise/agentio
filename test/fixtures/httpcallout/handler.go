@@ -34,7 +34,7 @@ var logger = log.New("httpcallout-test")
 type Handler struct {
 	// Observe receives each validated invocation synchronously, before the decision.
 	// Tests can inspect disclosure without duplicating the protocol handler.
-	Observe func(httpcallout.Invocation)
+	Observe func(*http.Request, httpcallout.Invocation)
 
 	Calls    atomic.Int64
 	Active   atomic.Int64
@@ -74,7 +74,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var inv httpcallout.Invocation
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20))
+	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&inv); err != nil {
 		http.Error(w, "invalid invocation", 400)
 		return
@@ -88,7 +89,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.Observe != nil {
-		h.Observe(inv)
+		h.Observe(r, inv)
 	}
 	if err := h.respond(w, r, inv, delay); err != nil {
 		logger.Debug("callout response interrupted", "error", err)
@@ -120,7 +121,7 @@ func (h *Handler) respond(
 		http.Error(w, "injected failure", 503)
 		return nil
 	case "/malformed":
-		_, err := io.WriteString(w, `{"version":`)
+		_, err := io.WriteString(w, `{"action":`)
 		return err
 	case "/oversize":
 		_, err := io.WriteString(w, strings.Repeat(" ", (1<<20)+1))
@@ -136,12 +137,13 @@ func (h *Handler) respond(
 		}
 		return conn.Close()
 	}
-	builder := httpcallout.Continue(inv.Phase)
+	phase := inv.Phase()
+	builder := httpcallout.Continue(phase)
 	switch r.URL.Path {
 	case "/mutate":
 		builder.SetHeader("x-callout-verdict", "clean").Body("changed by callout")
 	case "/respond":
-		builder = httpcallout.Respond(inv.Phase, http.StatusForbidden).Body("blocked by callout")
+		builder = httpcallout.Respond(phase, http.StatusForbidden).Body("blocked by callout")
 	}
 	d, err := builder.Build()
 	if err != nil {

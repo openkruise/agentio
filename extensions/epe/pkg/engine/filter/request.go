@@ -24,7 +24,7 @@ import (
 
 // RequestAfterMutations projects routing headers without changing the matching input.
 func RequestAfterMutations(request httpreq.HTTPRequest, ops []HeaderOp) httpreq.HTTPRequest {
-	var headers map[string]string
+	var headers httpreq.Headers
 	for _, op := range ops {
 		name := strings.ToLower(op.Name)
 		if op.Kind != HeaderSet || (name != ":authority" && name != "host" && name != ":scheme" && name != ":method") {
@@ -33,25 +33,25 @@ func RequestAfterMutations(request httpreq.HTTPRequest, ops []HeaderOp) httpreq.
 		if headers == nil {
 			headers = maps.Clone(request.Headers)
 			if headers == nil {
-				headers = make(map[string]string)
+				headers = make(httpreq.Headers)
 			}
 		}
 		if name == "host" {
 			name = ":authority"
 		}
-		headers[name] = op.Value
+		headers[name] = []string{op.Value}
 	}
 	if headers == nil {
 		return request
 	}
 	result := request
 	result.Headers = headers
-	authority := headers[":authority"]
+	authority := headers.Last(":authority")
 	if authority == "" {
-		authority = headers["host"]
+		authority = headers.Last("host")
 	}
 	result.Host, result.Port = httpreq.SplitHostPort(authority)
-	result.Method, result.Scheme = headers[":method"], headers[":scheme"]
+	result.Method, result.Scheme = headers.Last(":method"), headers.Last(":scheme")
 	if result.Port == 0 && !strings.EqualFold(result.Method, "CONNECT") {
 		result.Port = httpreq.InferPortFromScheme(result.Scheme)
 	}

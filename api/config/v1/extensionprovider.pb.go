@@ -526,6 +526,7 @@ func (x *CredentialProvider) GetTls() *ClientTLS {
 // ClientTLS configures outbound HTTPS connections from EPE to either provider
 // type. It does not configure EPE's inbound ext_proc listener. Referenced Secrets,
 // ConfigMaps, and files are watched; changes rebuild the affected provider and cache.
+// Reference namespaces default to the EPE system namespace.
 // CA and client identity sources are independent, so a Secret CA can be combined
 // with a file-based client certificate, or vice versa.
 // Omitting client identity configures server-only TLS; a client certificate is
@@ -766,8 +767,8 @@ type TargetReference struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Required resource name.
 	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	// Defaults to the AgentioConfig namespace, not the calling workload's namespace.
-	// An explicit Secret namespace requires list/watch access there for the EPE ServiceAccount.
+	// Defaults to the namespace defined by the referencing field.
+	// The controller consuming the reference needs list/watch access there.
 	Namespace     string `protobuf:"bytes,2,opt,name=namespace,proto3" json:"namespace,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

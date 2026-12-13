@@ -46,12 +46,16 @@ Choose exactly one value source. `mustFromJson` rejects invalid JSON; the existi
 
 ## AliyunSTS signer
 
-`AliyunSTS` uses the STS triplet to re-sign four detected formats:
+`AliyunSTS` detects the following signature formats and re-signs requests with the STS triplet.
 
 - ACS3/V3: the trimmed `Authorization` header starts with `ACS3-HMAC-SHA256` followed by a space.
 - V1-ROA: that header starts with `acs` followed by a space and contains `:`.
 - OSS V4: that header starts with `OSS4-HMAC-SHA256` followed by a space.
+- SLS V1 uses `LOG <AccessKeyId>:<Signature>` on `*.log.aliyuncs.com` endpoints. The `x-log-signaturemethod` header selects HMAC-SHA1 or HMAC-SHA256.
+- SLS V4 uses `SLS4-HMAC-SHA256` on the same SLS endpoints. EPE emits the SDK authorization format, which signs the STS token and the payload SHA-256. It uses the request body when the client omits the digest.
 - V1-RPC: recognized through query parameters only when the raw query parses and contains non-empty `Signature` and `AccessKeyId` values plus exactly `SignatureMethod=HMAC-SHA1`.
+
+SLS requires `Date`. When the SDK also sends `x-log-date`, its value supplies the date line and the signer leaves it out of the canonical header block. [SLS common request headers](https://www.alibabacloud.com/help/en/sls/developer-reference/common-request-headers)
 
 `apiKey` is ignored for this signer; use the provider contract's `stsToken` response or the STS Secret fields. Any other Aliyun request format is undetectable and resolves through `failStrategy` before a credential is fetched.
 

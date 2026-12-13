@@ -30,6 +30,7 @@ import (
 
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/model"
+	"github.com/openkruise/agentio/pkg/registry"
 	podsource "github.com/openkruise/agentio/pkg/registry/kubernetes/pod"
 )
 
@@ -597,6 +598,10 @@ func TestSandboxSourceConflictAndInlineAbsence(t *testing.T) {
 	second.Name, second.UID = "second", "second"
 	objects := krt.NewMutableCollection(nil, []*agentsv1alpha1.Sandbox{first, second}, krt.WithStop(t.Context().Done()))
 	sandboxes := newSandboxSources(objects.AsCollection())
+	source := Source{objects: objects.AsCollection(), Sandboxes: &registry.Source[model.Sandbox]{Registry: sandboxes}}
+	if got := source.SandboxUIDForName("demo", "first"); got != "" {
+		t.Fatalf("conflicting delivery UID resolved to %q", got)
+	}
 	key := model.ResourceKey{TypeURL: model.SandboxType, Name: "kruise:duplicate"}
 	if got, found := sandboxes.Lookup(
 		model.ResourceKey{TypeURL: model.SandboxType, Name: "demo/first"},
@@ -618,5 +623,19 @@ func TestSandboxSourceConflictAndInlineAbsence(t *testing.T) {
 	objects.DeleteObject("demo/second")
 	if got, found := sandboxes.Lookup(key); !found || got != (model.SourceIdentity{UID: "first"}) {
 		t.Fatalf("resolved source not visible: %v, %v", got, found)
+	}
+	if got := source.SandboxUIDForName("demo", "first"); got != "kruise:duplicate" {
+		t.Fatalf("unique delivery UID = %q", got)
+	}
+	objects.DeleteObject("demo/first")
+	if got := source.SandboxUIDForName("demo", "first"); got != "" {
+		t.Fatalf("deleted Sandbox resolved to %q", got)
+	}
+	replacement := first.DeepCopy()
+	replacement.UID = "new-object"
+	replacement.Labels = nil
+	objects.UpdateObject(replacement)
+	if got := source.SandboxUIDForName("demo", "first"); got != "kruise:demo--first" {
+		t.Fatalf("replacement Sandbox resolved to %q", got)
 	}
 }

@@ -1,15 +1,24 @@
 # Develop an HTTPCallout server
 
-An HTTPCallout server receives a JSON `Invocation` from the Egress Policy Enforcer (EPE) and returns a JSON `Decision`. The wire format is the same over HTTP1, HTTPS HTTP2 and cleartext HTTP2 (h2c); it is not gRPC. This example allows requests by default, rejects the illustrative destination `blocked.example`, and adds a verdict header to the message for the current phase. It is a minimal HTTP-only server: it sets up no TLS listener and no Kubernetes Service.
+An HTTPCallout lets a SecurityProfile send selected traffic to an HTTP service for a synchronous decision. This guide deploys an upload scanner, connects it to EPE, and verifies that the gateway adds a verdict header to allowed responses and rejects uploads containing a test marker.
 
-## Run the example
+In HTTPCallout 0.1, EPE sends a JSON `Invocation` and expects HTTP 200 with a JSON `Decision`. See the [HTTPCallout API reference](../reference/httpcallout-api.md) for both messages and [Egress gateway extensions](../concepts/egress-gateway-extensions.md) for help choosing an integration.
 
-Use the Go version in the repository's `go.mod` (currently 1.26.8). Save the following as `/tmp/httpcallout-example.go` and run it from the Agentio repository root so imports resolve against the same checkout as EPE. The protocol types are reused from the implementation, not a separately versioned SDK; an independently built service should pin its Agentio dependency to the release it integrates with.
+## Before you begin
+
+- Use an Agentio Envoy egress gateway with active EPE and a test workload enrolled in the data plane. Follow [Route traffic through an egress gateway](../tasks/route-traffic-through-egress-gateway.md) to set up routing and the `AGENTIO_DEMO_NAMESPACE`, `AGENTIO_WORKLOAD_LABEL`, `AGENTIO_WORKLOAD_POD`, and `AGENTIO_WORKLOAD_CONTAINER` variables.
+- Use a test HTTP origin that accepts POST and returns a successful status for a JSON upload. Route that origin's hostname through the gateway for the test workload and allow it in the workload's policies. Use this hostname in place of `uploads.example.test` below.
+- Run the build and Helm commands from the Agentio repository root. Use the Go toolchain specified in `go.mod` and a container registry the cluster can pull from. The deployment uses a standalone Helm release named `agentio` in `agentio-system`.
+
+## Implement the webhook
+
+Save this example as `/tmp/httpcallout-example.go`. The handler uses the same Go message definitions as EPE and accepts up to 16 MiB of encoded JSON. Services can implement the JSON contract in any language.
 
 ```go
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"io"
@@ -22,41 +31,40 @@ import (
 
 func callout(w http.ResponseWriter, r *http.Request) {
 	var inv httpcallout.Invocation
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
-	if err := decoder.Decode(&inv); err != nil {
-		http.Error(w, "invalid invocation", http.StatusBadRequest)
-		return
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		http.Error(w, "one JSON document required", http.StatusBadRequest)
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&inv); err != nil || decoder.Decode(new(any)) != io.EOF {
+		http.Error(w, "invalid invocation JSON", http.StatusBadRequest)
 		return
 	}
 	if err := inv.Validate(); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "invalid invocation", http.StatusBadRequest)
 		return
 	}
 
-	builder := httpcallout.Continue(inv.Phase).SetHeader("x-scanner-verdict", "allowed")
-	if inv.Request.Host == "blocked.example" {
-		builder = httpcallout.Respond(inv.Phase, http.StatusForbidden).
-			Reason("blocked_destination").
-			Body("blocked by scanner\n")
+	phase := inv.Phase()
+	reply := httpcallout.Continue(phase)
+	if inv.Request != nil {
+		if body := inv.Request.Body; body != nil && bytes.Contains(*body, []byte("do-not-upload")) {
+			reply = httpcallout.Respond(phase, http.StatusForbidden).Reason("blocked_upload").Body("blocked by scanner\n")
+		}
+	} else {
+		reply.SetHeader("x-upload-verdict", "checked")
 	}
-	decision, err := builder.Build()
+	decision, err := reply.Build()
 	if err != nil {
-		log.Printf("build callout decision: %v", err)
-		http.Error(w, "invalid decision", http.StatusInternalServerError)
+		http.Error(w, "cannot build decision", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(decision); err != nil {
-		log.Printf("write callout decision: %v", err)
+		log.Printf("write decision: %v", err)
 	}
 }
 
 func main() {
-	listen := flag.String("listen", "127.0.0.1:18080", "listen address")
-	h2c := flag.Bool("h2c", false, "also accept cleartext HTTP2 prior knowledge")
+	addr := flag.String("listen", "127.0.0.1:18080", "listen address")
+	h2c := flag.Bool("h2c", false, "also accept cleartext HTTP/2")
 	flag.Parse()
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /callout", callout)
@@ -64,117 +72,209 @@ func main() {
 	protocols.SetHTTP1(true)
 	protocols.SetUnencryptedHTTP2(*h2c)
 	server := &http.Server{
-		Addr: *listen, Handler: mux, Protocols: protocols,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second,
-		IdleTimeout: 90 * time.Second,
-		HTTP2: &http.HTTP2Config{
-			MaxConcurrentStreams: 32,
-			MaxReceiveBufferPerConnection: 4 << 20,
-			MaxReceiveBufferPerStream: 1 << 20,
-		},
+		Addr: *addr, Handler: mux, Protocols: protocols,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+		WriteTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second,
 	}
-	log.Printf("callout server listening on %s (h2c=%t)", *listen, *h2c)
 	log.Fatal(server.ListenAndServe())
 }
 ```
+
+## Deploy the webhook
+
+Set `IMAGE` to a registry tag you can push to and set `ARCH` to match your worker nodes. Build the server and package the Linux binary in a container.
+
+```sh
+IMAGE=registry.example.com/agentio/upload-scanner:v1
+ARCH=amd64
+BUILD_DIR=$(mktemp -d)
+CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build \
+  -o "$BUILD_DIR/upload-scanner" /tmp/httpcallout-example.go
+
+cat > "$BUILD_DIR/Dockerfile" <<'DOCKERFILE'
+FROM scratch
+COPY upload-scanner /upload-scanner
+USER 65532:65532
+ENTRYPOINT ["/upload-scanner"]
+CMD ["-listen", ":18080", "-h2c"]
+DOCKERFILE
+
+docker buildx build --platform "linux/$ARCH" --tag "$IMAGE" --push "$BUILD_DIR"
+```
+
+Create the Deployment and a ClusterIP Service for EPE.
+
+```sh
+kubectl -n agentio-system create deployment upload-scanner --image="$IMAGE"
+kubectl -n agentio-system expose deployment upload-scanner --port=18080 --target-port=18080
+kubectl -n agentio-system rollout status deployment/upload-scanner --timeout=2m
+```
+
+## Register the provider
+
+Save these Helm values as `upload-scanner-values.yaml`. If you already configured other providers in `agentiod.config.values.extensionProviders`, include those entries as well because Helm replaces the list.
+
+```yaml
+agentiod:
+  config:
+    values:
+      extensionProviders:
+        - name: upload-scanner
+          httpCallout:
+            url: http://upload-scanner.agentio-system.svc:18080/callout
+            protocol: HTTP2
+            timeout: 1s
+```
+
+The sample uses cleartext HTTP/2 (h2c) for the webhook connection. The provider timeout applies to each POST and defaults to 500 ms. For an HTTPS webhook, configure an `https://` URL and the provider's TLS settings. [HTTPCallout transport](../reference/epe-configuration.md#httpcallout-transport)
+
+```sh
+helm upgrade agentio manifests/charts/agentio -n agentio-system \
+  --reuse-values -f upload-scanner-values.yaml --wait
+```
+
+## Select the traffic
+
+Set the host and path to the routed upload endpoint you chose. Apply a SecurityProfile in the test workload's namespace.
+
+```sh
+UPLOAD_HOST=uploads.example.test
+UPLOAD_PATH=/upload
+UPLOAD_URL="http://${UPLOAD_HOST}${UPLOAD_PATH}"
+
+kubectl apply -f - <<EOF
+apiVersion: agents.kruise.io/v1alpha1
+kind: SecurityProfile
+metadata:
+  name: check-uploads
+  namespace: "${AGENTIO_DEMO_NAMESPACE}"
+spec:
+  selector:
+    matchLabels: {app: "${AGENTIO_WORKLOAD_LABEL}"}
+  rules:
+    - name: upload
+      match:
+        - domains: ["${UPLOAD_HOST}"]
+          paths: [{type: Exact, value: "${UPLOAD_PATH}"}]
+          methods: [POST]
+      actions:
+        httpCallout:
+          provider: {name: upload-scanner}
+          request:
+            headers: {enabled: true, filter: {allowList: [content-type]}}
+            body: {enabled: true, maxBytes: 1048576}
+          response: {}
+          failStrategy: Block
+EOF
+```
+
+The request invocation includes the selected header and buffered upload. When headers are enabled without a filter, EPE sends all ordinary headers, including credentials and cookies. The scanner only needs to set a header on the way back, so `response: {}` enables the response invocation with the status and caller context. Omit `response` when you only want to process requests.
+
+## Verify through the gateway
+
+Send both uploads from the test workload. Use the same shell as the previous step so the workload and URL variables are set.
+
+```sh
+kubectl exec -n "$AGENTIO_DEMO_NAMESPACE" "$AGENTIO_WORKLOAD_POD" \
+  -c "$AGENTIO_WORKLOAD_CONTAINER" -- curl -siS --noproxy '*' --max-time 10 \
+  -H 'Content-Type: application/json' --data-binary '{"ok":true}' "$UPLOAD_URL"
+
+kubectl exec -n "$AGENTIO_DEMO_NAMESPACE" "$AGENTIO_WORKLOAD_POD" \
+  -c "$AGENTIO_WORKLOAD_CONTAINER" -- curl -siS --noproxy '*' --max-time 10 \
+  -H 'Content-Type: application/json' --data-binary '{"note":"do-not-upload"}' "$UPLOAD_URL"
+```
+
+- The first upload reaches the origin. The response keeps the origin's successful status and includes `x-upload-verdict: checked`.
+- The second upload returns HTTP 403 with `blocked by scanner`. EPE sends this response before forwarding the upload.
+
+If the verdict header is absent, confirm that the test Pod matches the profile, the host and path match the rule, and the gateway inspects that traffic. If you get HTTP 500, check the provider configuration, the Service's ready endpoints, and the webhook logs. Retry after Agentio has observed the new configuration.
+
+To test an HTTPS origin, use its HTTPS URL and make sure the gateway terminates TLS for the host and the workload trusts the signing CA. [TLS termination for HTTPS inspection](../reference/agentio-configuration.md#tls-termination-for-https-inspection) · [Configure client CA trust](../tasks/configure-client-ca-trust.md)
+
+## Test the JSON contract locally
+
+To exercise the handler directly, run it from the repository root in one terminal.
 
 ```sh
 go run /tmp/httpcallout-example.go -h2c
 ```
 
-Without `-h2c`, the server accepts HTTP1 only. With it, the same listener accepts both HTTP1 and HTTP2 prior knowledge, matching EPE's `protocol: HTTP2` with an `http://` URL. h2c provides no TLS encryption; for HTTPS, serve TLS with HTTP2/ALPN enabled and configure the provider's TLS settings.
-
-`Continue(inv.Phase)` targets request mutations in the request phase and response mutations in the response phase. `Respond(inv.Phase, statusCode)` always constructs a local response. Both return a builder with `SetHeader`, `AppendHeader`, `RemoveHeader`, `Body`, `StatusCode` and `Reason` methods; `Build()` supplies the protocol version and checks the existing decision contract. `Body("")` explicitly clears the body, while omitting it leaves the body unchanged. Header operations keep their call order. Invalid combinations, such as `Continue(PhaseRequest).StatusCode(403)` or removing a header from a new local response, return an error from `Build()`.
-
-## Exercise the contract
-
-Send a request-phase invocation directly to the server:
+In another terminal, use this helper to POST each example. These examples show the JSON sent by EPE and the HTTP status returned by the webhook. For h2c, add `--http2-prior-knowledge` to `curl`. The JSON contract is the same over HTTP/1.1, h2c, and HTTP/2 over TLS.
 
 ```sh
-curl -sS http://127.0.0.1:18080/callout \
-  -H 'Content-Type: application/json' \
-  --data-binary '{"version":"0.1","phase":"request","source":{"namespace":"default","pod":"agent-demo"},"policy":{"scope":"example","rule":"scan","ordinal":0},"request":{"id":"demo-1","method":"GET","scheme":"https","host":"allowed.example","port":443,"path":"/","rawQuery":"","contentType":""}}'
+post_callout() {
+  curl -siS http://127.0.0.1:18080/callout \
+    -H 'Content-Type: application/json' -H 'Accept: application/json' \
+    -H 'X-Request-ID: demo-run-1' --data-binary @-
+}
 ```
 
-The decision continues processing and sets a request header; omission of `action` means `continue`:
+### Request phase
 
-```json
+This POST represents a request containing `{"ok":true}`. The scanner can use `content-type` and the decoded body in the same handler call.
+
+```sh
+post_callout <<'JSON'
 {
-  "version": "0.1",
+  "subject": {
+    "workload": {"namespace": "demo", "name": "writer", "labels": {"app": "writer"}},
+    "sandbox": {"uid": "kruise:sbx-demo"}
+  },
+  "source": {"address": "10.0.0.8"},
   "request": {
-    "headers": [
-      {
-        "operation": "set",
-        "name": "x-scanner-verdict",
-        "value": "allowed"
-      }
-    ]
+    "method": "POST",
+    "scheme": "http",
+    "authority": "uploads.example.test",
+    "path": "/upload",
+    "headers": {"content-type": ["application/json"], "x-tag": ["first", "second"]},
+    "bodyBase64": "eyJvayI6dHJ1ZX0="
   }
 }
+JSON
 ```
 
-Change `host` to `blocked.example` to receive this decision, still with HTTP status 200 from the callout server:
+The handler returns `{"action":"continue"}` and EPE forwards the upload.
+
+Send the same invocation with `bodyBase64` set to `ZG8tbm90LXVwbG9hZA==` to test a denial. The webhook returns HTTP 200 and this decision. EPE sends the 403 and decoded body to the original caller before forwarding.
 
 ```json
 {
-  "version": "0.1",
   "action": "respond",
-  "reason": "blocked_destination",
+  "reason": "blocked_upload",
+  "response": {"statusCode": 403, "bodyBase64": "YmxvY2tlZCBieSBzY2FubmVyCg=="}
+}
+```
+
+### Response phase
+
+For an upload that reaches the backend, EPE sends the `response` and the available caller context. This example includes the optional headers and body that EPE sends when the rule enables their collection.
+
+```sh
+post_callout <<'JSON'
+{
+  "subject": {
+    "workload": {"namespace": "demo", "name": "writer", "labels": {"app": "writer"}},
+    "sandbox": {"uid": "kruise:sbx-demo"}
+  },
+  "source": {"address": "10.0.0.8"},
   "response": {
-    "statusCode": 403,
-    "body": "blocked by scanner\n"
+    "statusCode": 200,
+    "headers": {"content-type": ["text/plain"]},
+    "bodyBase64": "c3RvcmVkCg=="
+  }
+}
+JSON
+```
+
+The handler returns a response mutation. EPE adds the verdict header to the original response.
+
+```json
+{
+  "action": "continue",
+  "response": {
+    "headers": [{"operation": "set", "name": "x-upload-verdict", "value": "checked"}]
   }
 }
 ```
 
-EPE returns that 403 to the original caller. In the request phase it does not send the request upstream; in the response phase it replaces the already received upstream response. Returning HTTP 403 directly from the callout endpoint instead is a callout failure and follows the rule's `failStrategy`, so it is not an equivalent way to deny traffic. Keep `reason` a short, stable audit explanation; the protocol limits it to 256 bytes and permits it only with `respond`.
-
-For a response-phase call, set `phase` to `response`, add `"response":{"statusCode":200,"contentType":"text/plain","body":"hello"}`, and keep the `request` object free of `headers` and `body`. The example then sets `response.headers` instead of `request.headers`. To check h2c with an HTTP2-enabled curl build, add `--http2-prior-knowledge` to the command; otherwise the command exercises HTTP1 even though the server accepts both.
-
-## Connect EPE to the server
-
-Add a provider to AgentioConfig. In Helm values, put this fragment under `agentiod.config.values`.
-
-```yaml
-extensionProviders:
-  - name: content-scanner
-    httpCallout:
-      url: http://scanner.agentio-system.svc:18080/callout
-      protocol: HTTP2
-      timeout: 1s
-      http2:
-        maxConcurrentStreams: 32
-```
-
-Replace the URL with an address reachable from EPE. The service name above assumes you deploy the server behind that Kubernetes Service. For a container deployment, run the server with `-listen :18080 -h2c`; a laptop's `127.0.0.1` is not reachable as localhost from an EPE Pod. If you run the server without `-h2c`, select `HTTP1` instead. The explicit 1s timeout is illustrative; an omitted timeout defaults to 500ms. See [transport configuration and capacity planning](../reference/epe-configuration.md#httpcallout-transport) for pool defaults and tuning.
-
-Add this action to a matching SecurityProfile rule for the selected workload:
-
-```yaml
-httpCallout:
-  provider:
-    name: content-scanner
-  request:
-    headers:
-      enabled: true
-      filter:
-        allowList: [content-type, x-request-id]
-    body:
-      enabled: true
-      maxBytes: 1048576
-  response: {}
-  failStrategy: Block
-```
-
-This sends the request body and selected headers, and enables a metadata-only response-phase call. It makes two callouts for an exchange that reaches the response phase; remove `response` if only request scanning is needed. The destination must also be permitted by the applicable traffic policy. See [SecurityProfile HTTP callouts](../reference/security-profile.md#http-callouts) for rule placement, phase selection and failure behavior.
-
-## Extend the handler
-
-- Replace the example host comparison with your service's decision logic. For backend calls, propagate `r.Context()` so work can stop when EPE cancels or times out; keep shared state safe for concurrent handlers.
-- Treat an absent body as "not collected," distinct from a present empty string. Bodies are complete UTF-8 strings, not base64 or streamed chunks. In the response phase only `response.body` can be present; the original request body is not retained. Enable the corresponding phase body in the policy before relying on it for scanning.
-- Set `request` mutations only when continuing the request phase and `response` mutations when continuing the response phase. `respond` instead requires `response.statusCode` and cannot include request mutations. A body mutation replaces the whole body. The builder validates these rules in `Build()`; when constructing `Decision` structs directly, use `Decision.Validate(phase)` in your service's tests.
-- The example caps the encoded invocation JSON at 8 MiB, which is separate from the policy's original-body limit. JSON escaping and forwarded headers add bytes, so do not assume an 8 MiB original body fits in an 8 MiB invocation. Size this limit for your policy. EPE separately limits the decision JSON to 1 MiB by default through `HTTP_CALLOUT_MAX_RESPONSE_BYTES`.
-- Return a non-2xx status for service failures and a 2xx response with a valid decision for business outcomes. EPE does not follow redirects or retry failed callouts. Avoid logging forwarded bodies, credentials or cookies; use `request.id` and the source/policy metadata for correlation.
-
-For reusable integration testing, the [existing test server](../../test/fixtures/httpcallout/README.md) already provides continue, mutation, denial, delay, reset and malformed-response endpoints, plus configurable HTTP2 streams and receive windows. Its [handler](../../test/fixtures/httpcallout/handler.go) is a larger example using the same production protocol types.
+The [HTTPCallout test server](../../test/fixtures/httpcallout/README.md) also provides mutation, denial, delay, and malformed-response endpoints.

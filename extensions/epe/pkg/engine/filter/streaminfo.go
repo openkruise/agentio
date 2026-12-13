@@ -92,6 +92,8 @@ type AuthorizationDecision struct {
 
 // StreamInfo accumulates observations for the stream-end loggers.
 type StreamInfo struct {
+	// RequestID is the incoming request ID or a UUID assigned to the stream.
+	RequestID     string
 	Matched       []UnitRecord
 	Filters       []FilterRecord
 	Authorization *AuthorizationDecision

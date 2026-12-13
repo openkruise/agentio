@@ -36,14 +36,10 @@ type informer[I controllers.ComparableObject] struct {
 	log            *agentlog.Logger
 	collectionName string
 	id             collectionUID
-
-	// eventHandlers is non-nil only when debounce is enabled.
-	eventHandlers *handlerSet[I]
-	augmentation  func(a any) any
-	synced        chan struct{}
-	stop          <-chan struct{}
-	baseSyncer    Syncer
-	metadata      Metadata
+	augmentation   func(a any) any
+	synced         chan struct{}
+	baseSyncer     Syncer
+	metadata       Metadata
 }
 
 // nolint: unused // (not true, its to implement an interface)
@@ -120,43 +116,23 @@ func (i *informer[I]) Register(f func(o Event[I])) HandlerRegistration {
 	return registerHandlerAsBatched[I](i, f)
 }
 
-func (i *informer[I]) RegisterBatch(f func(o []Event[I]), runExistingState bool) HandlerRegistration {
-	// Note: runExistingState is NOT respected here.
-	// Informer doesn't expose a way to opt-out; Kubernetes always replays cached items to a newly-registered handler.
-	_ = runExistingState
-
-	if i.eventHandlers == nil {
-		// Debounce off: register directly on the Kubernetes informer. Each handler
-		// gets its own per-handler syncTracker via cache.ResourceEventHandlerRegistration.
-		synced := i.inf.AddEventHandler(informerEventHandler[I](func(o Event[I], initialSync bool) {
-			f([]Event[I]{o})
-		}))
-		handlerSyncer := pollSyncer{
-			name: fmt.Sprintf("%v handler", i.name()),
-			f:    synced.HasSynced,
-		}
-		return informerHandlerRegistration{
-			Syncer: multiSyncer{
-				syncers: []Syncer{i.baseSyncer, handlerSyncer},
-			},
-			remove: func() {
-				i.inf.ShutdownHandler(synced)
-			},
-		}
+func (i *informer[I]) RegisterBatch(f func(o []Event[I]), _ bool) HandlerRegistration {
+	// Kubernetes always replays cached items to a newly registered handler.
+	synced := i.inf.AddEventHandler(informerEventHandler(func(o Event[I]) {
+		f([]Event[I]{o})
+	}))
+	handlerSyncer := pollSyncer{
+		name: fmt.Sprintf("%v handler", i.name()),
+		f:    synced.HasSynced,
 	}
-
-	// Debounce on: replay a cache snapshot; duplicate Adds are possible and absorbed by idempotent consumers.
-	existing := i.inf.List(metav1.NamespaceAll, klabels.Everything())
-	initial := make([]Event[I], 0, len(existing))
-	for _, obj := range existing {
-		o := obj
-		initial = append(initial, Event[I]{
-			New:   &o,
-			Event: controllers.EventAdd,
-		})
+	return informerHandlerRegistration{
+		Syncer: multiSyncer{
+			syncers: []Syncer{i.baseSyncer, handlerSyncer},
+		},
+		remove: func() {
+			i.inf.ShutdownHandler(synced)
+		},
 	}
-
-	return i.eventHandlers.Insert(f, i.baseSyncer, initial, i.stop)
 }
 
 type informerHandlerRegistration struct {
@@ -203,27 +179,27 @@ func (i *informer[I]) index(name string, extract func(o I) []string) indexer[I] 
 }
 
 func informerEventHandler[I controllers.ComparableObject](
-	handler func(o Event[I], initialSync bool),
+	handler func(o Event[I]),
 ) cache.ResourceEventHandler {
 	return controllers.EventHandler[I]{
-		AddExtendedFunc: func(obj I, initialSync bool) {
+		AddFunc: func(obj I) {
 			handler(Event[I]{
 				New:   &obj,
 				Event: controllers.EventAdd,
-			}, initialSync)
+			})
 		},
 		UpdateFunc: func(oldObj, newObj I) {
 			handler(Event[I]{
 				Old:   &oldObj,
 				New:   &newObj,
 				Event: controllers.EventUpdate,
-			}, false)
+			})
 		},
 		DeleteFunc: func(obj I) {
 			handler(Event[I]{
 				Old:   &obj,
 				Event: controllers.EventDelete,
-			}, false)
+			})
 		},
 	}
 }
@@ -245,7 +221,6 @@ func WrapClient[I controllers.ComparableObject](c kclient.Informer[I], opts ...C
 		id:             nextUID(),
 		augmentation:   o.augmentation,
 		synced:         make(chan struct{}),
-		stop:           o.stop,
 	}
 	h.baseSyncer = channelSyncer{
 		name:   h.collectionName,
@@ -254,15 +229,6 @@ func WrapClient[I controllers.ComparableObject](c kclient.Informer[I], opts ...C
 
 	if o.metadata != nil {
 		h.metadata = o.metadata
-	}
-
-	if o.debounceInterval > 0 {
-		// Debounce mode: one shared Kubernetes handler fans events through the debouncer.
-		h.eventHandlers = newHandlerSet[I]()
-		h.eventHandlers.WithDebounce(o.debounceInterval, o.debounceMaxInterval, o.stop)
-		c.AddEventHandler(informerEventHandler[I](func(e Event[I], initialSync bool) {
-			h.eventHandlers.Distribute([]Event[I]{e}, initialSync)
-		}))
 	}
 
 	maybeRegisterCollectionForDebugging(h, o.debugger)
@@ -274,18 +240,6 @@ func WrapClient[I controllers.ComparableObject](c kclient.Informer[I], opts ...C
 			return
 		}
 
-		// Gate synced on the first debouncer flush; c.HasSynced is unsafe here because
-		// SingleFileTracker counts fluctuate during the initial drain.
-		if h.eventHandlers != nil {
-			if debSynced := h.eventHandlers.DebouncerSynced(); debSynced != nil &&
-				len(c.List(metav1.NamespaceAll, klabels.Everything())) > 0 {
-				select {
-				case <-debSynced:
-				case <-o.stop:
-					return
-				}
-			}
-		}
 		close(h.synced)
 		h.log.Info("collection synced", "collection", h.name())
 

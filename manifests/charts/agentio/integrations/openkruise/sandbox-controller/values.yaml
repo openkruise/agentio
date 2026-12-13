@@ -1,7 +1,7 @@
 # BEGIN GENERATED AGENTIO TRAFFIC PROXY VALUES - DO NOT EDIT
 agentio:
   sandbox:
-    enabled: false
+    enabled: true
   trafficProxy:
     caAddress: ""
     caCertConfigMap: agentio-ca-root-cert

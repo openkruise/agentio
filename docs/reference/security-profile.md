@@ -26,6 +26,8 @@ Per-Sandbox rules obey the same authoring rule. A Sandbox is an OpenKruise Sandb
 
 ## Sandbox policy annotations
 
+Each Sandbox policy annotation accepts a single JSON or YAML document. Use a mapping for `agents.kruise.io/security-profile` and `agents.kruise.io/e2b-network`, and a list for the legacy `agents.kruise.io/security-rules`. Use `|` for multiline values so Kubernetes receives a string. Quote wildcards such as `"*.example.com"` in YAML.
+
 A Sandbox can declare both annotations below. Agentio combines them into **one** inline SecurityProfile, evaluated after shared SecurityProfiles and GlobalSecurityProfiles:
 
 ```text
@@ -38,22 +40,30 @@ Terminal actions stop this chain. In particular, an E2B domain bypass or TLS pas
 metadata:
   annotations:
     agents.kruise.io/security-profile: |
-      {
-        "rules": [{
-          "name": "native-header",
-          "match": [{"domains": ["api.example.com"], "schemes": ["https"]}],
-          "actions": {"headerManipulation": {"set": [{"name": "x-native", "value": "demo"}]}}
-        }],
-        "tcpRules": [{"name": "deny-private", "match": [{"cidrs": ["10.0.0.0/8"]}], "action": "Deny"}]
-      }
+      rules:
+        - name: native-header
+          match:
+            - domains: [api.example.com]
+              schemes: [https]
+          actions:
+            headerManipulation:
+              set:
+                - name: x-native
+                  value: demo
+      tcpRules:
+        - name: deny-private
+          match:
+            - cidrs: ["10.0.0.0/8"]
+          action: Deny
     agents.kruise.io/e2b-network: |
-      {
-        "allowInternetAccess": false,
-        "network": {
-          "allowOut": ["api.example.com"],
-          "rules": {"api.example.com": [{"transform": {"headers": {"X-Tenant": "demo"}}}]}
-        }
-      }
+      allowInternetAccess: false
+      network:
+        allowOut: [api.example.com]
+        rules:
+          api.example.com:
+            - transform:
+                headers:
+                  X-Tenant: demo
 ```
 
 `security-profile` contains `rules`, `tcpRules`, `inputs`, and `audit`, without metadata, selector, or priority. ConfigMap inputs must use the Sandbox namespace. Token transformations use platform-configured CredentialProviders and their existing Sandbox-token authorization; direct Secret references are rejected for this entry point. Header assignments use the same [Go templates](#go-templates) as SecurityProfile resources. Token-transformation templates and input expressions retain their native behavior.
@@ -257,7 +267,7 @@ EPE registers actions in this fixed order within each matched rule:
 
 An unavailable signer type or malformed credential reference — including an uncompilable provider parameter CEL expression or template — rejects the profile version at the collection boundary, retaining any last-known-good version, as described under [Failure behavior](#failure-behavior). At request time, an unavailable credential, unresolved profile inputs, bad provider response, invalid header value, or signing error uses the token transformation's `failStrategy`. Provider details, TLS, and cache semantics are in [Credential provider](credential-provider.md).
 
-`AliyunSTS` detects ACS3/V3, V1-ROA, and OSS V4 from the trimmed `Authorization` header. Their required prefixes are `ACS3-HMAC-SHA256`, `acs` (also requiring a `:`), and `OSS4-HMAC-SHA256`, respectively, each followed by a space. When none matches, V1-RPC is detected from a parseable raw query containing non-empty `Signature` and `AccessKeyId` parameters and exactly `SignatureMethod=HMAC-SHA1`. A request that meets none of these requirements is unsupported; detection fails and the action follows its configured `failStrategy` (`Block` by default, or unmodified forwarding for `Allow`/`Ignore`).
+`AliyunSTS` detects ACS3/V3, V1-ROA, and OSS V4 from the trimmed `Authorization` header. Their required prefixes are `ACS3-HMAC-SHA256`, `acs` (also requiring a `:`), and `OSS4-HMAC-SHA256`, respectively, each followed by a space. SLS V1 uses `LOG <AccessKeyId>:<Signature>` on `*.log.aliyuncs.com` endpoints and signs the existing `Content-MD5` for requests with a body. The same SLS endpoints support `SLS4-HMAC-SHA256` (V4). For other requests, V1-RPC is detected from a parseable raw query containing non-empty `Signature` and `AccessKeyId` parameters and exactly `SignatureMethod=HMAC-SHA1`. Unsupported signatures follow the configured `failStrategy` (`Block` by default, or unmodified forwarding for `Allow`/`Ignore`).
 
 OAuth2 branch selection, credential-source restrictions, and response-field constraints are validated when the profile is compiled. The CRDs provide basic types and grant-set constraints without OAuth2 cross-field CEL. An invalid OAuth2 action rejects the profile version under the same collection rules described above. See [Configure OAuth credential isolation](../tasks/broker-oauth-credentials.md) for Content-Type decoding, scope and session boundaries, and a complete example.
 
@@ -281,13 +291,17 @@ httpCallout:
   failStrategy: Block
 ```
 
-Omitting a phase disables it; `{}` enables a metadata-only callout. Headers and bodies are hidden by default. With headers enabled, omitting `filter` sends all headers, including credentials and cookies. A filter must contain exactly one non-empty `allowList` or `denyList`; matching is case-insensitive. Disabled headers ignore their filter.
+Configure at least one of `request` or `response`. Omitting a phase disables it. An empty phase (`{}`) sends caller context and the HTTP method, scheme, authority and path for a request, or the status code for a response. The authority retains an explicit port and the path includes the query string.
 
-Enabling a body buffers and sends the complete UTF-8 body. Each phase has its own `maxBytes` (default 1 MiB, maximum 8 MiB); oversized content fails without truncation. Disabled bodies ignore the limit. These limits do not configure Envoy buffering or the provider's decision-response size limit. Response invocations include request correlation metadata, but no request headers or body.
+Forwarded headers use lowercase names and arrays of values in gateway order, including for single-value headers. Ordinary headers and bodies are hidden by default. With headers enabled, omitting `filter` sends all ordinary headers, including credentials and cookies. A filter must contain exactly one non-empty `allowList` or `denyList`. Matching is case-insensitive and applies to `content-type` and `x-request-id` like any other header. Disabled headers ignore their filter.
+
+The invocation uses the headers and body EPE received for that direction. EPE applies pending changes after evaluation, so a webhook does not receive headers queued by an earlier action in the same evaluation.
+
+EPE sends one JSON `Invocation` per enabled direction, with `request` on the request path or `response` on the response path. When body disclosure is enabled, EPE buffers the complete body and includes `bodyBase64` alongside the selected headers. The `maxBytes` limit counts original bytes independently for each direction (default 1 MiB, maximum 8 MiB). EPE treats oversized or incomplete content as a callout failure before sending that direction's POST. All callout POSTs for the exchange share an outer `X-Request-ID`. The provider returns HTTP 200 with a JSON `Decision` that specifies `action: continue` or `action: respond`.
 
 `failStrategy` defaults to `Block`. Provider lookup, transport, timeout, disclosure, and protocol errors follow this strategy; `Allow` and `Ignore` skip the failed callout's mutations and continue. A valid immediate response is always honored. Missing or wrong-type providers fail at execution time without fallback. Invalid phase, header-filter, or action configuration rejects the profile version during compilation and retains its last valid version.
 
-For a runnable server, wire examples and EPE integration, see [Develop an HTTPCallout server](../development/httpcallout-server.md).
+For the fields in each message, see the [HTTPCallout API reference](httpcallout-api.md). For a runnable server and EPE integration steps, see [Develop an HTTPCallout server](../development/httpcallout-server.md).
 
 ## Audit configuration
 

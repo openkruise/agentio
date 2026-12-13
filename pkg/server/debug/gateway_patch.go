@@ -20,6 +20,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/openkruise/agentio/pkg/diagnosis"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
@@ -32,7 +33,7 @@ func configDebugGatewayPatch(patch model.GatewayPatch) (configDebugItem, error) 
 		}
 		patches = append(patches, adapted)
 	}
-	spec, err := marshalConfigDebugJSON(configDebugGatewayPatchSpec{
+	spec, err := diagnosis.MarshalRedactedJSON(configDebugGatewayPatchSpec{
 		Priority:       patch.Priority,
 		TargetGateways: append([]string(nil), patch.TargetGateways...),
 		Patches:        patches,
@@ -91,7 +92,7 @@ func configDebugPatch(patch model.EnvoyPatch) (configDebugEnvoyPatch, error) {
 		return configDebugEnvoyPatch{}, fmt.Errorf("unsupported patch target %T", patch.Target)
 	}
 	if value != nil {
-		encoded, err := marshalConfigDebugProto(value)
+		encoded, err := diagnosis.MarshalRedactedProto(value)
 		if err != nil {
 			return configDebugEnvoyPatch{}, err
 		}

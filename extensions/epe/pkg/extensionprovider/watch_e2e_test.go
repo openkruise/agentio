@@ -229,7 +229,7 @@ defaultProviders: {credentialProvider: a}
 		before := liveProvider(r, "scanner")
 		update(t, strings.Replace(strings.Replace(base, "/two", "/slow", 1), "timeout: 2s", "timeout: 1ms", 1))
 		waitProviderChange(t, r, "scanner", before)
-		if _, err := httpcallout.NewHTTPClient(r).Call(ctx, "scanner", liveInvocation()); err == nil {
+		if _, err := httpcallout.NewHTTPClient(r).Call(ctx, "scanner", "watch-e2e", liveInvocation()); err == nil {
 			t.Fatal("updated callout timeout was not enforced")
 		}
 		before = liveProvider(r, "scanner")
@@ -273,7 +273,7 @@ defaultProviders: {credentialProvider: a}
 		if _, err := r.Fetch(ctx, liveCredentialRef("")); err == nil {
 			t.Fatal("deleted configured default fell back")
 		}
-		if _, err := httpcallout.NewHTTPClient(r).Call(ctx, "scanner", liveInvocation()); err == nil {
+		if _, err := httpcallout.NewHTTPClient(r).Call(ctx, "scanner", "watch-e2e", liveInvocation()); err == nil {
 			t.Fatal("deleted callout is still usable")
 		}
 		update(t, base)
@@ -323,8 +323,6 @@ func liveCredentialRef(provider string) tokentransform.Ref {
 
 func liveInvocation() httpcallout.Invocation {
 	return httpcallout.Invocation{
-		Version: "0.1",
-		Phase:   httpcallout.PhaseRequest,
 		Request: &httpcallout.HTTPRequest{Method: "GET", Path: "/resource"},
 	}
 }
@@ -339,21 +337,21 @@ func writeCalloutDecision(t *testing.T, w http.ResponseWriter, req *http.Request
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).
-		Encode(map[string]any{"version": "0.1", "request": map[string]any{"body": value}}); err != nil {
+		Encode(map[string]any{"action": "continue", "request": map[string][]byte{"bodyBase64": []byte(value)}}); err != nil {
 		t.Error(err)
 	}
 }
 
 func checkCallout(t *testing.T, r *Registry, ctx context.Context, want string) {
 	t.Helper()
-	d, err := httpcallout.NewHTTPClient(r).Call(ctx, "scanner", liveInvocation())
+	d, err := httpcallout.NewHTTPClient(r).Call(ctx, "scanner", "watch-e2e", liveInvocation())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := d.Validate(httpcallout.PhaseRequest); err != nil {
 		t.Fatal(err)
 	}
-	if d.Request == nil || d.Request.Body == nil || *d.Request.Body != want {
+	if d.Request == nil || d.Request.Body == nil || string(*d.Request.Body) != want {
 		t.Fatalf("callout = %+v, want body %q", d, want)
 	}
 }
@@ -478,7 +476,7 @@ defaultProviders: {credentialProvider: a}
 			if _, err := r.Fetch(ctx, liveCredentialRef("")); err == nil {
 				return fmt.Errorf("credential still usable with revoked/missing TLS material")
 			}
-			if _, err := httpcallout.NewHTTPClient(r).Call(ctx, "scanner", liveInvocation()); err == nil {
+			if _, err := httpcallout.NewHTTPClient(r).Call(ctx, "scanner", "watch-e2e", liveInvocation()); err == nil {
 				return fmt.Errorf("callout still usable with revoked/missing TLS material")
 			}
 			return nil

@@ -143,13 +143,13 @@ func New(rule filter.RuleConfig[Config]) filter.Filter { return &Filter{rule: ru
 // still needs the body to verify header/body consistency (anti-smuggling).
 // For older revisions the method is only knowable from the JSON-RPC body.
 func (f *Filter) OnRequestHeaders(ctx context.Context, st *filter.Stream) (filter.Action, error) {
-	version := st.Request.Headers[mcpProtocolVersionHeader]
+	version := st.Request.Headers.Last(mcpProtocolVersionHeader)
 
 	// Fast path for MCP 2026-07-28: the spec makes Mcp-Method mandatory on
 	// every request and Mcp-Name mandatory on tools/call, enabling gateway-
 	// level decisions without buffering the JSON-RPC body.
 	if version == gaMCPVersion {
-		method := st.Request.Headers[mcpMethodHeader]
+		method := st.Request.Headers.Last(mcpMethodHeader)
 		if method != "" {
 			// Non-governed method: pass through immediately — no body needed.
 			// The MCP 2026-07-28 spec requires servers to reject requests
@@ -165,7 +165,7 @@ func (f *Filter) OnRequestHeaders(ctx context.Context, st *filter.Stream) (filte
 			// a client sending contradictory headers/body is suspicious. An
 			// allow still needs the body to verify the header-derived tool
 			// name matches the JSON-RPC payload.
-			toolName := st.Request.Headers[mcpNameHeader]
+			toolName := st.Request.Headers.Last(mcpNameHeader)
 			if toolName != "" {
 				// Decode Base64 sentinel encoding (MCP 2026-07-28 SEP-2243)
 				// for non-ASCII tool names before evaluation.
@@ -195,7 +195,7 @@ func (f *Filter) OnRequestHeaders(ctx context.Context, st *filter.Stream) (filte
 // OnRequestBody applies the rule's policy to the single JSON-RPC message
 // carried in the body; only an exact allow admits a governed call.
 func (f *Filter) OnRequestBody(ctx context.Context, st *filter.Stream, body filter.Body) (filter.Action, error) {
-	read := readBody(st.Request.Headers, body.Bytes)
+	read := readBody(st.Request.Headers.Last(contentEncodingHeader), body.Bytes)
 
 	// A body the ACL cannot read as one JSON-RPC message — a batch, trailing
 	// content after the first document, or an encoding this filter cannot undo —
@@ -219,7 +219,7 @@ func (f *Filter) OnRequestBody(ctx context.Context, st *filter.Stream, body filt
 	}
 	method, toolName := read.method, read.tool
 
-	version := st.Request.Headers[mcpProtocolVersionHeader]
+	version := st.Request.Headers.Last(mcpProtocolVersionHeader)
 	rc := f.rule
 	cfg := rc.Cfg
 	// A tool call MUST come from a supported protocol version unless
@@ -242,8 +242,8 @@ func (f *Filter) OnRequestBody(ctx context.Context, st *filter.Stream, body filt
 	// re-evaluating. If they mismatch, fall back to body-based evaluation
 	// (the body is the source of truth for what upstream will execute).
 	if version == gaMCPVersion {
-		hMethod := st.Request.Headers[mcpMethodHeader]
-		hName := st.Request.Headers[mcpNameHeader]
+		hMethod := st.Request.Headers.Last(mcpMethodHeader)
+		hName := st.Request.Headers.Last(mcpNameHeader)
 		if hName != "" {
 			// Decode Base64 sentinel encoding before comparing to the body.
 			// If decoding fails, hName stays raw and won't match the body's

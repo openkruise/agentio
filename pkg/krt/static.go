@@ -91,10 +91,6 @@ func NewMutableCollection[T any](synced Syncer, vals []T, opts ...CollectionOpti
 		sl.metadata = o.metadata
 	}
 
-	if o.debounceInterval > 0 {
-		sl.eventHandlers.WithDebounce(o.debounceInterval, o.debounceMaxInterval, o.stop)
-	}
-
 	c := StaticCollection[T]{
 		staticList: sl,
 	}

@@ -224,12 +224,10 @@ type store struct {
 }
 
 // RegisterCollection materializes the compiled-profile collection into the
-// store's snapshot. It registers a batch handler with initial-state replay,
-// so the current collection contents are applied immediately and every
-// subsequent krt event batch triggers one copy-on-write snapshot rebuild.
-// The returned registration's WaitUntilSynced gates readiness on the initial
-// replay having been delivered. UnregisterHandler detaches both publications
-// and source deletion notifications.
+// store's snapshot. Kubernetes updates can share one copy-on-write rebuild
+// within a debounce window. The returned registration gates readiness on
+// initial publication and detaches publications and source deletion
+// notifications when unregistered.
 func (s *store) RegisterCollection(profiles *Collection) krt.HandlerRegistration {
 	s.sandbox = profiles.sandbox
 	return profiles.register(s.applyBatch, s.notifyKeys)

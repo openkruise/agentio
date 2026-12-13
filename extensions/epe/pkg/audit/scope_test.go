@@ -87,7 +87,7 @@ func TestAuditScopeActivationShadowsResult(t *testing.T) {
 func populatedAuditScope() *Scope {
 	return &Scope{
 		Scope: *inputs.NewScope(
-			inputs.RequestFrom(httpreq.HTTPRequest{Host: "example.com", Port: 443, Path: "/api/v1/data", Scheme: "https", Method: "POST", Query: map[string][]string{"tag": {"urgent"}}, Headers: map[string]string{"x-request-id": "abc"}}),
+			inputs.RequestFrom(httpreq.HTTPRequest{Host: "example.com", Port: 443, Path: "/api/v1/data", Scheme: "https", Method: "POST", Query: map[string][]string{"tag": {"urgent"}}, Headers: httpreq.Headers{"x-request-id": {"abc"}}}),
 			inputs.Workload{
 				Name:      "agent-1",
 				Namespace: "default",
