@@ -49,6 +49,8 @@ func main() {
 
 func run(args []string) error {
 	flags := flag.NewFlagSet("agentioctl admin", flag.ContinueOnError)
+	observation := admin.ObservationOptions{PortForward: true}
+	observation.BindFlags(flags)
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	var overrides clientcmd.ConfigOverrides
 	flags.StringVar(&rules.ExplicitPath, "kubeconfig", "", "Path to a kubeconfig")
@@ -93,6 +95,9 @@ func run(args []string) error {
 	}
 	app, err := admin.NewServer(ctx, cfg, current, namespace, *system, connection, nil)
 	if err != nil {
+		return err
+	}
+	if err := app.ConfigureObservation(cfg, observation); err != nil {
 		return err
 	}
 	l, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", *port))

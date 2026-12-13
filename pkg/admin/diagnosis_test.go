@@ -216,6 +216,46 @@ func TestSimulationDoesNotExecuteCallout(t *testing.T) {
 	}
 }
 
+func TestTCPCheckpointIsDistinctFromHTTPRule(t *testing.T) {
+	profile := &security.SecurityProfile{
+		Name: "worker",
+		Uid:  "worker-id",
+		PolicyJson: []byte(
+			`{"rules":[{"name":"tcpRules","match":[{"domains":["other.test"]}],"actions":{"block":{}}}]}`,
+		),
+		TcpPolicy: &security.TCPPolicy{Rules: []*security.TCPRule{{
+			Name: "check", Match: []*security.TCPMatch{{}}, Action: security.TCPAction_TCP_ACTION_DENY,
+		}}},
+	}
+	raw, err := proto.Marshal(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := prepareInspection(diagnosis.Snapshot{
+		Sandbox: diagnosis.Sandbox{State: "published"},
+		Policies: []diagnosis.Resource{{
+			Reference: diagnosis.Reference{
+				Kind:      "SecurityProfile",
+				Name:      profile.Name,
+				UID:       profile.Uid,
+				Available: true,
+			},
+			Value: raw,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := (simulationRequest{Method: "GET", URL: "https://api.example.test/"}).httpRequest(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := view.simulate(req, "").Steps
+	if len(steps) != 2 || steps[0].TCP || !steps[1].TCP || steps[1].Outcome != "runtime" {
+		t.Fatalf("incorrect HTTP/TCP trace: %+v", steps)
+	}
+}
+
 func TestSimulationMatchClausesAndBypass(t *testing.T) {
 	shared := snapshotResource(t, "GlobalSecurityProfile", "platform", "platform-uid", `{"rules":[{
 		"name":"fast-read","actions":{"bypass":true},"match":[

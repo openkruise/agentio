@@ -20,6 +20,14 @@ admin:
   enabled: false
   # Existing Secret with a password key. Leave empty to generate and retain one.
   passwordSecret: ""
+  # Read on demand from the installation namespace. Both sources are optional.
+  metrics:
+    backend: "off" # off | direct
+    interval: 15s
+    retention: 15m
+  logs:
+    backend: "off" # off | podLogs (grants get on pods/log in this namespace)
+    tailLines: 500
 
 agentiod:
   nameOverride: agentiod

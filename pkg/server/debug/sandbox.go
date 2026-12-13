@@ -32,7 +32,7 @@ import (
 	podsource "github.com/openkruise/agentio/pkg/registry/kubernetes/pod"
 )
 
-// SandboxPath serves the published resources for one Sandbox.
+// SandboxPath serves a scoped publication or a batch of publication summaries.
 const SandboxPath = diagnosis.SnapshotPath
 
 func serveSandbox(w http.ResponseWriter, r *http.Request, sources Sources, c *compiler.Compiler) {
@@ -41,14 +41,20 @@ func serveSandbox(w http.ResponseWriter, r *http.Request, sources Sources, c *co
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	ns, name := r.URL.Query().Get("namespace"), r.URL.Query().Get("name")
+	query := r.URL.Query()
+	ns, name := query.Get("namespace"), query.Get("name")
 	if ns == "" || name == "" || strings.ContainsAny(ns+name, "/") {
 		http.Error(w, "namespace and name are required", http.StatusBadRequest)
 		return
 	}
 	var snapshot diagnosis.Snapshot
 	var err error
-	switch r.URL.Query().Get("target") {
+	target := query.Get("target")
+	if query.Get("view") == "summary" {
+		servePublicationSummaries(w, sources, ns, target, query["name"])
+		return
+	}
+	switch target {
 	case "":
 		snapshot, err = inspectSandbox(sources.Snapshot(), sources.SandboxSource, ns, name)
 	case "workload":
@@ -80,6 +86,59 @@ func serveSandbox(w http.ResponseWriter, r *http.Request, sources Sources, c *co
 	if err := json.NewEncoder(w).Encode(snapshot); err != nil {
 		log.Warn("write sandbox snapshot", "error", err)
 	}
+}
+
+func servePublicationSummaries(w http.ResponseWriter, sources Sources, ns, target string, names []string) {
+	if len(names) > diagnosis.SummaryBatch || (target != "" && target != "workload") {
+		http.Error(w, "invalid summary request", http.StatusBadRequest)
+		return
+	}
+	items := make(map[string]diagnosis.Publication, len(names))
+	published := sources.Snapshot()
+	for _, key := range names {
+		if key == "" || strings.Contains(key, "/") {
+			http.Error(w, "invalid resource name", http.StatusBadRequest)
+			return
+		}
+		item, err := publicationSummary(published, sources, ns, key, target)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		items[key] = item
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(items); err != nil {
+		log.Warn("write publication summaries", "error", err)
+	}
+}
+
+func publicationSummary(
+	snapshot model.ResourceSet, sources Sources, namespace, name, target string,
+) (diagnosis.Publication, error) {
+	if target == "workload" {
+		uid := podsource.WorkloadUIDForName(sources.ClusterID, namespace, name)
+		result := diagnosis.Publication{State: "unpublished"}
+		if item, ok := snapshot.Get(model.ResourceKey{TypeURL: model.AddressType, Name: uid}); ok &&
+			item.IsWorkloadAddress() {
+			result.State = "published"
+		}
+		for _, item := range snapshot.ListSandboxesByAttester(uid) {
+			if item.MatchesSource(sources.SandboxSource) {
+				result.Sandboxes++
+			}
+		}
+		return result, nil
+	}
+	report, err := inspectSandbox(snapshot, sources.SandboxSource, namespace, name)
+	if err != nil {
+		return diagnosis.Publication{}, err
+	}
+	result := diagnosis.Publication{
+		State: report.State, WorkloadName: report.WorkloadName, WorkloadNamespace: report.WorkloadNamespace,
+	}
+	result.InlineRules, err = report.InlineRuleCount()
+	return result, err
 }
 
 func inspectSandbox(

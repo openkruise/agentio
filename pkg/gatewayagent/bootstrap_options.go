@@ -277,7 +277,8 @@ func configureStatsMatcher(stats map[string]any, c Config) error {
 	groups := map[string][]string{
 		"prefix": prefixes,
 		"suffix": append(
-			[]string{"downstream_cx_active", "rbac.allowed", "rbac.denied", "shadow_allowed", "shadow_denied"},
+			[]string{"downstream_cx_active", "rbac.allowed", "rbac.denied", "shadow_allowed", "shadow_denied",
+				"ext_proc.message_timeouts", "ext_proc.streams_failed"},
 			matcher.InclusionSuffixes...),
 		"regex": append([]string{`vhost\..*\.route\..*`}, matcher.InclusionRegexps...),
 	}

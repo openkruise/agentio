@@ -54,18 +54,9 @@ func (s *Server) diagnose(r *http.Request) (any, error) {
 	if r.Method == http.MethodPost {
 		return s.simulateRequest(r, ns, name, target)
 	}
-	var snapshot diagnosis.Snapshot
-	params := url.Values{"namespace": {ns}, "name": {name}}
-	if target != "" {
-		params.Set("target", target)
-	}
-	path := diagnosis.SnapshotPath + "?" + params.Encode()
-	if err := s.getDiagnostic(r.Context(), path, &snapshot); err != nil {
+	snapshot, err := s.publication(r, ns, name, target)
+	if err != nil {
 		return nil, err
-	}
-	if snapshot.Target != target || snapshot.Namespace != ns || snapshot.Name != name || snapshot.Replica == "" ||
-		snapshot.State == "" {
-		return nil, fmt.Errorf("agentiod returned an unexpected Sandbox publication")
 	}
 	view, err := prepareInspection(snapshot)
 	if err != nil {
@@ -74,6 +65,23 @@ func (s *Server) diagnose(r *http.Request) (any, error) {
 	view.report.InspectionID = rand.Text()
 	s.inspections.Set(view.report.InspectionID, view)
 	return view.report, nil
+}
+
+func (s *Server) publication(r *http.Request, ns, name, target string) (diagnosis.Snapshot, error) {
+	var snapshot diagnosis.Snapshot
+	params := url.Values{"namespace": {ns}, "name": {name}}
+	if target != "" {
+		params.Set("target", target)
+	}
+	path := diagnosis.SnapshotPath + "?" + params.Encode()
+	if err := s.getDiagnostic(r.Context(), path, &snapshot); err != nil {
+		return snapshot, err
+	}
+	if snapshot.Target != target || snapshot.Namespace != ns || snapshot.Name != name || snapshot.Replica == "" ||
+		snapshot.State == "" {
+		return snapshot, fmt.Errorf("agentiod returned an unexpected Sandbox publication")
+	}
+	return snapshot, nil
 }
 
 func (s *Server) simulateRequest(r *http.Request, ns, name, target string) (any, error) {

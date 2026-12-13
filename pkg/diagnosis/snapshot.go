@@ -15,8 +15,28 @@
 // Package diagnosis defines the scoped publication exchanged between agentiod and the admin backend.
 package diagnosis
 
+import (
+	"encoding/json"
+
+	"google.golang.org/protobuf/proto"
+
+	security "github.com/openkruise/agentio/api/security/v1"
+)
+
 // SnapshotPath is the agentiod endpoint for a single Sandbox publication.
 const SnapshotPath = "/debug/sandboxz/snapshot"
+
+// SummaryBatch bounds the number of names looked up in a single publication.
+const SummaryBatch = 500
+
+// Publication summarizes one resource without transmitting policy bodies.
+type Publication struct {
+	State             string `json:"state"`
+	Sandboxes         int    `json:"sandboxes,omitempty"`
+	WorkloadName      string `json:"workloadName,omitempty"`
+	WorkloadNamespace string `json:"workloadNamespace,omitempty"`
+	InlineRules       int    `json:"inlineRules,omitempty"`
+}
 
 // Sandbox identifies the selected publication, its source, and the bound workload.
 type Sandbox struct {
@@ -67,4 +87,28 @@ type Resource struct {
 type Snapshot struct {
 	Sandbox
 	Policies []Resource `json:"policies"`
+}
+
+// InlineRuleCount counts HTTP, TCP and SNI rules in the published inline profiles.
+func (report Snapshot) InlineRuleCount() (int, error) {
+	total := 0
+	for _, policy := range report.Policies {
+		if policy.Kind != "Sandbox" {
+			continue
+		}
+		var profile security.SecurityProfile
+		if err := proto.Unmarshal(policy.Value, &profile); err != nil {
+			return 0, err
+		}
+		var httpRules struct {
+			Rules []struct{} `json:"rules"`
+		}
+		if len(profile.PolicyJson) > 0 {
+			if err := json.Unmarshal(profile.PolicyJson, &httpRules); err != nil {
+				return 0, err
+			}
+		}
+		total += len(httpRules.Rules) + len(profile.GetTcpPolicy().GetRules()) + len(profile.GetSniPolicy().GetRules())
+	}
+	return total, nil
 }

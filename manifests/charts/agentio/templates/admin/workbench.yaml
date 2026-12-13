@@ -37,6 +37,18 @@ spec:
             - admin
             - {{ printf "--agentiod-service=%s" (include "agentiod.fullname" .) | quote }}
             - {{ printf "--cluster-name=%s" .Values.global.clusterId | quote }}
+            {{- $direct := and .Values.admin.metrics (eq .Values.admin.metrics.backend "direct") }}
+            {{- $podLogs := and .Values.admin.logs (eq .Values.admin.logs.backend "podLogs") }}
+            - {{ printf "--epe-name=%s" (include "epe.name" .) | quote }}
+            {{- if $direct }}
+            - --metrics-backend=direct
+            - {{ printf "--metrics-interval=%s" (.Values.admin.metrics.interval | default "15s") | quote }}
+            - {{ printf "--metrics-retention=%s" (.Values.admin.metrics.retention | default "15m") | quote }}
+            {{- end }}
+            {{- if $podLogs }}
+            - --logs-backend=podLogs
+            - --logs-tail-lines={{ .Values.admin.logs.tailLines | default 500 }}
+            {{- end }}
           ports:
             - name: http
               containerPort: 8080

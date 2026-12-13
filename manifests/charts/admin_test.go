@@ -71,6 +71,46 @@ func TestReadOnlyAdminDeployment(t *testing.T) {
 	t.Fatal("workbench role was not rendered")
 }
 
+func TestAdminObservation(t *testing.T) {
+	const enabled = "admin.enabled=true,admin.passwordSecret=workbench-login"
+	workbench := renderAgentio(t, "--set", enabled+",epe.nameOverride=filters", "--show-only",
+		"templates/admin/workbench.yaml")
+	requireContains(t, workbench, "--epe-name=filters")
+	for _, extra := range []string{"", ",admin.metrics.backend=direct"} {
+		manifest := renderAgentio(t, "--set", enabled+extra, "--show-only", "templates/admin/rbac.yaml")
+		requireContains(t, manifest, "name: agentio-admin-services", "kind: RoleBinding",
+			"resources: [\"services\"]", "resources: [\"endpointslices\"]")
+		if strings.Contains(manifest, "pods/log") {
+			t.Fatal("Pod logs access granted without opt-in")
+		}
+	}
+	const both = enabled + ",admin.metrics.backend=direct,admin.logs.backend=podLogs,admin.logs.tailLines=100," +
+		"admin.metrics.interval=20s,admin.metrics.retention=30m,epe.nameOverride=filters"
+	manifest := renderAgentio(t, "--set", both, "--show-only", "templates/admin/workbench.yaml")
+	requireContains(t, manifest, "--metrics-backend=direct", "--metrics-interval=20s", "--metrics-retention=30m",
+		"--logs-backend=podLogs", "--logs-tail-lines=100", "--epe-name=filters")
+	rbac := renderAgentio(t, "--set", both, "--show-only", "templates/admin/rbac.yaml")
+	requireContains(t, rbac, "kind: RoleBinding", "name: agentio-admin-logs")
+	for doc := range strings.SplitSeq(rbac, "\n---") {
+		if !strings.Contains(doc, "pods/log") {
+			continue
+		}
+		var role rbacv1.Role
+		if err := yaml.Unmarshal([]byte(doc), &role); err != nil {
+			t.Fatal(err)
+		}
+		if role.Kind != "Role" || role.Namespace != "agentio-system" || len(role.Rules) != 1 ||
+			!slices.Equal(
+				role.Rules[0].Resources,
+				[]string{"pods/log"},
+			) || !slices.Equal(role.Rules[0].Verbs, []string{"get"}) {
+			t.Fatalf("unexpected logs role %+v", role)
+		}
+		return
+	}
+	t.Fatal("expected a namespaced logs role")
+}
+
 func TestAdminPasswordSecret(t *testing.T) {
 	const name = "test-admin-password"
 	generated := renderAgentio(t, "--set", "admin.enabled=true", "--show-only", "templates/admin/password-secret.yaml")

@@ -118,6 +118,95 @@ func TestReadOnlyPolicyAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestPolicySummaryList(t *testing.T) {
+	kube := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/apis/agents.kruise.io/v1alpha1/namespaces/demo/securityprofiles" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		next, name := "", "second"
+		if r.URL.Query().Get("continue") == "" {
+			next, name = "next", "first"
+		}
+		if _, err := fmt.Fprintf(w, `{"kind":"SecurityProfileList","apiVersion":"agents.kruise.io/v1alpha1",
+			"metadata":{"continue":%q},"items":[{"metadata":{"name":%q,"namespace":"demo","generation":2},
+			"spec":{"priority":10,"rules":[{"name":"private"}]},
+			"status":{"conditions":[{"type":"Accepted","observedGeneration":2,"status":"False"}]}}]}`, next, name); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer kube.Close()
+	s, err := NewServer(t.Context(), &rest.Config{Host: kube.URL}, "test", "demo", "agentio-system", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	s.Handler().
+		ServeHTTP(w, httptest.NewRequest("GET", "http://localhost/api/policies/securityprofiles?namespace=demo&view=summary", nil))
+	var result struct{ Data []map[string]any }
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != http.StatusOK || len(result.Data) != 2 ||
+		result.Data[1]["name"] != "second" || result.Data[0]["priority"] != float64(10) ||
+		result.Data[0]["conditions"] == nil || result.Data[0]["spec"] != nil {
+		t.Fatalf("unexpected summaries: %s", w.Body)
+	}
+}
+
+func TestPolicyCoverageOnDemand(t *testing.T) {
+	kube := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/apis/agents.kruise.io/v1alpha1/namespaces/demo/securityprofiles/guard":
+			if _, err := fmt.Fprint(w, `{"apiVersion":"agents.kruise.io/v1alpha1","kind":"SecurityProfile",
+				"metadata":{"name":"guard","namespace":"demo"},"spec":{"selector":{"matchLabels":{"team":"blue"}}}}`); err != nil {
+				t.Error(err)
+			}
+		case "/api/v1/namespaces/demo/pods":
+			if r.URL.Query().Get("labelSelector") != "team=blue" ||
+				!strings.Contains(r.Header.Get("Accept"), "PartialObjectMetadataList") {
+				t.Errorf("unexpected Pod list: %s %s", r.URL, r.Header.Get("Accept"))
+			}
+			if _, err := fmt.Fprint(w, `{"apiVersion":"meta.k8s.io/v1","kind":"PartialObjectMetadataList","items":[]}`); err != nil {
+				t.Error(err)
+			}
+		case "/apis/agents.kruise.io/v1alpha1/namespaces/agentio-system/trafficpolicies/baseline":
+			if _, err := fmt.Fprint(w, `{"apiVersion":"agents.kruise.io/v1alpha1","kind":"TrafficPolicy",
+				"metadata":{"name":"baseline","namespace":"agentio-system"},"spec":{}}`); err != nil {
+				t.Error(err)
+			}
+		case "/api/v1/pods":
+			next := ""
+			if r.URL.Query().Get("continue") == "" {
+				next = "last"
+			}
+			if _, err := fmt.Fprintf(w, `{"apiVersion":"meta.k8s.io/v1","kind":"PartialObjectMetadataList",
+				"metadata":{"continue":%q},"items":[{"metadata":{"name":"worker"}}]}`, next); err != nil {
+				t.Error(err)
+			}
+		default:
+			t.Errorf("unexpected request: %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer kube.Close()
+	s, err := NewServer(t.Context(), &rest.Config{Host: kube.URL}, "test", "demo", "agentio-system", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	path := "http://localhost/api/policies/securityprofiles/guard?namespace=demo&view=coverage"
+	s.Handler().ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"data":0}` {
+		t.Fatalf("unexpected coverage: %s", w.Body)
+	}
+	w = httptest.NewRecorder()
+	path = "http://localhost/api/policies/trafficpolicies/baseline?namespace=agentio-system&view=coverage"
+	s.Handler().ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"data":2}` {
+		t.Fatalf("unexpected mesh-wide coverage: %s", w.Body)
+	}
+}
+
 func TestPickerListsUseMetadataAndScope(t *testing.T) {
 	const group = "/apis/agents.kruise.io/v1alpha1"
 	paths := map[string]string{

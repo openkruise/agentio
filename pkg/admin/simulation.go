@@ -85,6 +85,7 @@ func (s simulationRequest) httpRequest(ctx context.Context) (httpreq.HTTPRequest
 type traceStep struct {
 	Policy  int      `json:"policy"`
 	Rule    string   `json:"rule,omitempty"`
+	TCP     bool     `json:"tcp,omitempty"`
 	Match   *int     `json:"match,omitempty"`
 	Outcome string   `json:"outcome"`
 	Actions []string `json:"actions,omitempty"`
@@ -199,7 +200,7 @@ func (p *inspection) simulate(req httpreq.HTTPRequest, sandboxUID string) httpTr
 		}
 		if len(profile.TCPPolicy.GetRules()) > 0 {
 			// EPE interleaves destination checkpoints with profile actions.
-			step := traceStep{Policy: i, Rule: "tcpRules", Outcome: "runtime"}
+			step := traceStep{Policy: i, Rule: "tcpRules", TCP: true, Outcome: "runtime"}
 			switch trace.Outcome {
 			case "blocked", "bypass":
 				step.Outcome = "skipped"

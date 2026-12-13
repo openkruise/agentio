@@ -76,6 +76,8 @@ func TestStatsMatcherDefaults(t *testing.T) {
 				"listener_manager.lds.update_success":                    true,
 				"http.gateway.downstream_cx_active":                      true,
 				"http.gateway.rbac.denied":                               true,
+				"http.gateway.ext_proc.message_timeouts":                 true,
+				"http.gateway.ext_proc.streams_failed":                   true,
 				"agentio_gateway.istio_requests_total.response_code.200": true,
 				"vhost.gateway.route.default.upstream_rq_200":            true,
 				"cluster.backend.upstream_rq_total":                      false,

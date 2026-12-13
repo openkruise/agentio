@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -40,6 +41,7 @@ func (s testSource) Lookup(model.ResourceKey) (model.SourceIdentity, bool) {
 }
 
 func TestPublishedSandboxSnapshot(t *testing.T) {
+	const podUID = "cluster//Pod/demo/runner"
 	wrap := func(msg proto.Message) *anypb.Any {
 		t.Helper()
 		v, err := anypb.New(msg)
@@ -59,6 +61,8 @@ func TestPublishedSandboxSnapshot(t *testing.T) {
 		Name:      "inline",
 		Namespace: "demo",
 		Uid:       "source-uid",
+		TcpPolicy: &security.TCPPolicy{Rules: []*security.TCPRule{{}}},
+		SniPolicy: &security.SNIPolicy{Rules: []*security.SniRule{{}}},
 		PolicyJson: []byte(
 			`{"rules":[{"name":"tag-request","match":[{"domains":["api.example.com"]}],"actions":{"headerManipulation":{"set":[{"name":"x-tag","value":"private-value"}]}}}]}`,
 		),
@@ -69,7 +73,7 @@ func TestPublishedSandboxSnapshot(t *testing.T) {
 	}
 	sb := &sandboxv1.Sandbox{
 		Uid:        "kruise:sb",
-		Attester:   &sandboxv1.Sandbox_Attester{WorkloadUid: "pod-uid"},
+		Attester:   &sandboxv1.Sandbox_Attester{WorkloadUid: podUID},
 		Extensions: []*anypb.Any{wrap(inline)},
 	}
 	entries := []model.Resource{
@@ -79,7 +83,7 @@ func TestPublishedSandboxSnapshot(t *testing.T) {
 			Aliases: []string{"demo/sb"},
 			Facts: model.ResourceFacts{
 				SourceIdentity: model.SourceIdentity{UID: inline.Uid},
-				Sandbox:        &model.SandboxResourceFacts{AttesterWorkloadUID: "pod-uid"},
+				Sandbox:        &model.SandboxResourceFacts{AttesterWorkloadUID: podUID},
 			},
 		},
 		{
@@ -88,14 +92,14 @@ func TestPublishedSandboxSnapshot(t *testing.T) {
 		},
 	}
 	w, err := model.NewResource(
-		model.ResourceKey{TypeURL: model.AddressType, Name: "pod-uid"},
+		model.ResourceKey{TypeURL: model.AddressType, Name: podUID},
 		"",
 		model.WorkloadContents(
-			&workload.Workload{Uid: "pod-uid"},
+			&workload.Workload{Uid: podUID, Name: "runner", Namespace: "demo"},
 			[]*workload.Extension{{Name: "security-profile-reference", Config: wrap(binding)}},
 		),
 		nil,
-		model.ResourceFacts{Workload: &model.WorkloadResourceFacts{WorkloadUID: "pod-uid"}},
+		model.ResourceFacts{Workload: &model.WorkloadResourceFacts{WorkloadUID: podUID}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +123,7 @@ func TestPublishedSandboxSnapshot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		pod, err := inspectPod(publication, nil, "demo", "runner", "pod-uid")
+		pod, err := inspectPod(publication, nil, "demo", "runner", podUID)
 		if err != nil || pod.State != "published" || len(pod.Sandboxes) != count || len(pod.Policies) != count+1 ||
 			pod.Policies[0].SandboxUID != "" {
 			t.Fatalf("workload with %d bindings: %+v, %v", count, pod, err)
@@ -130,10 +134,36 @@ func TestPublishedSandboxSnapshot(t *testing.T) {
 				t.Fatalf("invalid inline policy ownership: %+v", pod)
 			}
 		}
-		recreated, err := inspectPod(publication, testSource("replacement"), "demo", "runner", "pod-uid")
+		recreated, err := inspectPod(publication, testSource("replacement"), "demo", "runner", podUID)
 		if err != nil || len(recreated.Sandboxes) != 0 || len(recreated.Policies) != 1 {
 			t.Fatalf("obsolete binding in %+v: %v", recreated, err)
 		}
+	}
+	sources := Sources{
+		ClusterID:     "cluster",
+		SandboxSource: testSource(inline.Uid),
+		Snapshot:      func() model.ResourceSet { return snap },
+	}
+	h := NewHandler(sources, nil, nil, "system")
+	for _, tc := range []struct {
+		target, name string
+		want         diagnosis.Publication
+	}{
+		{"workload", "runner", diagnosis.Publication{State: "published", Sandboxes: 1}},
+		{"", "sb", diagnosis.Publication{State: "published", WorkloadName: "runner", WorkloadNamespace: "demo", InlineRules: 3}},
+	} {
+		path := SandboxPath + "?view=summary&namespace=demo&target=" + tc.target + "&name=" + tc.name + "&name=absent"
+		rec := serveDebugRequest(h, http.MethodGet, path, "127.0.0.1:41000", nil)
+		var got map[string]diagnosis.Publication
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got[tc.name] != tc.want ||
+			got["absent"].State != "unpublished" || strings.Contains(rec.Body.String(), "policies") {
+			t.Errorf("summary for %s: %s, %v", tc.name, rec.Body, err)
+		}
+	}
+	sources.SandboxSource = testSource("replacement")
+	if summary, err := publicationSummary(snap, sources, "demo", "runner", "workload"); err != nil ||
+		summary.Sandboxes != 0 {
+		t.Errorf("stale binding: %+v %v", summary, err)
 	}
 	report, err := inspectSandbox(snap, testSource(inline.Uid), "demo", "sb")
 	if err != nil || report.State != "published" || len(report.Policies) != 2 ||

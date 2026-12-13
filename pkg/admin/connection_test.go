@@ -37,9 +37,9 @@ func closeForTest(t *testing.T, closer io.Closer) {
 	}
 }
 
-func respondToForward(stream httpstream.Stream) (err error) {
+func respondToForward(stream httpstream.Stream, port string) (err error) {
 	defer func() { err = errors.Join(err, stream.Close()) }()
-	if stream.Headers().Get("port") != "15014" {
+	if stream.Headers().Get("port") != port {
 		return fmt.Errorf("unexpected monitoring port %q", stream.Headers().Get("port"))
 	}
 	switch kind := stream.Headers().Get("streamType"); kind {
@@ -50,8 +50,12 @@ func respondToForward(stream httpstream.Stream) (err error) {
 		if err != nil {
 			return err
 		}
+		body := req.URL.Path
+		if port == "15020" && body == "/stats/prometheus" {
+			body = "istio_requests_total{response_code=\"200\"} 17\n"
+		}
 		_, err = fmt.Fprintf(stream, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
-			len(req.URL.Path), req.URL.Path)
+			len(body), body)
 		return errors.Join(err, req.Body.Close())
 	default:
 		return fmt.Errorf("unexpected port-forward stream type %q", kind)
@@ -64,10 +68,25 @@ func TestAutomaticForward(t *testing.T) {
 	streamResults := make(chan error, 2)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/namespaces/system/pods", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("labelSelector") == "" {
+			if _, err := fmt.Fprint(w, `{"apiVersion":"v1","kind":"PodList","items":[
+				{"metadata":{"name":"a","labels":{"gateway.networking.k8s.io/gateway-name":"edge"}},
+				 "spec":{"containers":[{"name":"agentio-proxy"}]}},
+				{"metadata":{"name":"gateway","labels":{"gateway.networking.k8s.io/gateway-name":"edge"}},
+				 "spec":{"containers":[{"name":"agentio-proxy","ports":[{"name":"metrics","containerPort":15020}]}]},
+				 "status":{"podIP":"10.0.0.1","conditions":[{"type":"Ready","status":"True"}]}},
+				{"metadata":{"name":"second","labels":{"gateway.networking.k8s.io/gateway-name":"edge"}},
+				 "spec":{"containers":[{"name":"agentio-proxy","ports":[{"name":"metrics","containerPort":15020}]}]},
+				 "status":{"podIP":"10.0.0.2","conditions":[{"type":"Ready","status":"True"}]}}
+			]}`); err != nil {
+				t.Error(err)
+			}
+			return
+		}
 		if r.URL.Query().Get("labelSelector") != "app=agentiod" {
 			t.Error("missing agentiod selector")
 		}
-		w.Header().Set("Content-Type", "application/json")
 		if _, err := fmt.Fprint(
 			w,
 			`{"apiVersion":"v1","kind":"PodList","items":[{"metadata":{"name":"waiting"}},{"metadata":{"name":"ready"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`,
@@ -76,14 +95,15 @@ func TestAutomaticForward(t *testing.T) {
 		}
 	})
 	mux.HandleFunc(
-		"GET /api/v1/namespaces/system/pods/ready/portforward",
+		"GET /api/v1/namespaces/system/pods/{name}/portforward",
 		func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "WebSocket unsupported", http.StatusBadRequest)
 		},
 	)
 	mux.HandleFunc(
-		"POST /api/v1/namespaces/system/pods/ready/portforward",
+		"POST /api/v1/namespaces/system/pods/{name}/portforward",
 		func(w http.ResponseWriter, r *http.Request) {
+			port := map[string]string{"ready": "15014", "gateway": "15020"}[r.PathValue("name")]
 			if _, err := httpstream.Handshake(r, w, []string{"portforward.k8s.io"}); err != nil {
 				t.Error(err)
 				return
@@ -92,7 +112,7 @@ func TestAutomaticForward(t *testing.T) {
 				UpgradeResponse(w, r, func(stream httpstream.Stream, replied <-chan struct{}) error {
 					go func() {
 						<-replied
-						streamResults <- respondToForward(stream)
+						streamResults <- respondToForward(stream, port)
 					}()
 					return nil
 				})
@@ -140,5 +160,16 @@ func TestAutomaticForward(t *testing.T) {
 	}
 	if again, err := connect(ctx); again != base || err != nil {
 		t.Fatalf("second request opened a different Pod connection: %s, %v", again, err)
+	}
+	s := &Server{rootNamespace: "system"}
+	opts := ObservationOptions{PortForward: true, MetricsBackend: "direct", LogsBackend: "off",
+		Interval: time.Second, Retention: time.Minute}
+	if err := s.ConfigureObservation(&rest.Config{Host: kube.URL}, opts); err != nil {
+		t.Fatal(err)
+	}
+	report, err := s.metrics.sample(ctx)
+	if err != nil || !report.Local || report.Discovered != 3 || len(report.Replicas) != 1 ||
+		report.Replicas[0].Name != "gateway" || report.Replicas[0].Values["requests"] != 17 {
+		t.Fatalf("expected one forwarded ready gateway: %+v, %v", report, err)
 	}
 }

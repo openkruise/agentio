@@ -75,67 +75,76 @@ func DiagnosticConnection(
 		if i < 0 {
 			return "", fmt.Errorf("no ready agentiod Pod in %s", namespace)
 		}
-		name := pods.Items[i].Name
-		target := core.RESTClient().
-			Post().
-			Resource("pods").
-			Namespace(namespace).
-			Name(name).
-			SubResource("portforward").
-			URL()
-		ready := make(chan struct{})
-		transport, upgrader, err := spdy.RoundTripperFor(cfg)
-		if err != nil {
-			return "", err
-		}
-		websocket, err := portforward.NewSPDYOverWebsocketDialerForStreaming(target, cfg)
-		if err != nil {
-			return "", err
-		}
-		secondary := spdy.NewDialerForStreaming(upgrader, &http.Client{Transport: transport}, http.MethodPost, target)
-		dialer := portforward.NewFallbackDialerForStreaming(websocket, secondary, func(err error) bool {
-			return httpstream.IsUpgradeFailure(err) || httpstream.IsHTTPSProxyError(err)
-		})
-		tunnel, cancel := context.WithCancel(lifetime)
-		forward, err := portforward.NewOnAddressesForStreamingWithContext(
-			tunnel,
-			dialer,
-			[]string{"127.0.0.1"},
-			[]string{"0:15014"},
-			ready,
-			io.Discard,
-			os.Stderr,
-		)
-		if err != nil {
-			cancel()
-			return "", err
-		}
-		stopped := make(chan struct{})
-		fail := make(chan error, 1)
-		go func() {
-			defer close(stopped)
-			defer cancel()
-			fail <- forward.ForwardPorts()
-		}()
-		select {
-		case <-ctx.Done():
-			cancel()
-			return "", ctx.Err()
-		case err := <-fail:
-			if err != nil {
-				return "", fmt.Errorf("port-forward %s/%s: %w", namespace, name, err)
-			}
-			return "", fmt.Errorf("port-forward %s/%s stopped before becoming ready", namespace, name)
-		case <-ready:
-			ports, err := forward.GetPorts()
-			if err != nil {
-				cancel()
-				return "", err
-			}
-			base, done = fmt.Sprintf("http://127.0.0.1:%d", ports[0].Local), stopped
-			return base, nil
-		}
+		base, done, err = forwardPod(ctx, lifetime, cfg, core, namespace, pods.Items[i].Name, 15014)
+		return base, err
 	}, nil
+}
+
+func forwardPod(
+	ctx, lifetime context.Context,
+	cfg *rest.Config,
+	core typedcore.CoreV1Interface,
+	namespace, name string,
+	port int32,
+) (string, chan struct{}, error) {
+	target := core.RESTClient().
+		Post().
+		Resource("pods").
+		Namespace(namespace).
+		Name(name).
+		SubResource("portforward").
+		URL()
+	ready := make(chan struct{})
+	transport, upgrader, err := spdy.RoundTripperFor(cfg)
+	if err != nil {
+		return "", nil, err
+	}
+	websocket, err := portforward.NewSPDYOverWebsocketDialerForStreaming(target, cfg)
+	if err != nil {
+		return "", nil, err
+	}
+	secondary := spdy.NewDialerForStreaming(upgrader, &http.Client{Transport: transport}, http.MethodPost, target)
+	dialer := portforward.NewFallbackDialerForStreaming(websocket, secondary, func(err error) bool {
+		return httpstream.IsUpgradeFailure(err) || httpstream.IsHTTPSProxyError(err)
+	})
+	tunnel, cancel := context.WithCancel(lifetime)
+	forward, err := portforward.NewOnAddressesForStreamingWithContext(
+		tunnel,
+		dialer,
+		[]string{"127.0.0.1"},
+		[]string{fmt.Sprintf("0:%d", port)},
+		ready,
+		io.Discard,
+		os.Stderr,
+	)
+	if err != nil {
+		cancel()
+		return "", nil, err
+	}
+	stopped := make(chan struct{})
+	fail := make(chan error, 1)
+	go func() {
+		defer close(stopped)
+		defer cancel()
+		fail <- forward.ForwardPorts()
+	}()
+	select {
+	case <-ctx.Done():
+		cancel()
+		return "", nil, ctx.Err()
+	case err := <-fail:
+		if err != nil {
+			return "", nil, fmt.Errorf("port-forward %s/%s: %w", namespace, name, err)
+		}
+		return "", nil, fmt.Errorf("port-forward %s/%s stopped before becoming ready", namespace, name)
+	case <-ready:
+		ports, err := forward.GetPorts()
+		if err != nil {
+			cancel()
+			return "", nil, err
+		}
+		return fmt.Sprintf("http://127.0.0.1:%d", ports[0].Local), stopped, nil
+	}
 }
 
 func loopbackOrigin(address string) (string, error) {

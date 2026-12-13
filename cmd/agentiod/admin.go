@@ -36,6 +36,8 @@ import (
 // token for agentiod. Browser credentials stay inside the workbench.
 func runAdmin(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("agentiod admin", flag.ContinueOnError)
+	var observation admin.ObservationOptions
+	observation.BindFlags(flags)
 	listen := flags.String("listen", ":8080", "HTTP listen address")
 	password := flags.String("password-file", "/var/run/agentio-admin/password", "Mounted admin password")
 	service := flags.String("agentiod-service", "agentiod", "Agentiod Service in the workbench namespace")
@@ -81,6 +83,9 @@ func runAdmin(ctx context.Context, args []string) error {
 		rt,
 	)
 	if err != nil {
+		return err
+	}
+	if err := app.ConfigureObservation(cfg, observation); err != nil {
 		return err
 	}
 	handler, err := app.PasswordHandler(*password)
