@@ -1,4 +1,4 @@
-import { btn, code, differences, equal, formatPicker, h, labelFor, note, notices, parseJSON, sourceTools, t } from './common.js'
+import { btn, code, differences, equal, formatPicker, h, labelFor, note, notices, sourceTools, t } from './common.js'
 
 const native = 'agents.kruise.io/security-profile'
 const legacy = 'agents.kruise.io/security-rules'
@@ -21,13 +21,8 @@ export function sourceTarget(policy, step, live) {
   if (sandbox) {
     path = Object.hasOwn(live, native) ? native : legacy
     if (path === native || live[path]) {
-      try {
-        const parsed = parseJSON(live[path])
-        spec = path === legacy ? { rules: parsed } : parsed
-      } catch (error) {
-        if (!(error instanceof SyntaxError)) throw error
-        return { published: target, current: live[path], hint: 'invalidAnnotation', path }
-      }
+      // Rule lookups request decoded JSON or YAML. Invalid annotations remain raw strings.
+      spec = path === legacy ? { rules: live[path] } : live[path]
       if (!spec || typeof spec !== 'object' || Array.isArray(spec) ||
           ['rules', 'tcpRules'].some(k => Object.hasOwn(spec, k) &&
             (!Array.isArray(spec[k]) || spec[k].some(r => typeof r?.name !== 'string' || !Array.isArray(r.match))))) {
@@ -36,17 +31,12 @@ export function sourceTarget(policy, step, live) {
     } else spec = {}
     if (Object.hasOwn(live, e2b) && (step.tcp ||
         (rule.startsWith('agentio-e2b-') && !spec.rules?.some(r => r.name === rule)))) {
-      try {
-        const network = parseJSON(live[e2b])
-        if (!network || typeof network !== 'object' || Array.isArray(network))
-          return { published: target, current: live[e2b], hint: 'invalidAnnotation', path: e2b }
-        if (step.tcp) return { published: target, current: { tcpRules: spec.tcpRules, [e2b]: network },
-          hint: 'tcpHint', path: spec.tcpRules?.length ? native + '.tcpRules + ' + e2b : e2b }
-        return { published: target, current: network, hint: 'generatedRule', path: e2b }
-      } catch (error) {
-        if (!(error instanceof SyntaxError)) throw error
-        return { published: target, current: live[e2b], hint: 'invalidAnnotation', path: e2b }
-      }
+      const network = live[e2b]
+      if (!network || typeof network !== 'object' || Array.isArray(network))
+        return { published: target, current: network, hint: 'invalidAnnotation', path: e2b }
+      if (step.tcp) return { published: target, current: { tcpRules: spec.tcpRules, [e2b]: network },
+        hint: 'tcpHint', path: spec.tcpRules?.length ? native + '.tcpRules + ' + e2b : e2b }
+      return { published: target, current: network, hint: 'generatedRule', path: e2b }
     }
   }
   if (step.tcp) return { published: target, current: spec.tcpRules ?? spec, path: path + '.tcpRules',

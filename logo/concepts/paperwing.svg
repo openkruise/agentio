@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"
+     role="img" aria-labelledby="paper-title">
+  <title id="paper-title">Agentio · 纸翼</title>
+  <g transform="translate(0 20)">
+    <g id="far-wing">
+      <path fill="#D12E43" d="M174 244L349 37L317 270Z"/>
+      <path fill="#FF6A35" d="M174 244L349 37L279 236Z"/>
+    </g>
+    <g id="tail">
+      <path fill="#FFB02B" d="M18 177L256 251L197 327Z"/>
+      <path fill="#ED3936" d="M18 177L228 273L197 327Z"/>
+    </g>
+    <g id="pilot">
+      <path fill="#282046" d="M202 281L197 234Q190 181 242 169L277 161Q333 150 351 232L324 271Z"/>
+      <g fill="#FFE7A3" transform="rotate(-12 288 212)">
+        <rect x="260" y="186" width="19" height="37" rx="9.5"/>
+        <rect x="305" y="186" width="19" height="37" rx="9.5"/>
+      </g>
+    </g>
+    <path fill="#922046" d="M200 249L355 215L304 360L217 427Z"/>
+    <g id="neck">
+      <path fill="#FFB02B" d="M260 294L409 118L362 284L304 360Z"/>
+      <path fill="#ED3936" d="M304 360L409 118L362 284Z"/>
+      <path fill="#922046" d="M386 149L439 166L410 195Z"/>
+      <path fill="#FF6A35" d="M409 118L494 206L379.37 153Z"/>
+    </g>
+    <g id="near-wing">
+      <path fill="#FF522D" d="M89 65L270 255L176 309Z"/>
+      <path fill="#ED3936" d="M89 65L230 268L176 309Z"/>
+      <path fill="#FFB02B" d="M100 368L216 258L356 225L233 370Z"/>
+      <path fill="#FF6A35" d="M100 368L356 225L217 427Z"/>
+      <path fill="#D12E43" d="M100 368L272.05 347L217 427Z"/>
+    </g>
+  </g>
+</svg>

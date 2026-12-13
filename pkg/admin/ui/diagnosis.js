@@ -192,9 +192,10 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
               query({ namespace: p.namespace || ns })
           )
         ).data
-      else if (p.kind === 'Sandbox')
-        result = (await api('sandboxes/' + encodeURIComponent(p.name) + query({ namespace: p.namespace }))).data
-      else result = (await api('config')).data
+      else if (p.kind === 'Sandbox') {
+        const params = query({ namespace: p.namespace, decode: !!selectedStep?.rule })
+        result = (await api('sandboxes/' + encodeURIComponent(p.name) + params)).data
+      } else result = (await api('config')).data
       if (ticket === sourceVersion) live = result
     } catch (e) {
       if (ticket === sourceVersion) liveError = e

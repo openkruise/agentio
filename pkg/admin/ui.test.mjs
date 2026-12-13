@@ -99,7 +99,7 @@ const tcp = [{ name: 'deny-ssh', match: [{ ports: [22] }] }]
 const sandbox = { kind: 'Sandbox', body: { rules: [rule], tcpPolicy: { rules: tcp } } }
 
 test('a TCP checkpoint and an HTTP rule named tcpRules have distinct sources', () => {
-  const live = { [native]: JSON.stringify({ rules: [rule], tcpRules: tcp }) }
+  const live = { [native]: { rules: [rule], tcpRules: tcp } }
   const step = { rule: rule.name }
   assert.deepEqual(sourceTarget(sandbox, step, live).comparable, [rule, rule])
   const checkpoint = sourceTarget(sandbox, { ...step, tcp: true }, live)
@@ -111,20 +111,20 @@ test('a TCP checkpoint and an HTTP rule named tcpRules have distinct sources', (
 test('resolve a mixed Sandbox to its native or generated rule source', () => {
   const generated = { name: 'agentio-e2b-allow-web', match: [{ domains: ['api.example.test'] }] }
   const policy = { kind: 'Sandbox', body: { rules: [rule, generated] } }
-  const live = { [legacy]: JSON.stringify([rule]), [network]: '{"network":{"allowOut":["api.example.test"]}}' }
+  const live = { [legacy]: [rule], [network]: { network: { allowOut: ['api.example.test'] } } }
   assert.equal(sourceTarget(policy, { rule: rule.name }, live).path, legacy + '[0]')
   assert.equal(sourceTarget(policy, { rule: generated.name }, live).path, network)
-  const combined = { [native]: JSON.stringify({ tcpRules: tcp }), [network]: live[network] }
+  const combined = { [native]: { tcpRules: tcp }, [network]: live[network] }
   const checkpoint = sourceTarget(sandbox, { rule: 'tcpRules', tcp: true }, combined)
   assert.equal(checkpoint.hint, 'tcpHint')
   assert.deepEqual(checkpoint.current.tcpRules, tcp)
-  assert.deepEqual(checkpoint.current[network], JSON.parse(live[network]))
-  live[legacy] = JSON.stringify([generated])
+  assert.deepEqual(checkpoint.current[network], live[network])
+  live[legacy] = [generated]
   assert.equal(sourceTarget(policy, { rule: generated.name }, live).path, legacy + '[0]')
 })
 
 test('a malformed live annotation leaves the last published rule readable', () => {
-  for (const value of ['{', '{"rules":{}}', '{"rules":[{"name":"tcpRules","match":{}}]}']) {
+  for (const value of ['{', { rules: {} }, { rules: [{ name: 'tcpRules', match: {} }] }]) {
     const result = sourceTarget(sandbox, { rule: rule.name }, { [native]: value })
     assert.equal(result.hint, 'invalidAnnotation')
     assert.equal(result.current, value)

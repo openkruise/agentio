@@ -161,3 +161,93 @@ Repeat the HTTPS request to a host selected for termination and confirm the exte
 1. Confirm the test Pod routes through the intended gateway and that the plaintext HTTP example reaches the processor. Check for an effective primary provider. A per-gateway `extProc: {}` disables the entire chain.
 2. If the problem only affects HTTPS, verify the calling Pod's labels, the ClientHello SNI, and the destination port. Check for earlier passthrough or deny decisions and matches in `tlsTermination.excludeHosts`. With SNI traffic policy enabled, choose HTTPS hosts in `SecurityProfile`. The static `tlsTermination.includeHosts` list applies when SNI traffic policy is disabled. If the selected connection fails at the TLS handshake, verify the workload trusts the MITM CA.
 3. If HTTPS reaches the HTTP chain, verify that the primary processor continues the request, that the additional processor has ready endpoints, and that `response.headerMode` is `SEND` for the marker example.
+
+## Trace a request through the processor chain
+
+Use the gateway access log to find which processor applied a change or timed out. For HTTPS requests, start with the [routing and termination checks](#troubleshoot-a-missing-response-marker) if the gateway log has no additional processor state.
+
+### Include processor state in gateway logs
+
+Set `accessLogFormat` on the matching `egressGateways` entry in AgentioConfig. To apply the fragment through Helm, put it under `agentiod.config.values` and include the other gateway entries. Replace `a` and `b` in the filter state keys with the names from `additionalExtProcs`. The `json` map defines the entire access-log format. Include any other fields your log consumers need. [Access-log format](../reference/agentio-configuration.md#access-log-format)
+
+```yaml
+egressGateways:
+  - name: agentio-egress
+    namespace: agentio-system
+    accessLogFormat:
+      json:
+        request_id: "%REQ(X-REQUEST-ID)%"
+        method: "%REQ(:METHOD)%"
+        path: "%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)%"
+        duration: "%DURATION%"
+        upstream_address: "%UPSTREAM_REMOTE_ADDRESS%"
+        response_code: "%RESPONSE_CODE%"
+        response_code_details: "%RESPONSE_CODE_DETAILS%"
+        primary: "%FILTER_STATE(envoy.filters.http.ext_proc:TYPED)%"
+        ext_proc_a: "%FILTER_STATE(agentio.additional-ext-proc.a:TYPED)%"
+        ext_proc_b: "%FILTER_STATE(agentio.additional-ext-proc.b:TYPED)%"
+```
+
+### Follow one request ID
+
+Set `request_id` to the ID of the request you want to investigate. If the gateway has multiple replicas, read from the gateway Pod that served the request or search your log store.
+
+```sh
+request_id=24f16a5a-8f5f-46c3-99d6-5350164c5f6c
+kubectl -n agentio-system logs deploy/agentio-egress -c agentio-proxy |
+  jq -Rc --arg id "$request_id" 'fromjson? | objects | select(.request_id == $id)'
+```
+
+In this example, processor `a` rewrites a request header. Processor `b` has `messageTimeout: 250ms` and `failureModeAllow: true`. The gateway waited about 250 ms for `b`, then forwarded the request and logged the origin's HTTP 200 response. The gateway log excerpt shows each processor's result.
+
+```json
+{
+  "request_id": "24f16a5a-8f5f-46c3-99d6-5350164c5f6c",
+  "response_code": 200,
+  "response_code_details": "via_upstream",
+  "primary": {
+    "request_header_call_status": 0
+  },
+  "ext_proc_a": {
+    "request_header_call_status": 0,
+    "request_header_processing_effect": 1
+  },
+  "ext_proc_b": {
+    "request_header_call_status": 4,
+    "request_header_latency_us": 250645,
+    "failed_open": true
+  }
+}
+```
+
+For `a`, `request_header_processing_effect: 1` indicates an applied change. For `b`, gRPC status `4` means `DEADLINE_EXCEEDED`, and `failed_open: true` records that the gateway continued after the timeout.
+
+To identify the header, look up the same ID in the processor logs. The test processors record the `x-request-id` they receive in `RequestHeaders` along with their operation. The excerpts show `a`'s mutation, `b` seeing the updated value, and the origin receiving the same value.
+
+```jsonl
+{"request_id":"24f16a5a-8f5f-46c3-99d6-5350164c5f6c","processor":"a","event":"sent_header_mutation","header":"x-lab-processor-a","header_before":"before-a","header_after":"applied-by-a"}
+{"request_id":"24f16a5a-8f5f-46c3-99d6-5350164c5f6c","processor":"b","event":"withholding_response","header":"x-lab-processor-a","header_before":"applied-by-a","planned_wait_ms":2000}
+{"request_id":"24f16a5a-8f5f-46c3-99d6-5350164c5f6c","event":"received_request","header":"x-lab-processor-a","header_value":"applied-by-a"}
+```
+
+### Check for repeated timeouts
+
+Add the following expression to the gateway's existing statistics inclusion rules and roll out the gateway with the updated bootstrap settings. [Gateway agent configuration](../reference/gateway-agent-configuration.md)
+
+```yaml
+egressGateway:
+  agentConfig:
+    statsMatcher:
+      inclusionRegexps:
+        - '.*\.ext_proc\..*'
+```
+
+Read the per-processor counters from the gateway Pod.
+
+```sh
+kubectl -n agentio-system exec deploy/agentio-egress -c agentio-proxy -- \
+  gateway-agent request GET '/stats?filter=ext_proc' |
+  grep -E 'agentio\.additional-ext-proc\.b\.(message_timeouts|failure_mode_allowed):'
+```
+
+In the example, `message_timeouts` and `failure_mode_allowed` each increased by one for `b`. Compare the change over time on the gateway Pods to see which processor is repeatedly timing out.

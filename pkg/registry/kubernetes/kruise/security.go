@@ -15,13 +15,17 @@
 package kruise
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"slices"
 	"strings"
 
 	agents "github.com/openkruise/agents-api/agents/v1alpha1"
+	"go.yaml.in/yaml/v3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/openkruise/agentio/pkg/policy"
@@ -32,6 +36,24 @@ const (
 	AnnotationSecurityProfile = "agents.kruise.io/security-profile"
 	AnnotationE2BNetwork      = "agents.kruise.io/e2b-network"
 )
+
+// PolicyAnnotationJSON converts a single YAML document to JSON for the existing
+// policy decoders. Keep JSON as supplied by Sandbox Manager.
+func PolicyAnnotationJSON(raw string) ([]byte, error) {
+	data := []byte(raw)
+	if json.Valid(data) {
+		return data, nil
+	}
+	decoder := yaml.NewDecoder(strings.NewReader(raw))
+	var doc any
+	if err := decoder.Decode(&doc); err != nil {
+		return nil, err
+	}
+	if !errors.Is(decoder.Decode(new(any)), io.EOF) {
+		return nil, fmt.Errorf("expected one YAML or JSON document")
+	}
+	return json.Marshal(doc)
+}
 
 // Match an explicit empty array without decoding the annotation on the EPE request path.
 func emptySecurityRulesArray(raw string) bool {
@@ -61,13 +83,17 @@ func SandboxSecurityProfile(sandbox metav1.Object) (*agents.SecurityProfileSpec,
 			Inputs   []agents.SecurityProfileInput `json:"inputs,omitempty"`
 			Audit    []agents.AuditAction          `json:"audit,omitempty"`
 		}
-		decoder := json.NewDecoder(strings.NewReader(raw))
+		data, err := PolicyAnnotationJSON(raw)
+		if err != nil {
+			return nil, fmt.Errorf("decode %s: %w", AnnotationSecurityProfile, err)
+		}
+		decoder := json.NewDecoder(bytes.NewReader(data))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&spec); err != nil {
 			return nil, fmt.Errorf("decode %s: %w", AnnotationSecurityProfile, err)
 		}
-		if spec == nil || !json.Valid([]byte(raw)) {
-			return nil, fmt.Errorf("%s must contain a single JSON object", AnnotationSecurityProfile)
+		if spec == nil {
+			return nil, fmt.Errorf("%s must contain a YAML or JSON object", AnnotationSecurityProfile)
 		}
 		result = &agents.SecurityProfileSpec{
 			Rules:    spec.Rules,
@@ -140,12 +166,16 @@ type e2bNetwork struct {
 }
 
 func e2bProfile(raw string) (*agents.SecurityProfileSpec, error) {
+	data, err := PolicyAnnotationJSON(raw)
+	if err != nil {
+		return nil, err
+	}
 	var config *e2bNetwork
-	if err := json.Unmarshal([]byte(raw), &config); err != nil {
+	if err := json.Unmarshal(data, &config); err != nil {
 		return nil, err
 	}
 	if config == nil {
-		return nil, fmt.Errorf("network configuration must be a JSON object")
+		return nil, fmt.Errorf("network configuration must be a YAML or JSON object")
 	}
 	if len(config.Network.EgressProxy) > 0 && string(config.Network.EgressProxy) != "null" {
 		return nil, fmt.Errorf("egressProxy is not supported by the Agentio E2B conversion")
