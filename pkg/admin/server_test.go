@@ -179,7 +179,10 @@ func TestPolicyCoverageOnDemand(t *testing.T) {
 				!strings.Contains(r.Header.Get("Accept"), "PartialObjectMetadataList") {
 				t.Errorf("unexpected Pod list: %s %s", r.URL, r.Header.Get("Accept"))
 			}
-			if _, err := fmt.Fprint(w, `{"apiVersion":"meta.k8s.io/v1","kind":"PartialObjectMetadataList","items":[]}`); err != nil {
+			if _, err := fmt.Fprint(
+				w,
+				`{"apiVersion":"meta.k8s.io/v1","kind":"PartialObjectMetadataList","items":[]}`,
+			); err != nil {
 				t.Error(err)
 			}
 		case "/apis/agents.kruise.io/v1alpha1/namespaces/agentio-system/trafficpolicies/baseline":

@@ -101,7 +101,11 @@ func TestExternalObservation(t *testing.T) {
 	if err := os.WriteFile(o.PrometheusTokenFile, []byte("reader\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(o.SLSCredentialsFile, []byte(`{"accessKeyId":"mock","accessKeySecret":"private","securityToken":"sts"}`), 0600); err != nil {
+	if err := os.WriteFile(
+		o.SLSCredentialsFile,
+		[]byte(`{"accessKeyId":"mock","accessKeySecret":"private","securityToken":"sts"}`),
+		0600,
+	); err != nil {
 		t.Fatal(err)
 	}
 	s := &Server{rootNamespace: "system"}
@@ -171,7 +175,11 @@ func TestBoundedPodLogs(t *testing.T) {
 			`{"metadata":{"name":"filter","labels":{"app.kubernetes.io/name":"agentio-epe"}},"spec":{"containers":[{"name":"epe"}]}}`,
 		)
 		w.Header().Set("Content-Type", "application/json")
-		if _, err := fmt.Fprintf(w, `{"apiVersion":"v1","kind":"PodList","items":[%s]}`, strings.Join(pods, ",")); err != nil {
+		if _, err := fmt.Fprintf(
+			w,
+			`{"apiVersion":"v1","kind":"PodList","items":[%s]}`,
+			strings.Join(pods, ","),
+		); err != nil {
 			t.Error(err)
 		}
 	})
@@ -275,7 +283,13 @@ func TestARMSCredentials(t *testing.T) {
 	var o ObservationOptions
 	flags := flag.NewFlagSet("admin", flag.ContinueOnError)
 	o.BindFlags(flags)
-	if err := flags.Parse([]string{"--metrics-backend=prometheus", "--prometheus-url=" + server.URL, "--prometheus-credentials-file=" + file}); err != nil {
+	if err := flags.Parse(
+		[]string{
+			"--metrics-backend=prometheus",
+			"--prometheus-url=" + server.URL,
+			"--prometheus-credentials-file=" + file,
+		},
+	); err != nil {
 		t.Fatal(err)
 	}
 	s := &Server{rootNamespace: "system"}

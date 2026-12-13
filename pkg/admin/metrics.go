@@ -227,18 +227,9 @@ func traffic(at time.Time, elapsed time.Duration, previous, current []replicaMet
 		}
 		p.Gateways++
 		before := old[r.uid]
-		if r.Error != "" || before.Error != "" || r.restarts != before.restarts ||
-			!continuous(before.requests, r.requests) {
+		seconds := r.requestInterval(before, elapsed).Seconds()
+		if seconds <= 0 {
 			continue
-		}
-		// Each Prometheus target can advance independently of the latest scrape
-		// shown on the chart. Only add rates from targets with a new sample.
-		seconds := elapsed.Seconds()
-		if !r.scrapedAt.IsZero() && !before.scrapedAt.IsZero() {
-			seconds = r.scrapedAt.Sub(before.scrapedAt).Seconds()
-			if seconds <= 0 {
-				continue
-			}
 		}
 		if p.Codes == nil {
 			p.Codes = map[string]float64{}
@@ -268,6 +259,19 @@ func traffic(at time.Time, elapsed time.Duration, previous, current []replicaMet
 		p.P99 = histogramP99(buckets)
 	}
 	return p
+}
+
+// Prometheus targets advance independently. A reset or repeated sample
+// contributes no request rate for this interval.
+func (r *replicaMetrics) requestInterval(before replicaMetrics, elapsed time.Duration) time.Duration {
+	if r.Error != "" || before.Error != "" || r.restarts != before.restarts ||
+		!continuous(before.requests, r.requests) {
+		return 0
+	}
+	if r.scrapedAt.IsZero() || before.scrapedAt.IsZero() {
+		return elapsed
+	}
+	return r.scrapedAt.Sub(before.scrapedAt)
 }
 
 // New response codes can start at zero, but a disappearing or decreasing

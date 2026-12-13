@@ -101,7 +101,10 @@ func TestSystemAnalysis(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ConfigureObservation(cfg, ObservationOptions{EPEName: "custom-epe", MetricsBackend: "off", LogsBackend: "off"}); err != nil {
+	if err := s.ConfigureObservation(
+		cfg,
+		ObservationOptions{EPEName: "custom-epe", MetricsBackend: "off", LogsBackend: "off"},
+	); err != nil {
 		t.Fatal(err)
 	}
 	handler := s.Handler()

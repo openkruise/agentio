@@ -61,7 +61,11 @@ func TestResourcePages(t *testing.T) {
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if _, err := fmt.Fprintf(w, `{"apiVersion":"v1","kind":"PodList","metadata":{"continue":%q},"items":[`, next); err != nil {
+		if _, err := fmt.Fprintf(
+			w,
+			`{"apiVersion":"v1","kind":"PodList","metadata":{"continue":%q},"items":[`,
+			next,
+		); err != nil {
 			t.Error(err)
 		}
 		for i := first; i < end; i++ {

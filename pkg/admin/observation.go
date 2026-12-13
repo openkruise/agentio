@@ -143,7 +143,10 @@ func (s *Server) configureMetrics(src podSource, cfg *rest.Config, o Observation
 		if o.PrometheusTokenFile != "" && o.PrometheusCredentialsFile != "" {
 			return errors.New("choose either a Prometheus bearer token or ARMS credentials")
 		}
-		if err := checkEndpoint(o.PrometheusURL, o.PrometheusTokenFile != "" || o.PrometheusCredentialsFile != ""); err != nil {
+		if err := checkEndpoint(
+			o.PrometheusURL,
+			o.PrometheusTokenFile != "" || o.PrometheusCredentialsFile != "",
+		); err != nil {
 			return fmt.Errorf("prometheus: %w", err)
 		}
 		if strings.ContainsAny(o.PrometheusSelector, "{}\r\n") {
@@ -218,8 +221,7 @@ func externalRead(req *http.Request, slots chan struct{}, limit int64) ([]byte, 
 	resp, err := scrapeClient.Do(req)
 	if err != nil {
 		// ARMS query URLs can carry an opaque identifier in the path.
-		var transportErr *url.Error
-		if errors.As(err, &transportErr) {
+		if transportErr, ok := errors.AsType[*url.Error](err); ok {
 			return nil, fmt.Errorf("observation provider: %w", transportErr.Err)
 		}
 		return nil, err
