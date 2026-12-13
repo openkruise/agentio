@@ -16,10 +16,7 @@ package kruise
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"strings"
 
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -140,16 +137,16 @@ func sandboxSecurityRules(sandbox metav1.Object) ([]agentsv1alpha1.SecurityRule,
 	if raw == "" {
 		return nil, nil
 	}
-	decoder := json.NewDecoder(strings.NewReader(raw))
-	var rules []agentsv1alpha1.SecurityRule
-	if err := decoder.Decode(&rules); err != nil {
+	data, err := PolicyAnnotationJSON(raw)
+	if err != nil {
 		return nil, fmt.Errorf("decode %s: %w", agentsv1alpha1.AnnotationSecurityRules, err)
 	}
-	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%s must contain a single JSON array", agentsv1alpha1.AnnotationSecurityRules)
+	var rules []agentsv1alpha1.SecurityRule
+	if err := json.Unmarshal(data, &rules); err != nil {
+		return nil, fmt.Errorf("decode %s: %w", agentsv1alpha1.AnnotationSecurityRules, err)
 	}
 	if rules == nil {
-		return nil, fmt.Errorf("%s must contain a JSON array", agentsv1alpha1.AnnotationSecurityRules)
+		return nil, fmt.Errorf("%s must contain a YAML or JSON array", agentsv1alpha1.AnnotationSecurityRules)
 	}
 	return rules, nil
 }
