@@ -291,7 +291,9 @@ func TestNativeECDSNACKDoesNotBlockOtherExtensions(t *testing.T) {
 	server := newTestServer(t, scope, []model.Resource{audit, limit}, nil)
 	stream := newFakeStream(t.Context(), 8)
 	watch := &watchState{
-		started: true, wildcard: true, trackAcks: true,
+		started:     true,
+		wildcard:    true,
+		trackAcks:   true,
 		sent:        map[string]string{audit.XDSName: audit.Hash, limit.XDSName: "previous"},
 		pendingAcks: map[string]string{audit.XDSName: "rejected"},
 	}

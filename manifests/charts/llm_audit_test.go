@@ -45,15 +45,12 @@ func TestLLMAuditCombinesGeneratedAndNativeChains(t *testing.T) {
       filters:
         - audit: {format: {json: {path: "%PATH%"}}}
 `
-	const audit = `llmAudit:
-  enabled: true
-  rules:
-    - protocol: openai-chat-completions
-      matches:
-        - hosts: [api.openai.com, llm.example.com]
-          paths: [/v1/chat/completions]
-        - hosts: [proxy.example.com]
-          paths: [/internal/chat]
+	const rules = `- protocol: openai-chat-completions
+  matches:
+    - hosts: [api.openai.com, llm.example.com]
+      paths: [/v1/chat/completions]
+    - hosts: [proxy.example.com]
+      paths: [/internal/chat]
 `
 
 	nativeConfig, err := config.ApplyAgentioConfig(native, &configv1.AgentioConfig{})
@@ -65,7 +62,7 @@ func TestLLMAuditCombinesGeneratedAndNativeChains(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	auditJSON, err := yaml.YAMLToJSON([]byte(audit))
+	rulesJSON, err := yaml.YAMLToJSON([]byte(rules))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,8 +93,11 @@ func TestLLMAuditCombinesGeneratedAndNativeChains(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			args := []string{"--show-only", "templates/agentiod/configmaps.yaml"}
 			if tc.nativeKey != "" {
-				args = append(args, "--set-json", "agentiod.config.values."+tc.nativeKey+"="+string(nativeJSON),
-					"--set-json", string(auditJSON), "--set", "llmAudit.enabled="+strconv.FormatBool(tc.enabled))
+				args = append(args,
+					"--set-json", "agentiod.config.values."+tc.nativeKey+"="+string(nativeJSON),
+					"--set-json", "llmAudit.rules="+string(rulesJSON),
+					"--set", "llmAudit.enabled="+strconv.FormatBool(tc.enabled),
+				)
 			}
 			manifest := renderAgentio(t, args...)
 			document, _, _ := strings.Cut(manifest, "\n---")
@@ -140,12 +140,15 @@ func TestLLMAuditCombinesGeneratedAndNativeChains(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					protocol := chain["parser"].GetStructValue().GetFields()["llm"].GetStructValue().GetFields()["protocol"].GetStringValue()
-					if !proto.Equal(chain["matcher"].GetStructValue(), matcher) || protocol != "openai-chat-completions" {
+					llm := chain["parser"].GetStructValue().GetFields()["llm"].GetStructValue().GetFields()
+					protocol := llm["protocol"].GetStringValue()
+					if !proto.Equal(chain["matcher"].GetStructValue(), matcher) ||
+						protocol != "openai-chat-completions" {
 						t.Fatalf("generated chain for %v is incorrect: %v", match, chain)
 					}
 					filter := chain["filters"].GetListValue().GetValues()[0].GetStructValue().GetFields()["audit"]
-					format := filter.GetStructValue().GetFields()["format"].GetStructValue().GetFields()["json"].GetStructValue().GetFields()
+					auditFormat := filter.GetStructValue().GetFields()["format"].GetStructValue().GetFields()
+					format := auditFormat["json"].GetStructValue().GetFields()
 					for key, want := range wantAuditFields {
 						if got := format[key].GetStringValue(); got != want {
 							t.Errorf("generated chain for %v logs %s as %q, want %q", match, key, got, want)
@@ -161,10 +164,22 @@ func TestLLMAuditCombinesGeneratedAndNativeChains(t *testing.T) {
 }
 
 func TestLLMAuditRequiresHostAndPath(t *testing.T) {
-	requireRenderError(t, "llmAudit.rules[0].matches[0] requires nonempty hosts and paths lists",
-		"--set-json", `llmAudit={"enabled":true,"rules":[{"protocol":"anthropic-messages","matches":[{"hosts":["api.anthropic.com"]}]}]}`)
-	requireRenderError(t, "llmAudit.rules[0].matches[0].hosts[1] must be a hostname",
-		"--set-json", `llmAudit={"enabled":true,"rules":[{"protocol":"anthropic-messages","matches":[{"hosts":["ok.test","https://api.anthropic.com"],"paths":["/v1/messages"]}]}]}`)
-	requireRenderError(t, "llmAudit.rules[0].matches[0].paths[0] must be an absolute path",
-		"--set-json", `llmAudit={"enabled":true,"rules":[{"protocol":"anthropic-messages","matches":[{"hosts":["*.example.com","[::1]"],"paths":["/v1/messages?beta=true"]}]}]}`)
+	requireRenderError(
+		t,
+		"llmAudit.rules[0].matches[0] requires nonempty hosts and paths lists",
+		"--set-json",
+		`llmAudit={"enabled":true,"rules":[{"protocol":"anthropic-messages","matches":[{"hosts":["api.anthropic.com"]}]}]}`,
+	)
+	requireRenderError(
+		t,
+		"llmAudit.rules[0].matches[0].hosts[1] must be a hostname",
+		"--set-json",
+		`llmAudit={"enabled":true,"rules":[{"protocol":"anthropic-messages","matches":[{"hosts":["ok.test","https://api.anthropic.com"],"paths":["/v1/messages"]}]}]}`,
+	)
+	requireRenderError(
+		t,
+		"llmAudit.rules[0].matches[0].paths[0] must be an absolute path",
+		"--set-json",
+		`llmAudit={"enabled":true,"rules":[{"protocol":"anthropic-messages","matches":[{"hosts":["*.example.com","[::1]"],"paths":["/v1/messages?beta=true"]}]}]}`,
+	)
 }

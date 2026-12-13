@@ -412,7 +412,8 @@ func (s *Server) sendGeneratedDelta(
 	}
 	// Envoy validates the whole ECDS response before notifying any filter. Give
 	// independent native extensions separate nonces, including on NACK recovery.
-	if request.TypeURL == model.ExtensionConfigurationType && request.Scope.Class == model.ClientAgentioEgress && len(resources) > 1 {
+	if request.TypeURL == model.ExtensionConfigurationType && request.Scope.Class == model.ClientAgentioEgress &&
+		len(resources) > 1 {
 		for batch := range slices.Chunk(resources, 1) {
 			if err := s.sendDeltaResponse(stream, connLog, watch, request, batch, nil, false, started); err != nil {
 				return err
