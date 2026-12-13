@@ -43,6 +43,10 @@ spec:
             {{- $logs := .Values.agentio.admin.logs | default dict }}
             {{- $prom := $metrics.prometheus | default dict }}
             {{- $token := and (eq $metrics.backend "prometheus") $prom.tokenSecret }}
+            {{- $credentials := and (eq $metrics.backend "prometheus") $prom.credentialsSecret }}
+            {{- if and $token $credentials }}
+            {{- fail "Choose either admin.metrics.prometheus.tokenSecret or credentialsSecret" }}
+            {{- end }}
             {{- $sls := eq $logs.backend "sls" }}
             - {{ printf "--epe-name=%s" (include "agentio.epe.name" .) | quote }}
             {{- if and $metrics.backend (ne $metrics.backend "off") }}
@@ -56,6 +60,8 @@ spec:
             {{- end }}
             {{- if $token }}
             - --prometheus-token-file=/var/run/agentio-prometheus/token
+            {{- else if $credentials }}
+            - --prometheus-credentials-file=/var/run/agentio-prometheus/credentials.json
             {{- end }}
             {{- end }}
             {{- end }}
@@ -96,7 +102,7 @@ spec:
             - name: agentiod-token
               mountPath: /var/run/secrets/agentio
               readOnly: true
-            {{- if $token }}
+            {{- if or $token $credentials }}
             - name: prometheus
               mountPath: /var/run/agentio-prometheus
               readOnly: true
@@ -107,14 +113,19 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
-        {{- if $token }}
+        {{- if or $token $credentials }}
         - name: prometheus
           secret:
-            secretName: {{ $token | quote }}
+            secretName: {{ or $token $credentials | quote }}
             defaultMode: 0440
             items:
+              {{- if $credentials }}
+              - key: credentials.json
+                path: credentials.json
+              {{- else }}
               - key: token
                 path: token
+              {{- end }}
         {{- end }}
         {{- if $sls }}
         - name: sls

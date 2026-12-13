@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -79,13 +78,9 @@ func (s slsLogs) recent(ctx context.Context, replica string) (logsReport, error)
 
 func (s slsLogs) request(ctx context.Context, now time.Time, lines int64) (*http.Request, error) {
 	o := s.options
-	raw, err := os.ReadFile(o.SLSCredentialsFile)
+	credentials, err := readAlibabaCredentials(o.SLSCredentialsFile)
 	if err != nil {
 		return nil, err
-	}
-	var credentials sign.Triplet
-	if json.Unmarshal(raw, &credentials) != nil || credentials.AccessKeyID == "" || credentials.AccessKeySecret == "" {
-		return nil, errors.New("invalid SLS credentials file")
 	}
 	body, err := json.Marshal(
 		map[string]any{

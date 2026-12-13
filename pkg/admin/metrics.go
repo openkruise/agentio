@@ -59,17 +59,19 @@ type metricsReport struct {
 
 type replicaMetrics struct {
 	podTarget
-	Error    string             `json:"error,omitempty"`
-	Values   map[string]float64 `json:"values,omitempty"`
-	bytes    int64
-	previous map[string]float64
-	requests map[string]float64
-	buckets  map[float64]float64
+	Error     string             `json:"error,omitempty"`
+	Values    map[string]float64 `json:"values,omitempty"`
+	scrapedAt time.Time
+	bytes     int64
+	previous  map[string]float64
+	requests  map[string]float64
+	buckets   map[float64]float64
 }
 
 type trafficPoint struct {
 	At           time.Time          `json:"at"`
 	Seconds      float64            `json:"seconds"`
+	Rate         float64            `json:"rate"`
 	Gateways     int                `json:"gateways"`
 	Contributing int                `json:"contributing"`
 	Codes        map[string]float64 `json:"codes"`
@@ -110,7 +112,11 @@ func (d *metricsSampler) sample(parent context.Context) (metricsReport, error) {
 	}
 	elapsed := report.trafficAt.Sub(d.last.trafficAt)
 	previous := d.last.Replicas
-	if elapsed <= 0 || elapsed > 3*d.interval || report.At.Sub(d.last.At) > 3*d.interval {
+	maxGap := 3 * d.interval
+	if d.backend == "prometheus" {
+		maxGap = max(maxGap, prometheusWindow(d.interval))
+	}
+	if elapsed <= 0 || elapsed > maxGap || report.At.Sub(d.last.At) > 3*d.interval {
 		previous = nil
 	}
 	point := traffic(report.trafficAt, elapsed, previous, report.Replicas)
@@ -224,13 +230,24 @@ func traffic(at time.Time, elapsed time.Duration, previous, current []replicaMet
 			!continuous(before.requests, r.requests) {
 			continue
 		}
+		// Each Prometheus target can advance independently of the latest scrape
+		// shown on the chart. Only add rates from targets with a new sample.
+		seconds := elapsed.Seconds()
+		if !r.scrapedAt.IsZero() && !before.scrapedAt.IsZero() {
+			seconds = r.scrapedAt.Sub(before.scrapedAt).Seconds()
+			if seconds <= 0 {
+				continue
+			}
+		}
 		if p.Codes == nil {
 			p.Codes = map[string]float64{}
 		}
 		p.Contributing++
 		p.Seconds = elapsed.Seconds()
 		for code, n := range r.requests {
-			p.Codes[code] += n - before.requests[code]
+			delta := n - before.requests[code]
+			p.Codes[code] += delta
+			p.Rate += delta / seconds
 		}
 		if !continuous(before.buckets, r.buckets) || len(before.buckets) != len(r.buckets) {
 			complete = false

@@ -127,11 +127,11 @@ admin:
 
 These settings direct all workbench metric and log reads to the selected providers. Provider errors appear in the UI. There is no automatic fallback to Pod reads. Readiness and Kubernetes resource checks still query the cluster. The chart installs no collector or storage service. The default Admin resource requests are 100m CPU and 128 MiB memory, with limits of one CPU and 512 MiB. Adjust `admin.resources` for the size of your deployment.
 
-**Prometheus** uses the [instant query API](https://prometheus.io/docs/prometheus/latest/querying/api/) under the configured base URL. Scrape the same component endpoints as direct mode. Keep the `namespace` and `pod` target labels, `response_code` on `istio_requests_total`, `le` on classic `istio_request_duration_milliseconds_bucket` histograms and `outcome` on EPE plugin counters. The query selects the installation namespace. Use extra comma-separated label matchers to isolate one cluster and one scrape per target. Duplicate scrapes inflate totals. Only reporting replicas appear in the sample. Choose an interval at least as long as the scrape interval. The rate uses the latest Gateway counter timestamp in each query. Different scrape schedules across replicas can affect short intervals. The workbench builds its own history from successive queries and does not backfill older points. A query returning warnings or more than 16 MiB fails.
+**Prometheus** uses the [instant query API](https://prometheus.io/docs/prometheus/latest/querying/api/) under the configured base URL. Scrape the same component endpoints as direct mode. Keep the `namespace` and `pod` target labels, `response_code` on `istio_requests_total`, `le` on classic `istio_request_duration_milliseconds_bucket` histograms and `outcome` on EPE plugin counters. The query selects the installation namespace. Use extra comma-separated label matchers to isolate one cluster and one scrape per target. Duplicate scrapes inflate totals. Only reporting replicas appear in the sample. Choose an interval at least as long as the scrape interval. The query requests a range vector spanning three collection intervals (minimum one minute, maximum five minutes). The workbench uses the latest raw counter sample from each series. It divides each Gateway's counter delta by the time between its actual samples, then sums those rates. A repeated sample does not contribute a new zero rate. The interval selector uses the most recent Gateway timestamp, so log boundaries are approximate when replicas scrape at different times. The workbench builds its own history from successive queries and does not backfill older points. A query returning warnings or more than 16 MiB fails.
 
 **SLS** uses the [GetLogs API](https://www.alibabacloud.com/help/en/sls/developer-reference/api-sls-2020-12-30-getlogs) with V4 signing. Use a project-specific HTTPS endpoint and a read-only identity scoped to the Logstore. Configure a search expression that matches only these Gateway and EPE records if the Logstore is shared. SQL pipelines are unsupported. The query returns up to the latest 100 lines across the Logstore or fewer if `tailLines` is lower. A full page or incomplete search is marked as truncated. A response exceeding `maxBytes` fails. Preserve the original JSON in `content` or extract its fields as strings. The parser uses `__time__` for the timestamp and recognizes `_pod_name_`, `__tag__:_pod_name_` or `pod_name` for the emitting Pod.
 
-Create the referenced Secrets in the release namespace. The optional Prometheus Secret contains a `token` key with the bearer token and requires HTTPS. The SLS Secret contains a `credentials.json` key with JSON string fields `accessKeyId`, `accessKeySecret` and, for STS credentials, `securityToken`. Credentials are reread on uncached queries. Arrange renewal before temporary credentials expire.
+Create the referenced Secrets in the release namespace. For a Prometheus bearer token set `admin.metrics.prometheus.tokenSecret` to the name of a Secret with a `token` key. The SLS Secret contains a `credentials.json` key with JSON string fields `accessKeyId`, `accessKeySecret` and, for STS credentials, `securityToken`. Credentials are reread on uncached queries. Arrange renewal before temporary credentials expire.
 
 For local use, supply the same settings as flags and point to local credential files.
 
@@ -143,6 +143,24 @@ go run ./cmd/agentioctl admin --system-namespace agentio-system \
   --sls-region=cn-hangzhou --sls-logstore=agentio-access --sls-query='*' \
   --sls-credentials-file=/path/to/credentials.json
 ```
+
+#### Alibaba Cloud ARMS Prometheus V2
+
+Use the instance's HTTPS [HTTP API base URL](https://help.aliyun.com/zh/arms/prometheus-monitoring/http-api-urls) with its full instance path. The client appends `/api/v1/query`. Use the following values for Basic Auth. Replace the example URL with the HTTPS endpoint for your region and instance.
+
+```yaml
+admin:
+  enabled: true
+  metrics:
+    backend: prometheus
+    prometheus:
+      url: "https://cn-hongkong.arms.aliyuncs.com:9443/api/v1/prometheus/<instance-path>"
+      credentialsSecret: admin-arms-reader
+```
+
+The Secret must contain `credentials.json` in the same format as the SLS Secret. Grant the reader access to query metrics. The client uses the access key ID as the Basic Auth username and the access key secret as the password. For temporary credentials, it appends a literal `$` and the STS token to the password. Supply the token as its own JSON field and rotate the mounted file before expiration. The workbench does not assume a RAM role.
+
+For the CLI, pass `--prometheus-credentials-file=/path/to/credentials.json` with the HTTPS URL. Bearer and Basic authentication both require HTTPS. Configure only one of `tokenSecret` and `credentialsSecret` or the equivalent CLI options.
 
 ## Preview a policy draft
 

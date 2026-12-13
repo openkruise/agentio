@@ -62,6 +62,7 @@ test('sample distribution separates EPE blocks from HTTP status and groups exact
 test('gateway interval distinguishes no series from zero traffic and counts HTTP classes', () => {
   assert.deepEqual(summarize({ codes: null }), {})
   assert.equal(summarize({ codes: {}, seconds: 15 }).rate, 0)
+  assert.equal(summarize({ codes: { 200: 30 }, seconds: 10, rate: 2.5 }).rate, 2.5)
   assert.deepEqual(summarize({ codes: { 0: 1, 200: 9, 404: 2, 423: 3, 503: 1 }, seconds: 8 }),
     { total: 16, client: 5, server: 1, rate: 2 })
 })

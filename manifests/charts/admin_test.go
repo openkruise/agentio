@@ -146,6 +146,29 @@ func TestExternalObservation(t *testing.T) {
 	}
 }
 
+func TestARMSObservation(t *testing.T) {
+	const args = "admin.enabled=true,admin.metrics.backend=prometheus,admin.metrics.prometheus.url=https://metrics.test," +
+		"admin.metrics.prometheus.credentialsSecret=arms-reader"
+	manifest := renderAgentio(t, "--set", args, "--show-only", "templates/admin/workbench.yaml")
+	requireContains(
+		t,
+		manifest,
+		`secretName: "arms-reader"`,
+		"key: credentials.json",
+		"mountPath: /var/run/agentio-prometheus",
+		"--prometheus-credentials-file=/var/run/agentio-prometheus/credentials.json",
+	)
+	if strings.Contains(manifest, "--prometheus-token-file") {
+		t.Fatal("unexpected bearer token")
+	}
+	requireRenderError(
+		t,
+		"tokenSecret or credentialsSecret",
+		"--set",
+		args+",admin.metrics.prometheus.tokenSecret=token",
+	)
+}
+
 func TestAdminPasswordSecret(t *testing.T) {
 	const name = "test-admin-password"
 	generated := renderAgentio(t, "--set", "admin.enabled=true", "--show-only", "templates/admin/password-secret.yaml")

@@ -18,12 +18,14 @@ import (
 	"cmp"
 	"compress/zlib"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -32,19 +34,21 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	typedcore "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
+
+	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform/signers/aliyun/sign"
 )
 
 // ObservationOptions selects independent, opt-in workbench data sources.
 type ObservationOptions struct {
-	MetricsBackend, LogsBackend                                       string
-	Interval, Retention                                               time.Duration
-	TailLines                                                         int64
-	EPEName                                                           string
-	PortForward                                                       bool
-	MaxLogPods                                                        int
-	LogBudget                                                         int64
-	PrometheusURL, PrometheusTokenFile, PrometheusSelector            string
-	SLSEndpoint, SLSRegion, SLSLogstore, SLSQuery, SLSCredentialsFile string
+	MetricsBackend, LogsBackend                                                       string
+	Interval, Retention                                                               time.Duration
+	TailLines                                                                         int64
+	EPEName                                                                           string
+	PortForward                                                                       bool
+	MaxLogPods                                                                        int
+	LogBudget                                                                         int64
+	PrometheusURL, PrometheusTokenFile, PrometheusSelector, PrometheusCredentialsFile string
+	SLSEndpoint, SLSRegion, SLSLogstore, SLSQuery, SLSCredentialsFile                 string
 }
 
 // BindFlags registers the same options for shared and local workbenches.
@@ -58,6 +62,12 @@ func (o *ObservationOptions) BindFlags(f *flag.FlagSet) {
 	f.Int64Var(&o.LogBudget, "logs-max-bytes", 4<<20, "Total log sample byte budget (64 KiB to 16 MiB)")
 	f.StringVar(&o.PrometheusURL, "prometheus-url", "", "Prometheus base URL")
 	f.StringVar(&o.PrometheusTokenFile, "prometheus-token-file", "", "Prometheus bearer token file (HTTPS only)")
+	f.StringVar(
+		&o.PrometheusCredentialsFile,
+		"prometheus-credentials-file",
+		"",
+		"ARMS V2 Basic Auth credentials JSON file (HTTPS only)",
+	)
 	f.StringVar(&o.PrometheusSelector, "prometheus-selector", "", "Additional Prometheus label matchers without braces")
 	f.StringVar(&o.SLSEndpoint, "sls-endpoint", "", "HTTPS project endpoint including the SLS project name")
 	f.StringVar(&o.SLSRegion, "sls-region", "", "SLS signing region")
@@ -121,7 +131,10 @@ func (s *Server) configureMetrics(src podSource, cfg *rest.Config, o Observation
 		}
 		m.collect = d.collect
 	case "prometheus":
-		if err := checkEndpoint(o.PrometheusURL, o.PrometheusTokenFile != ""); err != nil {
+		if o.PrometheusTokenFile != "" && o.PrometheusCredentialsFile != "" {
+			return errors.New("choose either a Prometheus bearer token or ARMS credentials")
+		}
+		if err := checkEndpoint(o.PrometheusURL, o.PrometheusTokenFile != "" || o.PrometheusCredentialsFile != ""); err != nil {
 			return fmt.Errorf("prometheus: %w", err)
 		}
 		if strings.ContainsAny(o.PrometheusSelector, "{}\r\n") {
@@ -171,6 +184,19 @@ func (s *Server) configureLogs(src podSource, o ObservationOptions) error {
 	return nil
 }
 
+// Reread projected Secrets on each uncached request, including STS rotation.
+func readAlibabaCredentials(file string) (sign.Triplet, error) {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return sign.Triplet{}, err
+	}
+	var credentials sign.Triplet
+	if json.Unmarshal(raw, &credentials) != nil || credentials.AccessKeyID == "" || credentials.AccessKeySecret == "" {
+		return sign.Triplet{}, errors.New("invalid Alibaba Cloud credentials file")
+	}
+	return credentials, nil
+}
+
 // externalRead limits the decoded response, including compressed responses.
 // Keep provider error bodies out of the browser.
 func externalRead(req *http.Request, slots chan struct{}, limit int64) ([]byte, error) {
@@ -182,6 +208,11 @@ func externalRead(req *http.Request, slots chan struct{}, limit int64) ([]byte, 
 	}
 	resp, err := scrapeClient.Do(req)
 	if err != nil {
+		// ARMS query URLs can carry an opaque identifier in the path.
+		var transportErr *url.Error
+		if errors.As(err, &transportErr) {
+			return nil, fmt.Errorf("observation provider: %w", transportErr.Err)
+		}
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {

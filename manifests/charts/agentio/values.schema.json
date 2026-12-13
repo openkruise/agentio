@@ -32,7 +32,8 @@
               "properties": {
                 "url": { "type": "string" },
                 "selector": { "type": "string" },
-                "tokenSecret": { "type": "string" }
+                "tokenSecret": { "type": "string" },
+                "credentialsSecret": { "type": "string" }
               }
             }
           }

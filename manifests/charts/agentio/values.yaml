@@ -31,7 +31,9 @@ admin:
     prometheus:
       url: ""
       selector: "" # Additional label matchers, e.g. cluster="prod"
-      tokenSecret: "" # Optional key: token (HTTPS only)
+      # Choose one HTTPS authentication method, or leave both empty.
+      tokenSecret: "" # Bearer token in the token key
+      credentialsSecret: "" # ARMS V2 Basic Auth with optional STS in credentials.json
   logs:
     backend: "off" # off | podLogs | sls (only podLogs grants get on pods/log)
     tailLines: 500

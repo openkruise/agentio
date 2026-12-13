@@ -52,15 +52,10 @@ func (p prometheusMetrics) collect(ctx context.Context, report *metricsReport) e
 	if p.options.PrometheusSelector != "" {
 		selector += "," + p.options.PrometheusSelector
 	}
-	// An instant vector carries the query time. Include the latest gateway
-	// scrape time in the same request to measure the actual counter interval.
-	query := fmt.Sprintf(
-		`{__name__=~%q,%s} or max(timestamp(%s{%s}))`,
-		strings.Join(names, "|"),
-		selector,
-		requestMetric,
-		selector,
-	)
+	// Query raw samples. Some PromQL providers evaluate timestamp() at query
+	// time, which makes a repeated scrape look like a new measurement.
+	window := prometheusWindow(p.options.Interval)
+	query := fmt.Sprintf(`{__name__=~%q,%s}[%ds]`, strings.Join(names, "|"), selector, int(window.Seconds()))
 	q := url.Values{"query": {query}, "timeout": {"10s"}}
 	req, err := http.NewRequestWithContext(
 		ctx,
@@ -71,7 +66,17 @@ func (p prometheusMetrics) collect(ctx context.Context, report *metricsReport) e
 	if err != nil {
 		return err
 	}
-	if file := p.options.PrometheusTokenFile; file != "" {
+	if file := p.options.PrometheusCredentialsFile; file != "" {
+		c, err := readAlibabaCredentials(file)
+		if err != nil {
+			return err
+		}
+		password := c.AccessKeySecret
+		if c.SecurityToken != "" {
+			password += "$" + c.SecurityToken
+		}
+		req.SetBasicAuth(c.AccessKeyID, password)
+	} else if file := p.options.PrometheusTokenFile; file != "" {
 		token, err := os.ReadFile(file)
 		if err != nil {
 			return err
@@ -89,6 +94,10 @@ func (p prometheusMetrics) collect(ctx context.Context, report *metricsReport) e
 	return parsePrometheus(body, report)
 }
 
+func prometheusWindow(interval time.Duration) time.Duration {
+	return min(5*time.Minute, max(time.Minute, 3*interval))
+}
+
 // Use the same cumulative counters and classic buckets as direct scrapes.
 // This also gives system checks the same reset and missing-sample behavior.
 func parsePrometheus(body []byte, report *metricsReport) error {
@@ -97,32 +106,27 @@ func parsePrometheus(body []byte, report *metricsReport) error {
 		Warnings []string
 		Data     struct {
 			ResultType string
-			Result     model.Vector
+			Result     model.Matrix
 		}
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
 		return errors.New("invalid Prometheus response")
 	}
-	if response.Status != "success" || response.Data.ResultType != "vector" || len(response.Warnings) > 0 {
+	if response.Status != "success" || response.Data.ResultType != "matrix" || response.Data.Result == nil ||
+		len(response.Warnings) > 0 {
 		return errors.New("incomplete Prometheus query, check the selector and upstream warnings")
 	}
 	return report.mergePrometheus(response.Data.Result)
 }
 
-func (report *metricsReport) mergePrometheus(samples model.Vector) error {
+func (report *metricsReport) mergePrometheus(series model.Matrix) error {
 	pods := map[string]*replicaMetrics{}
-	for _, sample := range samples {
-		if sample != nil && len(sample.Metric) == 0 {
-			timestamp := float64(sample.Value)
-			if timestamp <= 0 || math.IsNaN(timestamp) || math.IsInf(timestamp, 0) {
-				return errors.New("invalid Prometheus scrape timestamp")
-			}
-			report.trafficAt = time.UnixMilli(int64(timestamp * 1000))
-			continue
+	for _, stream := range series {
+		if stream == nil || stream.Metric["pod"] == "" || len(stream.Values) == 0 {
+			return errors.New("Prometheus series missing pod label or samples")
 		}
-		if sample == nil || sample.Metric["pod"] == "" {
-			return errors.New("Prometheus sample missing pod label")
-		}
+		last := stream.Values[len(stream.Values)-1]
+		sample := &model.Sample{Metric: stream.Metric, Value: last.Value, Timestamp: last.Timestamp}
 		name := string(sample.Metric[model.MetricNameLabel])
 		if name == durationMetric+"_bucket" {
 			name = durationMetric
@@ -142,6 +146,9 @@ func (report *metricsReport) mergePrometheus(samples model.Vector) error {
 				}
 				pods[id] = r
 			}
+			if name == requestMetric && last.Timestamp.Time().After(r.scrapedAt) {
+				r.scrapedAt = last.Timestamp.Time()
+			}
 			if err := r.addPrometheus(field, sample); err != nil {
 				return err
 			}
@@ -152,6 +159,9 @@ func (report *metricsReport) mergePrometheus(samples model.Vector) error {
 		if n, ok := r.buckets[math.Inf(1)]; r.requests == nil && ok && n == 0 {
 			r.requests = map[string]float64{}
 			r.Values["requests"] = 0
+		}
+		if r.scrapedAt.After(report.trafficAt) {
+			report.trafficAt = r.scrapedAt
 		}
 		report.Replicas = append(report.Replicas, *r)
 	}

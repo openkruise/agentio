@@ -14,7 +14,7 @@ export function summarize(p) {
     if (/^4\d\d$/.test(code)) totals.client += value
     if (/^5\d\d$/.test(code)) totals.server += value
   }
-  totals.rate = totals.total / p.seconds
+  totals.rate = p.rate ?? totals.total / p.seconds
   return totals
 }
 
