@@ -1,5 +1,6 @@
 import { api, btn, h, input, labelFor, locale, note, notices, query, select, t } from './common.js'
 import { clock } from './overview.js'
+import { logScope } from './logs.js'
 import { picker } from './picker.js'
 
 function publicationState(state) {
@@ -39,8 +40,8 @@ function logCard(workload, openLogs) {
         note(t('podLogScope', { workload })),
         h('div', { class: 'resource-sample' }, [[t('logCount'), total], [t('epeBlocks'), blocked], ['HTTP 5xx', rate]]
           .map(([k, v]) => h('div', {}, h('span', { class: 'subtle' }, k), h('b', {}, v)))),
-        note(t('logScope', { n: sample.tail, minutes: sample.window / 60 }) + ' · ' + clock(sample.at)),
-        (sample.truncated || sample.replicas.some(r => r.error || r.truncated)) ? note(t('partialLogs')) : ''
+        note(logScope(sample) + ' · ' + clock(sample.at)),
+        (sample.sampled || sample.truncated || sample.replicas.some(r => r.error || r.truncated)) ? note(t('partialLogs')) : ''
       )
     } catch (e) {
       sample = undefined

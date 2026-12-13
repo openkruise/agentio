@@ -22,6 +22,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"time"
@@ -30,15 +31,22 @@ import (
 )
 
 type directMetrics struct {
-	source              podSource
-	interval, retention time.Duration
-	forward             *rest.Config
+	source  podSource
+	forward *rest.Config
+}
 
-	sampling chan struct{}
-	last     metricsReport
+type metricsSampler struct {
+	interval, retention time.Duration
+	backend             string
+	collect             func(context.Context, *metricsReport) error
+	sampling            chan struct{}
+	last                metricsReport
 }
 
 type metricsReport struct {
+	Backend    string           `json:"backend"`
+	TookMS     int64            `json:"tookMs"`
+	Bytes      int64            `json:"bytes"`
 	At         time.Time        `json:"at"`
 	Interval   float64          `json:"interval"`
 	Retention  float64          `json:"retention"`
@@ -46,12 +54,14 @@ type metricsReport struct {
 	Discovered int              `json:"discovered"`
 	Replicas   []replicaMetrics `json:"replicas"`
 	History    []trafficPoint   `json:"history"`
+	trafficAt  time.Time
 }
 
 type replicaMetrics struct {
 	podTarget
 	Error    string             `json:"error,omitempty"`
 	Values   map[string]float64 `json:"values,omitempty"`
+	bytes    int64
 	previous map[string]float64
 	requests map[string]float64
 	buckets  map[float64]float64
@@ -68,7 +78,7 @@ type trafficPoint struct {
 
 // Visible overview tabs drive sampling. Concurrent readers share an immutable
 // report and only the most recent per-Pod counters are retained.
-func (d *directMetrics) sample(parent context.Context) (metricsReport, error) {
+func (d *metricsSampler) sample(parent context.Context) (metricsReport, error) {
 	select {
 	case d.sampling <- struct{}{}:
 		defer func() { <-d.sampling }()
@@ -80,14 +90,50 @@ func (d *directMetrics) sample(parent context.Context) (metricsReport, error) {
 	}
 	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
 	defer cancel()
-	targets, err := d.source.targets(ctx, false)
-	if err != nil {
+	report := metricsReport{
+		Backend:   d.backend,
+		At:        time.Now(),
+		Interval:  d.interval.Seconds(),
+		Retention: d.retention.Seconds(),
+	}
+	if err := d.collect(ctx, &report); err != nil {
 		return metricsReport{}, err
 	}
-	report := metricsReport{
-		At: time.Now(), Interval: d.interval.Seconds(), Retention: d.retention.Seconds(),
-		Local: d.forward != nil, Discovered: len(targets),
+	report.TookMS = time.Since(report.At).Milliseconds()
+	// Keep successful replicas when the scrape budget expires, but never
+	// publish a report interrupted by a disconnected reader.
+	if err := parent.Err(); err != nil {
+		return metricsReport{}, err
 	}
+	if report.trafficAt.IsZero() {
+		report.trafficAt = report.At
+	}
+	elapsed := report.trafficAt.Sub(d.last.trafficAt)
+	previous := d.last.Replicas
+	if elapsed <= 0 || elapsed > 3*d.interval || report.At.Sub(d.last.At) > 3*d.interval {
+		previous = nil
+	}
+	point := traffic(report.trafficAt, elapsed, previous, report.Replicas)
+	for _, p := range d.last.History {
+		if report.trafficAt.Sub(p.At) < d.retention && !p.At.After(report.trafficAt) {
+			report.History = append(report.History, p)
+		}
+	}
+	// Re-querying the same scrape must not draw an extra zero-traffic point.
+	if len(report.History) == 0 || elapsed != 0 {
+		report.History = append(report.History, point)
+	}
+	d.last = report
+	return report, nil
+}
+
+func (d *directMetrics) collect(ctx context.Context, report *metricsReport) error {
+	targets, err := d.source.targets(ctx, false)
+	if err != nil {
+		return err
+	}
+	report.Local = d.forward != nil
+	report.Discovered = len(targets)
 	if report.Local {
 		selected := map[string]bool{}
 		targets = slices.DeleteFunc(targets, func(t podTarget) bool {
@@ -98,25 +144,12 @@ func (d *directMetrics) sample(parent context.Context) (metricsReport, error) {
 			return false
 		})
 	}
-	report.Replicas = collectPods(ctx, targets, d.scrape)
-	// Keep successful replicas when the scrape budget expires, but never
-	// publish a report interrupted by a disconnected reader.
-	if err := parent.Err(); err != nil {
-		return metricsReport{}, err
+	report.Replicas = collectPods(ctx, d.source.slots, targets, d.scrape)
+
+	for _, replica := range report.Replicas {
+		report.Bytes += replica.bytes
 	}
-	previous := d.last.Replicas
-	if report.At.Sub(d.last.At) > 3*d.interval {
-		previous = nil
-	}
-	point := traffic(report.At, report.At.Sub(d.last.At), previous, report.Replicas)
-	for _, p := range d.last.History {
-		if report.At.Sub(p.At) < d.retention {
-			report.History = append(report.History, p)
-		}
-	}
-	report.History = append(report.History, point)
-	d.last = report
-	return report, nil
+	return nil
 }
 
 var scrapeClient = http.Client{
@@ -146,7 +179,10 @@ func (d *directMetrics) fetch(ctx context.Context, r *replicaMetrics) error {
 	}
 	path := "/metrics"
 	if r.Component == gateway {
-		path = "/stats/prometheus"
+		// Envoy matches the original stat names, before Prometheus name rewriting.
+		path = "/stats/prometheus?filter=" + url.QueryEscape(
+			"istio_requests_total|istio_request_duration_milliseconds|ext_proc[._](message_timeouts|streams_failed)",
+		)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
 	if err != nil {

@@ -62,6 +62,7 @@ type Server struct {
 	epeName       string
 	metrics       metricsBackend
 	logs          logsBackend
+	logBackend    string
 }
 
 // NewServer connects the workbench to a Kubernetes cluster and its agentiod diagnostics endpoint.
@@ -165,6 +166,7 @@ func (s *Server) handler(login *passwordLogin) http.Handler {
 		if s.metrics != nil || s.logs != nil {
 			info["metrics"] = s.metrics != nil
 			info["logs"] = s.logs != nil
+			info["logBackend"] = s.logBackend
 		}
 		if login != nil {
 			info["user"] = adminUser
@@ -178,7 +180,7 @@ func (s *Server) handler(login *passwordLogin) http.Handler {
 	}
 	if s.logs != nil {
 		mux.HandleFunc("GET /api/logs", serveAPI(func(r *http.Request) (any, error) {
-			return s.logs.recent(r.Context())
+			return s.logs.recent(r.Context(), r.URL.Query().Get("replica"))
 		}))
 	}
 	mux.HandleFunc("GET /api/namespaces", serveAPI(func(r *http.Request) (any, error) {

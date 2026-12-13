@@ -39,18 +39,44 @@ spec:
             - admin
             - {{ printf "--agentiod-service=%s" (include "agentio.agentiod.fullname" .) | quote }}
             - {{ printf "--cluster-name=%s" .Values.agentio.global.clusterId | quote }}
-            {{- $direct := and .Values.agentio.admin.metrics (eq .Values.agentio.admin.metrics.backend "direct") }}
-            {{- $podLogs := and .Values.agentio.admin.logs (eq .Values.agentio.admin.logs.backend "podLogs") }}
+            {{- $metrics := .Values.agentio.admin.metrics | default dict }}
+            {{- $logs := .Values.agentio.admin.logs | default dict }}
+            {{- $prom := $metrics.prometheus | default dict }}
+            {{- $token := and (eq $metrics.backend "prometheus") $prom.tokenSecret }}
+            {{- $sls := eq $logs.backend "sls" }}
             - {{ printf "--epe-name=%s" (include "agentio.epe.name" .) | quote }}
-            {{- if $direct }}
-            - --metrics-backend=direct
-            - {{ printf "--metrics-interval=%s" (.Values.agentio.admin.metrics.interval | default "15s") | quote }}
-            - {{ printf "--metrics-retention=%s" (.Values.agentio.admin.metrics.retention | default "15m") | quote }}
+            {{- if and $metrics.backend (ne $metrics.backend "off") }}
+            - --metrics-backend={{ $metrics.backend }}
+            - {{ printf "--metrics-interval=%s" ($metrics.interval | default "30s") | quote }}
+            - {{ printf "--metrics-retention=%s" ($metrics.retention | default "15m") | quote }}
+            {{- if eq $metrics.backend "prometheus" }}
+            - {{ printf "--prometheus-url=%s" (required "admin.metrics.prometheus.url is required" $prom.url) | quote }}
+            {{- with $prom.selector }}
+            - {{ printf "--prometheus-selector=%s" . | quote }}
             {{- end }}
-            {{- if $podLogs }}
-            - --logs-backend=podLogs
-            - --logs-tail-lines={{ .Values.agentio.admin.logs.tailLines | default 500 }}
+            {{- if $token }}
+            - --prometheus-token-file=/var/run/agentio-prometheus/token
             {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- if and $logs.backend (ne $logs.backend "off") }}
+            - --logs-backend={{ $logs.backend }}
+            - --logs-tail-lines={{ $logs.tailLines | default 500 }}
+            - --logs-max-bytes={{ $logs.maxBytes | default 4194304 | int }}
+            {{- if $sls }}
+            - {{ printf "--sls-endpoint=%s" (required "admin.logs.sls.endpoint is required" $logs.sls.endpoint) | quote }}
+            - {{ printf "--sls-region=%s" (required "admin.logs.sls.region is required" $logs.sls.region) | quote }}
+            - {{ printf "--sls-logstore=%s" (required "admin.logs.sls.logstore is required" $logs.sls.logstore) | quote }}
+            - {{ printf "--sls-query=%s" ($logs.sls.query | default "*") | quote }}
+            - --sls-credentials-file=/var/run/agentio-sls/credentials.json
+            {{- else }}
+            - --logs-max-pods={{ $logs.maxPods | default 8 }}
+            {{- end }}
+            {{- end }}
+          {{- with .Values.agentio.admin.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           ports:
             - name: http
               containerPort: 8080
@@ -70,7 +96,35 @@ spec:
             - name: agentiod-token
               mountPath: /var/run/secrets/agentio
               readOnly: true
+            {{- if $token }}
+            - name: prometheus
+              mountPath: /var/run/agentio-prometheus
+              readOnly: true
+            {{- end }}
+            {{- if $sls }}
+            - name: sls
+              mountPath: /var/run/agentio-sls
+              readOnly: true
+            {{- end }}
       volumes:
+        {{- if $token }}
+        - name: prometheus
+          secret:
+            secretName: {{ $token | quote }}
+            defaultMode: 0440
+            items:
+              - key: token
+                path: token
+        {{- end }}
+        {{- if $sls }}
+        - name: sls
+          secret:
+            secretName: {{ required "admin.logs.sls.credentialsSecret is required" $logs.sls.credentialsSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: credentials.json
+                path: credentials.json
+        {{- end }}
         - name: login
           secret:
             secretName: {{ include "agentio.adminPasswordSecretName" . | quote }}

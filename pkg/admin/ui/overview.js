@@ -3,6 +3,7 @@ import { api, btn, h, locale, note, notices, t } from './common.js'
 export const clock = (at) => new Date(at).toLocaleTimeString(locale, { hour12: false })
 export const intervalLabel = p => clock(Date.parse(p.at) - p.seconds * 1000) + ' – ' + clock(p.at)
 const number = n => n == null ? '—' : n.toLocaleString(locale, { maximumFractionDigits: 2 })
+export const readCost = data => t('readCost', { ms: data.tookMs, kb: number(data.bytes / 1024) })
 const components = { agentiod: 'agentiod', gateway: 'Gateway', epe: 'EPE', cni: 'CNI', ztunnel: 'ztunnel', admin: 'Admin' }
 
 export function summarize(p) {
@@ -95,15 +96,16 @@ function replicas(data) {
   const good = data.replicas.filter(r => !r.error)
   return h('section', { class: 'card' },
     h('div', { class: 'card-head' }, h('h2', {}, t('componentMetrics')),
-      h('span', { class: 'subtle' }, t('readCoverage', { ok: good.length, total: data.replicas.length }))),
+      h('span', { class: 'subtle' }, data.backend === 'prometheus'
+        ? t('reportedPods', { n: good.length }) : t('readCoverage', { ok: good.length, total: data.replicas.length }))),
     data.local && h('div', { class: 'card-body' }, note(t('localScope', { total: data.discovered }))),
     !data.replicas.length && h('p', { class: 'empty' }, t('noComponents')),
     data.replicas.map(r => h('div', { class: 'card-body obs-replica' },
       h('div', {}, h('span', { class: r.error ? 'obs-fail' : 'obs-ok' }, components[r.component]), h('code', {}, r.name)),
       r.error ? h('span', { class: 'obs-fail' }, r.error) :
-        h('div', { class: 'obs-values' }, Object.entries(r.values).map(([field, n]) =>
+        h('div', { class: 'obs-values' }, Object.entries(r.values || {}).map(([field, n]) =>
           h('span', {}, t('metric_' + field), h('b', {}, number(n))))))),
-    h('div', { class: 'card-foot' }, note(t('replicaHint'))))
+    h('div', { class: 'card-foot' }, note(t('replicaHint')), note(readCost(data))))
 }
 
 function readinessCard(snapshot, openAnalysis) {
@@ -197,7 +199,7 @@ export function overview(session, render, openLogs, openAnalysis) {
   function page() {
     return h('div', { class: 'overview obs-page' },
       h('div', { class: 'obs-title' },
-        h('div', {}, h('h1', {}, t('metrics')), note((session.metrics ? 'Direct Metrics  ·  ' : '') + session.systemNamespace)),
+        h('div', {}, h('h1', {}, t('metrics')), note((data ? (data.backend === 'prometheus' ? 'Prometheus' : 'Direct Metrics') + '  ·  ' : '') + session.systemNamespace)),
         h('div', { class: 'actions' }, data && note(t('updatedAt', { time: clock(data.at) })),
           btn(t(error || readinessError ? 'retry' : 'refresh'), load, { id: 'refresh-metrics', disabled: busy }))),
       notices(readinessError),

@@ -54,6 +54,11 @@ func TestObservationBackends(t *testing.T) {
 	})
 	mux.HandleFunc("GET /stats/prometheus", func(w http.ResponseWriter, r *http.Request) {
 		scrapes.Add(1)
+		filter := r.URL.Query().Get("filter")
+		if !strings.Contains(filter, requestMetric) || !strings.Contains(filter, durationMetric) ||
+			!strings.Contains(filter, "ext_proc") {
+			t.Errorf("missing Envoy stats filter: %q", filter)
+		}
 		if r.Header.Get("Authorization") != "" {
 			t.Error("unexpected forwarded credentials")
 		}
@@ -258,6 +263,10 @@ func TestObservationConfig(t *testing.T) {
 		{MetricsBackend: "off", LogsBackend: "bad"},
 		{MetricsBackend: "direct", LogsBackend: "off", Interval: time.Second, Retention: time.Millisecond},
 		{MetricsBackend: "off", LogsBackend: "podLogs", TailLines: 2001},
+		{MetricsBackend: "off", LogsBackend: "podLogs", TailLines: 10, MaxLogPods: 33},
+		{MetricsBackend: "off", LogsBackend: "podLogs", TailLines: 10, LogBudget: 1},
+		{MetricsBackend: "off", LogsBackend: "sls", TailLines: 10, SLSEndpoint: "http://project.test", SLSCredentialsFile: "file", SLSLogstore: "store", SLSRegion: "cn-hangzhou"},
+		{MetricsBackend: "prometheus", LogsBackend: "off", Interval: time.Minute, Retention: time.Minute, PrometheusURL: "http://prom.test", PrometheusTokenFile: "file"},
 	} {
 		s := &Server{rootNamespace: "system"}
 		if s.ConfigureObservation(&rest.Config{Host: "http://localhost"}, o) == nil {

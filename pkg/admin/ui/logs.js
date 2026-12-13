@@ -1,5 +1,5 @@
-import { api, btn, details, h, input, labelFor, note, notices, select, t } from './common.js'
-import { clock, intervalLabel } from './overview.js'
+import { api, btn, details, h, input, labelFor, note, notices, query, select, t } from './common.js'
+import { clock, intervalLabel, readCost } from './overview.js'
 
 const pageSize = 7
 const outcome = row => row.outcome && labelFor('epe', row.outcome)
@@ -32,6 +32,10 @@ export function rankRequests(rows, field) {
   return [...counts.values()].sort((a, b) => b.total - a.total).slice(0, 5)
 }
 
+export function logScope(data) {
+  return t(data.backend === 'sls' ? 'slsScope' : 'logScope', { n: data.tail, minutes: data.window / 60 })
+}
+
 function summary(data) {
   const ok = data.replicas.filter(r => !r.error).length
   const fields = data.replicas.map(r => h('li', {},
@@ -40,7 +44,8 @@ function summary(data) {
       t('parsedLogs', { n: r.count, skipped: r.skipped || 0 }), r.truncated && ' · ' + t('truncated'))))
   if (!fields.length) return note(t('noLogPods'))
   return details(h('span', { class: ok < data.replicas.length ? 'obs-fail' : '' },
-    t('readCoverage', { ok, total: data.replicas.length }), data.truncated && ' · ' + t('truncated')),
+    data.backend === 'sls' ? 'Logstore · ' + data.replicas[0].name : t('readCoverage', { ok, total: data.replicas.length }),
+    data.truncated && ' · ' + t('truncated')),
     h('ul', { class: 'obs-sources' }, fields), ok < data.replicas.length)
 }
 
@@ -78,12 +83,15 @@ function listEntry(row, selected, choose) {
 
 export function requestLogs(session, render, diagnose) {
   let data, busy, error, criteria, offset, index, results
-  let field = 'workload'
-  function filter(status = '', point, workload, sample) {
-    if (status || point || workload) {
-      data = sample
-      error = undefined
-    }
+  let field = 'workload', replica = '', candidates = []
+  function open(status, point, workload, sample) {
+    replica = ''
+    candidates = sample?.candidates || []
+    data = sample
+    error = undefined
+    filter(status, point, workload)
+  }
+  function filter(status = '', point, workload) {
     criteria = { query: '', status, result: '', point, group: workload && { field: 'workload', name: workload } }
     offset = index = 0
   }
@@ -94,7 +102,8 @@ export function requestLogs(session, render, diagnose) {
     error = undefined
     render()
     try {
-      data = (await api('logs')).data
+      data = (await api('logs' + (replica ? query({ replica }) : ''))).data
+      candidates = data.candidates || []
       offset = index = 0
     } catch (e) {
       error = e
@@ -102,6 +111,12 @@ export function requestLogs(session, render, diagnose) {
       busy = false
       render()
     }
+  }
+  function selectReplica(value) {
+    replica = value
+    data = undefined
+    filter()
+    void load()
   }
   function update(key, value) {
     criteria[key] = value
@@ -173,12 +188,20 @@ export function requestLogs(session, render, diagnose) {
     if (data) display()
     return h('div', { class: 'obs-page' },
       h('div', { class: 'obs-title' },
-        h('div', {}, h('h1', {}, t('logs')), note('Pod Logs  ·  ' + session.systemNamespace)),
-        h('div', { class: 'actions' }, data && note(t('updatedAt', { time: clock(data.at) })),
+        h('div', {}, h('h1', {}, t('logs')), note(session.logBackend === 'sls' ? 'SLS' : 'Pod Logs  ·  ' + session.systemNamespace)),
+        h('div', { class: 'actions obs-log-actions' },
+          candidates.length > 0 && select([['', t('autoPods')], ...candidates.map(v => [v, v])], replica, selectReplica,
+            { class: 'obs-select-pod', disabled: busy, 'aria-label': t('selectLogPod') }),
+          data && note(t('updatedAt', { time: clock(data.at) })),
           btn(t(busy ? 'listing' : 'refresh'), load, { disabled: busy }))),
       notices(error),
-      data && h('div', { class: 'obs-meta' }, t('logScope', { n: data.tail, minutes: data.window / 60 }), summary(data)),
+      data && h('section', { class: 'card' },
+        h('div', { class: 'card-body obs-meta' },
+          h('div', { class: 'stack' }, h('strong', {}, logScope(data)),
+            data.sampled && h('span', { class: 'obs-client' }, t('sampledLogs', { n: data.replicas.length, total: candidates.length })),
+            h('span', {}, readCost(data), ' · ', t('logCache'))),
+          summary(data))),
       data && controls(), results)
   }
-  return { page, load, filter, loaded: () => !!data }
+  return { page, load, filter: open, loaded: () => !!data }
 }

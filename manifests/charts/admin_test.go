@@ -87,8 +87,18 @@ func TestAdminObservation(t *testing.T) {
 	const both = enabled + ",admin.metrics.backend=direct,admin.logs.backend=podLogs,admin.logs.tailLines=100," +
 		"admin.metrics.interval=20s,admin.metrics.retention=30m,epe.nameOverride=filters"
 	manifest := renderAgentio(t, "--set", both, "--show-only", "templates/admin/workbench.yaml")
-	requireContains(t, manifest, "--metrics-backend=direct", "--metrics-interval=20s", "--metrics-retention=30m",
-		"--logs-backend=podLogs", "--logs-tail-lines=100", "--epe-name=filters")
+	requireContains(
+		t,
+		manifest,
+		"--metrics-backend=direct",
+		"--metrics-interval=20s",
+		"--metrics-retention=30m",
+		"--logs-backend=podLogs",
+		"--logs-tail-lines=100",
+		"--logs-max-pods=8",
+		"--logs-max-bytes=4194304",
+		"--epe-name=filters",
+	)
 	rbac := renderAgentio(t, "--set", both, "--show-only", "templates/admin/rbac.yaml")
 	requireContains(t, rbac, "kind: RoleBinding", "name: agentio-admin-logs")
 	for doc := range strings.SplitSeq(rbac, "\n---") {
@@ -109,6 +119,31 @@ func TestAdminObservation(t *testing.T) {
 		return
 	}
 	t.Fatal("expected a namespaced logs role")
+}
+
+func TestExternalObservation(t *testing.T) {
+	const config = "admin.enabled=true,admin.metrics.backend=prometheus,admin.metrics.prometheus.url=https://metrics.test," +
+		"admin.metrics.prometheus.tokenSecret=prom-token,admin.logs.backend=sls,admin.logs.sls.endpoint=https://project.test," +
+		"admin.logs.sls.region=cn-hangzhou,admin.logs.sls.logstore=access,admin.logs.sls.credentialsSecret=reader"
+	manifest := renderAgentio(t, "--set", config, "--show-only", "templates/admin/workbench.yaml")
+	requireContains(
+		t,
+		manifest,
+		"--metrics-backend=prometheus",
+		"--metrics-interval=30s",
+		"--prometheus-url=https://metrics.test",
+		"--prometheus-token-file=/var/run/agentio-prometheus/token",
+		"--logs-backend=sls",
+		"--sls-region=cn-hangzhou",
+		"--sls-credentials-file=/var/run/agentio-sls/credentials.json",
+		"key: credentials.json",
+		"key: token",
+		"memory: 512Mi",
+	)
+	rbac := renderAgentio(t, "--set", config, "--show-only", "templates/admin/rbac.yaml")
+	if strings.Contains(rbac, "pods/log") {
+		t.Fatal("external logs granted Pod log access")
+	}
 }
 
 func TestAdminPasswordSecret(t *testing.T) {

@@ -26,6 +26,9 @@ import (
 	"time"
 
 	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
+	"github.com/openkruise/agentio/pkg/cache"
 )
 
 const (
@@ -35,17 +38,24 @@ const (
 )
 
 type podLogs struct {
-	source podSource
-	tail   int64
+	source  podSource
+	tail    int64
+	maxPods int
+	budget  int64
 }
 
 type logsReport struct {
-	At        time.Time    `json:"at"`
-	Window    float64      `json:"window"`
-	Tail      int64        `json:"tail"`
-	Replicas  []logSource  `json:"replicas"`
-	Truncated bool         `json:"truncated"`
-	Records   []requestLog `json:"records"`
+	Backend    string       `json:"backend"`
+	Candidates []string     `json:"candidates,omitempty"`
+	TookMS     int64        `json:"tookMs"`
+	Bytes      int64        `json:"bytes"`
+	Sampled    bool         `json:"sampled,omitempty"`
+	At         time.Time    `json:"at"`
+	Window     float64      `json:"window"`
+	Tail       int64        `json:"tail"`
+	Replicas   []logSource  `json:"replicas"`
+	Truncated  bool         `json:"truncated"`
+	Records    []requestLog `json:"records"`
 }
 
 type logSource struct {
@@ -54,6 +64,7 @@ type logSource struct {
 	Truncated bool   `json:"truncated,omitempty"`
 	Skipped   int    `json:"skipped,omitempty"`
 	Count     int    `json:"count"`
+	bytes     int64
 	records   []requestLog
 }
 
@@ -77,17 +88,106 @@ type requestLog struct {
 	Skipped  []string    `json:"skipped,omitempty"`
 }
 
-func (l *podLogs) recent(ctx context.Context) (logsReport, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+const logTTL = 10 * time.Second
+
+// Serialize cache misses, including distinct selections. A group of readers
+// waiting for the same scope reuses the first completed sample.
+type logCache struct {
+	backend logsBackend
+	reading chan struct{}
+	reports *cache.Cache[string, logsReport]
+}
+
+func newLogCache(backend logsBackend) (*logCache, error) {
+	reports, err := cache.NewBuilder[string, logsReport]().WithTTL(logTTL).WithLRU(4).Build()
+	if err != nil {
+		return nil, err
+	}
+	return &logCache{backend: backend, reading: make(chan struct{}, 1), reports: reports}, nil
+}
+
+func (l *logCache) recent(parent context.Context, replica string) (logsReport, error) {
+	if report, ok := l.reports.Get(replica); ok {
+		return report, nil
+	}
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
+	select {
+	case l.reading <- struct{}{}:
+		defer func() { <-l.reading }()
+	case <-ctx.Done():
+		return logsReport{}, ctx.Err()
+	}
+	if report, ok := l.reports.Get(replica); ok {
+		return report, nil
+	}
+	report, err := l.backend.recent(ctx, replica)
+	if err != nil {
+		return logsReport{}, err
+	}
+	if err := parent.Err(); err != nil {
+		return logsReport{}, err
+	}
+	report.finish()
+	l.reports.Set(replica, report)
+	return report, nil
+}
+
+func (l *podLogs) recent(ctx context.Context, replica string) (logsReport, error) {
+	report := logsReport{Backend: "podLogs", At: time.Now(), Window: logWindow.Seconds(), Tail: l.tail}
 	targets, err := l.source.targets(ctx, true)
 	if err != nil {
 		return logsReport{}, err
 	}
-	report := logsReport{At: time.Now(), Window: logWindow.Seconds(), Tail: l.tail}
-	report.Replicas = collectPods(ctx, targets, l.read)
+
+	for _, t := range targets {
+		report.Candidates = append(report.Candidates, t.Name)
+	}
+	if replica != "" {
+		i := slices.Index(report.Candidates, replica)
+		if i < 0 {
+			return logsReport{}, apierrors.NewBadRequest("replica is not a running Gateway or EPE Pod")
+		}
+		targets = targets[i : i+1]
+	} else if len(targets) > l.maxPods {
+		report.Sampled = true
+		targets = sampleLogTargets(targets, l.maxPods, int(report.At.UnixNano()/int64(logTTL)))
+	}
+	limit := min(int64(logBytes), l.budget/int64(max(1, len(targets))))
+	report.Replicas = collectPods(
+		ctx,
+		l.source.slots,
+		targets,
+		func(ctx context.Context, t podTarget) logSource { return l.read(ctx, t, limit) },
+	)
+	return report, nil
+}
+
+// Alternate components so that many EPE replicas cannot crowd out gateways.
+// Rotate the starting position each cache window.
+func sampleLogTargets(targets []podTarget, n, window int) []podTarget {
+	split := slices.IndexFunc(targets, func(t podTarget) bool { return t.Component == gateway })
+	if split < 0 {
+		split = len(targets)
+	}
+	if n == 1 {
+		return targets[window%len(targets) : window%len(targets)+1]
+	}
+	chosen := make([]podTarget, 0, n)
+	for i := 0; len(chosen) < n; i++ {
+		for _, group := range [][]podTarget{targets[split:], targets[:split]} {
+			if i < len(group) && len(chosen) < n {
+				chosen = append(chosen, group[(window+i)%len(group)])
+			}
+		}
+	}
+	return chosen
+}
+
+func (report *logsReport) finish() {
 	rows := make([]requestLog, 0)
 	for i, r := range report.Replicas {
+		report.Bytes += r.bytes
 		rows = append(rows, r.records...)
 		report.Replicas[i].records = nil
 		report.Truncated = report.Truncated || r.Truncated
@@ -99,12 +199,12 @@ func (l *podLogs) recent(ctx context.Context) (logsReport, error) {
 		rows = rows[:maxRecords]
 	}
 	report.Records = rows
-	return report, nil
+	report.TookMS = time.Since(report.At).Milliseconds()
 }
 
-func (l *podLogs) read(ctx context.Context, t podTarget) logSource {
+func (l *podLogs) read(ctx context.Context, t podTarget, limit int64) logSource {
 	source := logSource{podTarget: t}
-	tail, limit, seconds := l.tail+1, int64(logBytes), int64(logWindow.Seconds())
+	tail, seconds := l.tail+1, int64(logWindow.Seconds())
 	stream, err := l.source.core.Pods(l.source.namespace).GetLogs(t.Name, &v1.PodLogOptions{
 		Container: t.container, Timestamps: true, TailLines: &tail, LimitBytes: &limit, SinceSeconds: &seconds,
 	}).Stream(ctx)
@@ -117,7 +217,8 @@ func (l *podLogs) read(ctx context.Context, t podTarget) logSource {
 		source.Error = err.Error()
 		return source
 	}
-	source.Truncated = len(data) == logBytes
+	source.bytes = int64(len(data))
+	source.Truncated = source.bytes == limit
 	lines := bytes.Split(bytes.TrimSuffix(data, []byte("\n")), []byte("\n"))
 	if int64(len(lines)) > l.tail {
 		lines = lines[int64(len(lines))-l.tail:]

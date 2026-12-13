@@ -16,6 +16,7 @@ package sign
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSignerResign_DispatchesByVersion(t *testing.T) {
@@ -229,5 +230,30 @@ func TestSignatureVersion_String(t *testing.T) {
 				t.Errorf("String() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// Compare the initial signature with the aliyun-log-go-sdk POST fixture in
+// the parent package's TestSignResignsSLSV4.
+func TestSLSV4Query(t *testing.T) {
+	req := RequestSnapshot{
+		Method: "POST", Host: "demo.cn-hongkong.log.aliyuncs.com", Path: "/logstores/store/logs",
+		Headers: map[string]string{
+			"content-type":      "application/json",
+			"x-log-bodyrawsize": "15",
+			"x-log-apiversion":  "0.6.0",
+		},
+		Body: []byte(`{"query":"a+b"}`),
+	}
+	key := Triplet{AccessKeyID: "newAK", AccessKeySecret: "newSK", SecurityToken: "newTok"}
+	result, err := SLSV4(&req, key, "cn-hongkong", time.Date(2024, 6, 3, 12, 1, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(
+		result.SetHeaders[0].Value,
+		"Signature=7eeca20228cf66db8287b8b1d886ad6803feb22d95504be7cca49f28df63abc8",
+	) {
+		t.Error("SLS query signature differs from the SDK")
 	}
 }

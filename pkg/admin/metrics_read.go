@@ -61,6 +61,7 @@ var replicaFields = map[string]map[string]string{
 func (r *replicaMetrics) readMetrics(src io.Reader) error {
 	const limit = 16 << 20
 	input := &io.LimitedReader{R: src, N: limit + 1}
+	defer func() { r.bytes = limit + 1 - input.N }()
 	scan := bufio.NewScanner(input)
 	scan.Buffer(nil, 1<<20)
 	var data bytes.Buffer

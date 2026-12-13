@@ -53,6 +53,8 @@
 .obs-sources { list-style: none; padding: 0; font-size: 12px; overflow-wrap: anywhere; }
 .obs-sources code { color: var(--ink); }
 .obs-sources li { padding-block: 5px; row-gap: 2px; }
+.obs-select-pod { max-width: min(315px, 78vw); }
+.obs-meta > * { min-width: 0; overflow-wrap: anywhere; }
 .obs-filters { gap: 10px; }
 .obs-filters button { overflow-wrap: anywhere; }
 .obs-ranking { grid-column: 1 / -1; }
@@ -96,6 +98,8 @@
   .obs-number { font-size: 26px; }
   .obs-trend svg { padding-inline: 2px; }
   .obs-trend text { font-size: 17px; }
+  .obs-log-actions { width: 100%; }
+  .obs-log-actions .obs-select-pod { flex-basis: 100%; max-width: 100%; }
   .obs-filters input { flex-basis: 100%; }
   .obs-filters { gap: 7px; }
   .obs-filters select { flex: 1; }

@@ -69,34 +69,80 @@ admin:
   enabled: true
   metrics:
     backend: direct
-    interval: 15s
+    interval: 30s
     retention: 15m
   logs:
     backend: podLogs
     tailLines: 500
+    maxPods: 8
+    maxBytes: 4194304
 ```
 
 For a local workbench, use the same options on the command line.
 
 ```sh
 go run ./cmd/agentioctl admin --system-namespace agentio-system \
-  --metrics-backend=direct --metrics-interval=15s --metrics-retention=15m \
+  --metrics-backend=direct --metrics-interval=30s --metrics-retention=15m \
   --logs-backend=podLogs --logs-tail-lines=500
 ```
 
 **Overview** shows ready and discovered Pod counts for agentiod, Gateway, EPE, Admin, CNI and ztunnel. `GET /api/readiness` only reads system Pods. It works independently of metrics and policy scans. Recognition uses chart labels and container names. Custom CNI or ztunnel names can fall outside this check. Select **System checks** to inspect unhealthy Pods.
 
-Direct metrics use running Agentio Gateway, EPE and agentiod Pods in the installation namespace. The shared workbench needs network access to their named monitoring ports. It reads Gateway `/stats/prometheus` and EPE and agentiod `/metrics` directly. The local CLI uses Kubernetes port forwarding to one ready replica per component, so its metrics describe a sample. Set `--epe-name` to the EPE `app.kubernetes.io/name` label when overriding the chart name.
+Direct metrics use running Agentio Gateway, EPE and agentiod Pods in the installation namespace. The shared workbench needs network access to their named monitoring ports. It requests the traffic and external processing statistics from Gateway `/stats/prometheus` with an Envoy name filter and EPE and agentiod `/metrics` directly. The local CLI uses Kubernetes port forwarding to one ready replica per component, so its metrics describe a sample. Set `--epe-name` to the EPE `app.kubernetes.io/name` label when overriding the chart name.
 
 Visible overview tabs share one in-memory history per workbench process. The minimum interval is one second. Retention covers 1–3600 intervals. Closing or hiding the last overview stops polling. A restart clears history. Two consecutive samples are needed for request rates. Missing series, counter resets, long gaps and failed reads do not count as zero traffic. The dashboard shows how many gateways contributed. P99 is an estimate from merged interval histogram buckets and is unavailable without usable buckets or observations.
 
-**Request logs** reads up to 15 minutes of Gateway and EPE container logs on demand, including at most 512 KiB per Pod and 2000 records in the merged view. Set `tailLines` between 1 and 2000. The chart grants the admin ServiceAccount `get` on `pods/log` in the installation namespace only when this backend is enabled. Kubernetes grants that permission for all Pods in the namespace. The workbench reads only the matched Gateway and EPE containers. Local users need equivalent permission.
+**Request logs** with `podLogs` reads up to 15 minutes of Gateway and EPE container logs on demand, including at most 512 KiB per Pod and 2000 records in the merged view. Set `tailLines` between 1 and 2000. The chart grants the admin ServiceAccount `get` on `pods/log` in the installation namespace only when this backend is enabled. Kubernetes grants that permission for all Pods in the namespace. The workbench reads only the matched Gateway and EPE containers. Local users need equivalent permission.
+
+The workbench shares a maximum of four concurrent metric and log reads per process. The metrics budget is 12 seconds per collection and 16 MiB per response. Log requests have a 15-second budget. Concurrent readers share a successful log sample for 10 seconds per selection, with up to four selections cached. By default, automatic selection rotates through at most eight Pods, alternating between Gateway and EPE. The total log budget is divided among selected Pods. Adjust `maxPods` (1–32) and `maxBytes` (64 KiB–16 MiB) using Helm or `--logs-max-pods` and `--logs-max-bytes` on the CLI. Use the replica selector to read one specific running Pod. Single-Pod reads cannot correlate across components. The page shows the sample time, decoded bytes, duration and coverage.
 
 Select a response code in **Overview** to filter the log sample by interval and code. Sampling limits, custom log formats and differing timestamp sources can produce fewer records than the counter delta. Expand the replica summary to see skipped lines, failures and truncation. The parser expects the default Gateway JSON and EPE JSON audit records. A pair is linked only when its request ID is unique on each side, timestamps are within a minute and known workloads agree. HTTP status alone does not establish an EPE block.
 
 The top five source Pods or destination hosts are ranked by record count in the filtered sample. Select a row to narrow the list. The 4xx and 5xx columns count HTTP responses. The EPE blocks column counts explicit blocked outcomes, which can overlap with HTTP errors.
 
 Only selected request fields are returned. Paths, hosts, request IDs and rule names can still contain sensitive information. **Open in policy diagnosis** copies the method and URL without the query string, clears headers and destination overrides, and loads the current policy snapshot. Review the fields before running a simulation. The simulation cannot reconstruct a historical policy snapshot.
+
+### Use external data sources
+
+If Prometheus and Alibaba Cloud Simple Log Service (SLS) already collect the data, the workbench can query them independently. The following example assumes a dedicated Logstore and a Prometheus cluster label. Replace the endpoints, label and Secret names with values from your installation.
+
+```yaml
+admin:
+  enabled: true
+  metrics:
+    backend: prometheus
+    prometheus:
+      url: https://prometheus.example.com
+      selector: 'cluster="prod"'
+      tokenSecret: admin-prometheus
+  logs:
+    backend: sls
+    sls:
+      endpoint: https://my-project.cn-hangzhou.log.aliyuncs.com
+      region: cn-hangzhou
+      logstore: agentio-access
+      query: "*"
+      credentialsSecret: admin-sls
+```
+
+These settings direct all workbench metric and log reads to the selected providers. Provider errors appear in the UI. There is no automatic fallback to Pod reads. Readiness and Kubernetes resource checks still query the cluster. The chart installs no collector or storage service. The default Admin resource requests are 100m CPU and 128 MiB memory, with limits of one CPU and 512 MiB. Adjust `admin.resources` for the size of your deployment.
+
+**Prometheus** uses the [instant query API](https://prometheus.io/docs/prometheus/latest/querying/api/) under the configured base URL. Scrape the same component endpoints as direct mode. Keep the `namespace` and `pod` target labels, `response_code` on `istio_requests_total`, `le` on classic `istio_request_duration_milliseconds_bucket` histograms and `outcome` on EPE plugin counters. The query selects the installation namespace. Use extra comma-separated label matchers to isolate one cluster and one scrape per target. Duplicate scrapes inflate totals. Only reporting replicas appear in the sample. Choose an interval at least as long as the scrape interval. The rate uses the latest Gateway counter timestamp in each query. Different scrape schedules across replicas can affect short intervals. The workbench builds its own history from successive queries and does not backfill older points. A query returning warnings or more than 16 MiB fails.
+
+**SLS** uses the [GetLogs API](https://www.alibabacloud.com/help/en/sls/developer-reference/api-sls-2020-12-30-getlogs) with V4 signing. Use a project-specific HTTPS endpoint and a read-only identity scoped to the Logstore. Configure a search expression that matches only these Gateway and EPE records if the Logstore is shared. SQL pipelines are unsupported. The query returns up to the latest 100 lines across the Logstore or fewer if `tailLines` is lower. A full page or incomplete search is marked as truncated. A response exceeding `maxBytes` fails. Preserve the original JSON in `content` or extract its fields as strings. The parser uses `__time__` for the timestamp and recognizes `_pod_name_`, `__tag__:_pod_name_` or `pod_name` for the emitting Pod.
+
+Create the referenced Secrets in the release namespace. The optional Prometheus Secret contains a `token` key with the bearer token and requires HTTPS. The SLS Secret contains a `credentials.json` key with JSON string fields `accessKeyId`, `accessKeySecret` and, for STS credentials, `securityToken`. Credentials are reread on uncached queries. Arrange renewal before temporary credentials expire.
+
+For local use, supply the same settings as flags and point to local credential files.
+
+```sh
+go run ./cmd/agentioctl admin --system-namespace agentio-system \
+  --metrics-backend=prometheus --prometheus-url=https://prometheus.example.com \
+  --prometheus-selector='cluster="prod"' --prometheus-token-file=/path/to/token \
+  --logs-backend=sls --sls-endpoint=https://my-project.cn-hangzhou.log.aliyuncs.com \
+  --sls-region=cn-hangzhou --sls-logstore=agentio-access --sls-query='*' \
+  --sls-credentials-file=/path/to/credentials.json
+```
 
 ## Preview a policy draft
 
