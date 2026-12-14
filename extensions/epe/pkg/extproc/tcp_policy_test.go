@@ -92,12 +92,15 @@ func TestSecurityProfileTCPFallthroughAfterHTTPRules(t *testing.T) {
 				Resolve:          securityprofile.NewResolver(store, regs, nil, targets),
 				AuthorizeRequest: targets.Authorize,
 			})
-			stream := &collectingStream{ctx: t.Context(), msgs: []*extProcPb.ProcessingRequest{{
-				Request: &extProcPb.ProcessingRequest_RequestHeaders{
-					RequestHeaders: makeRequestHeaders("10.1.2.3:443", "/", "GET"),
-				},
-				Attributes: makeAttrsWithLabels("ns", "pod", ""),
-			}}}
+			stream := &collectingStream{
+				ctx: t.Context(),
+				msgs: []*extProcPb.ProcessingRequest{{
+					Request: &extProcPb.ProcessingRequest_RequestHeaders{
+						RequestHeaders: makeRequestHeaders("10.1.2.3:443", "/", "GET"),
+					},
+					Attributes: makeAttrsWithLabels("ns", "pod", ""),
+				}},
+			}
 			if err := srv.Process(stream); err != nil {
 				t.Fatal(err)
 			}

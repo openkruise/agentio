@@ -342,7 +342,11 @@ func TestBypassAfterFailOpen(t *testing.T) {
 }
 
 func TestLocalReplyReasons(t *testing.T) {
-	for _, tc := range []struct{ filter, details, want string }{
+	for _, tc := range []struct {
+		filter  string
+		details string
+		want    string
+	}{
 		{"httpcallout", "", "http_callout_responded"},
 		{"httpcallout", "epe_egress_denied", "http_callout_responded"},
 		{"other", "arbitrary note", "policy_blocked"},

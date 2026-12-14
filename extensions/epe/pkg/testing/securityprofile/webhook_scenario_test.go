@@ -146,7 +146,10 @@ spec:
       paths: [{type: Exact, value: /audited}]
     actions: {}
 `, receiver.URL("")))
-	for _, tc := range []struct{ path, reason string }{
+	for _, tc := range []struct {
+		path   string
+		reason string
+	}{
 		{"/audited", "matched_without_mutation"},
 		{"/unmatched", "no_rule_matched"},
 	} {
