@@ -109,7 +109,8 @@ func classifyResponse(resp *extProcPb.ProcessingResponse, upstreamMutation bool)
 
 func requestTargetChanged(resp *extProcPb.ProcessingResponse, upstreamMutation bool) bool {
 	proxy := resp.GetDynamicMetadata().GetFields()[proxyMetadataNamespace].GetStructValue()
-	return upstreamMutation && responseUpstream(resp) != nil || proxy.GetFields()[proxyAddressField].GetStringValue() != ""
+	return upstreamMutation && responseUpstream(resp) != nil ||
+		proxy.GetFields()[proxyAddressField].GetStringValue() != ""
 }
 
 func commonMutationReasons(common *extProcPb.CommonResponse, request bool) []string {

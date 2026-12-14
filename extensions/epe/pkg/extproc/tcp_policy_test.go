@@ -127,8 +127,9 @@ func TestProxySkipsRemainingHTTPAndTCPRules(t *testing.T) {
 				}
 				return
 			}
-			if got := classifyResponse(response, false); !slices.Contains(got.mutationReasons, reasonUpstreamTargetOverridden) {
-				t.Fatalf("proxy-only audit effect = %v, want mutated", got)
+			effect := classifyResponse(response, false)
+			if !slices.Contains(effect.mutationReasons, reasonUpstreamTargetOverridden) {
+				t.Fatalf("proxy-only audit effect = %v, want mutated", effect)
 			}
 			proxy := response.GetDynamicMetadata().GetFields()["agentio.proxy"].GetStructValue().GetFields()
 			if proxy["address"].GetStringValue() != "proxy.example:8443" ||
