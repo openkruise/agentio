@@ -747,7 +747,8 @@ func TestSNIValidationUsesRustActions(t *testing.T) {
 				t.Fatalf("unexpected gateway host rules: %v", settings)
 			}
 			decision := internal.FilterChainMatcher.GetMatcherTree().GetExactMatchMap().GetMap()["tls"].GetMatcher()
-			if got := decision.GetMatcherTree().GetExactMatchMap().GetMap()["deny"].GetAction().GetName(); got != sniDenyChain {
+			actions := decision.GetMatcherTree().GetExactMatchMap().GetMap()
+			if got := actions["deny"].GetAction().GetName(); got != sniDenyChain {
 				t.Fatalf("invalid SNI routes to %q, want denial", got)
 			}
 		}
