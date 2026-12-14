@@ -50,11 +50,12 @@ impl Policy {
         &self,
         name: Option<&str>,
         target: SocketAddr,
+        dynamic: bool,
     ) -> Result<(Action, Option<&str>), &'static str> {
         for profile in &self.profiles {
             let action = profile
                 .sni_policy
-                .evaluate(name, Some(u32::from(target.port())));
+                .evaluate(name, Some(u32::from(target.port())), dynamic);
             if action == Action::Deny {
                 return Err("sni_policy_denied");
             }
@@ -62,7 +63,9 @@ impl Policy {
                 return Ok((action, Some(&profile.uid)));
             }
             if let Some(allow) = profile.tcp_policy.evaluate(target) {
-                return if allow {
+                // Static selection still runs HTTP authorization on decrypted traffic.
+                // A TCP match stops the profile search but is enforced on the forwarding path.
+                return if allow || !dynamic {
                     Ok((Action::Fallthrough, None))
                 } else {
                     Err("tcp_policy_denied")
@@ -97,20 +100,25 @@ mod tests {
             ]});
             let p = Policy::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
             assert_eq!(
-                p.evaluate_sni(Some("api.test"), "10.1.2.3:443".parse().unwrap()),
+                p.evaluate_sni(Some("api.test"), "10.1.2.3:443".parse().unwrap(), true),
                 expected
             );
             assert_eq!(
-                p.evaluate_sni(Some("api.test"), "203.0.113.8:443".parse().unwrap()),
+                p.evaluate_sni(Some("api.test"), "203.0.113.8:443".parse().unwrap(), true),
                 Ok((Action::Passthrough, Some("b")))
             );
             assert_eq!(
-                p.evaluate_sni(None, "10.1.2.3:443".parse().unwrap()),
+                p.evaluate_sni(None, "10.1.2.3:443".parse().unwrap(), true),
                 expected
             );
             assert_eq!(
-                p.evaluate_sni(None, "203.0.113.8:443".parse().unwrap()),
+                p.evaluate_sni(None, "203.0.113.8:443".parse().unwrap(), true),
                 Ok((Action::Passthrough, Some("b")))
+            );
+            // In static mode, stop before B and defer TCP authorization to forwarding.
+            assert_eq!(
+                p.evaluate_sni(Some("api.test"), "10.1.2.3:443".parse().unwrap(), false),
+                Ok((Action::Fallthrough, None))
             );
             // SNI changed the address: recheck A, while bypassing only B's TCP rules.
             assert_eq!(

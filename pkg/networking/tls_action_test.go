@@ -172,7 +172,7 @@ func TestStaticSNIOverlapExcludesWin(t *testing.T) {
 	}
 }
 
-func TestNativeSNIExclusionsOnlyOverrideTermination(t *testing.T) {
+func TestNativeSNIActionSelectsFinalChain(t *testing.T) {
 	resources := buildGatewayGraph(t, false)
 	listeners := messagesOf(
 		t,
@@ -186,8 +186,10 @@ func TestNativeSNIExclusionsOnlyOverrideTermination(t *testing.T) {
 		UnmarshalTo(module); err != nil {
 		t.Fatal(err)
 	}
-	if _, found := module.Value.Fields["filter_config"]; found {
-		t.Fatal("SNI policy module must not receive gateway exclusions")
+	config := module.Value.Fields["filter_config"].GetStructValue().Fields["value"].GetStructValue()
+	if got := config.Fields["exclude_hosts"].GetListValue().GetValues(); len(got) != 1 ||
+		got[0].GetStringValue() != "legacy.example.com" {
+		t.Fatalf("SNI module exclusions = %v", got)
 	}
 	decision := routingMatcher(internal).GetMatcherTree().GetExactMatchMap().GetMap()["tls"].GetMatcher()
 	input := &matchinginputv3.FilterStateInput{}
@@ -202,20 +204,11 @@ func TestNativeSNIExclusionsOnlyOverrideTermination(t *testing.T) {
 		"deny":        sniDenyChain,
 		"passthrough": forwardTLSChain,
 		"fallthrough": forwardTCPChain,
+		"terminate":   tlsTerminateChain,
 	} {
 		if actions[action].GetAction().GetName() != chain {
 			t.Fatalf("%s must select %s without consulting exclusions", action, chain)
 		}
 	}
-	exclusions := actions["terminate"].GetMatcher()
-	domains := &xdsmatcherv3.ServerNameMatcher{}
-	if err := exclusions.GetMatcherTree().GetCustomMatch().GetTypedConfig().UnmarshalTo(domains); err != nil {
-		t.Fatal(err)
-	}
-	if len(domains.DomainMatchers) != 1 ||
-		!reflect.DeepEqual(domains.DomainMatchers[0].Domains, []string{"legacy.example.com", "legacy.example.com."}) ||
-		domains.DomainMatchers[0].OnMatch.GetAction().GetName() != forwardTLSChain ||
-		exclusions.OnNoMatch.GetAction().GetName() != tlsTerminateChain {
-		t.Fatal("only excluded termination may switch to TLS passthrough")
-	}
+
 }

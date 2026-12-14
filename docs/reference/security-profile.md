@@ -210,6 +210,13 @@ For a request to `http://api.example.com`, the header change lets evaluation con
 
 ### TLS connection actions
 
+Native Envoy gateways evaluate explicit TLS `Deny` and `Passthrough` rules in both modes. This also applies to inline Sandbox rules. The Helm value `agentiod.enableSNITrafficPolicy` controls whether HTTPS rules can select TLS termination.
+
+- With the default `false`, the gateway skips implicit termination from HTTP rules and continues looking for explicit TLS actions. A matching `Passthrough` takes priority over static `tlsTermination.includeHosts`. If no explicit action wins, the gateway uses its static host configuration.
+- With `true`, explicit TLS actions and HTTPS termination rules compete in source order. The first matching rule wins. A gateway exclusion can prevent termination but cannot override a denial.
+
+**Upgrade note.** If you previously used static termination, review existing TLS rules before upgrading. An explicit `Deny` can now reject previously allowed connections. An explicit `Passthrough` can stop HTTP inspection, audit and credential injection for a host that previously used static termination.
+
 `rules[].actions.tls.action` accepts `Deny` or `Passthrough`, with no default. `Deny` rejects the connection without decrypting TLS; it does not guarantee an HTTP response or a particular TLS alert. `Passthrough` forwards encrypted traffic without HTTP rule processing. TLS actions cannot be combined with HTTP actions or rule-level audit; `bypass: false` is equivalent to omission. Profile-level audit applies only to HTTP rules.
 
 ```yaml
@@ -229,11 +236,11 @@ rules:
         action: Deny
 ```
 
-Explicit TLS rules allow only `domains` and `ports` in each match clause. Domains match the TLS inspector's visible SNI, never the CONNECT authority. `*` matches every TLS connection, including missing SNI; exact names and suffix wildcards require a non-empty SNI. Unmatched TLS is evaluated by `tcpRules` against the original destination. If allowed, it is forwarded to that address without decryption. Ports match the original destination port restored from CONNECT: values are ORed, an empty list allows any port, and a missing destination port never matches a restricted list. Each clause keeps its own domain/port pair.
+Explicit TLS rules allow only `domains` and `ports` in each match clause. Domains match the TLS inspector's visible SNI, never the CONNECT authority. `*` matches every TLS connection, admitted by the native SNI check. The native gateway rejects missing or malformed SNI before matching. With dynamic termination enabled, unmatched TLS is evaluated by `tcpRules` against the original destination. If allowed, it is forwarded to that address without decryption. Ports match the original destination port restored from CONNECT: values are ORed, an empty list allows any port, and a missing destination port never matches a restricted list. Each clause keeps its own domain/port pair.
 
-The first matching connection rule decides, in profile order and then source rule order. HTTP rules also participate in connection selection: each clause with no `schemes` or with `https` selects TLS termination using its domains and ports. Paths, methods, headers, and query parameters are deferred to HTTP processing. Put passthrough exceptions before broader HTTP rules; an earlier HTTP rule may already select TLS termination. TLS rules themselves are excluded from EPE's HTTP processing and audit.
+The first matching connection rule decides, in profile order and then source rule order. When dynamic termination is enabled, HTTP rules also participate in connection selection. Each clause with no `schemes` or with `https` selects TLS termination using its domains and ports. Paths, methods, headers, and query parameters are deferred to HTTP processing. Put passthrough exceptions before broader HTTP rules; an earlier HTTP rule may already select TLS termination. TLS actions do not run as HTTP actions or produce HTTP rule audit entries.
 
-No matching connection rule preserves the existing passthrough default. Gateway exclusions still take precedence, and cleartext follows the existing HTTP path. The same projection applies to per-Sandbox security rules. Install the updated SecurityProfile CRDs and use matching Agentio control-plane, Porter, and gateway builds before using port-restricted rules.
+Cleartext follows the existing HTTP path. Install the updated SecurityProfile CRDs and use matching Agentio control-plane, Porter, and gateway builds before using port-restricted rules.
 
 ### HTTP actions
 

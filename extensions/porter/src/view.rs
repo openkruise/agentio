@@ -90,19 +90,12 @@ pub struct SecurityProfileView {
 }
 
 impl SecurityProfileView {
-    pub fn project_connection(&self, include_sni: bool) -> Value {
+    pub fn project_connection(&self) -> Value {
         object([
             ("uid".into(), string(&self.uid)),
             (
                 "sniPolicy".into(),
-                object([(
-                    "rules".into(),
-                    list(if include_sni {
-                        project_rules(&self.rules).collect()
-                    } else {
-                        Vec::new()
-                    }),
-                )]),
+                object([("rules".into(), list(project_rules(&self.rules).collect()))]),
             ),
             ("tcpPolicy".into(), self.tcp_policy.project()),
         ])

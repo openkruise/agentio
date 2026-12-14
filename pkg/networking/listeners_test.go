@@ -362,13 +362,15 @@ func TestBuildWithoutSNITrafficPolicyUsesProtocolMatcher(t *testing.T) {
 		t.Fatalf("MainInternal filter chains = %v, want %v without SNI policy runtime", gotChains, want)
 	}
 	tls := routingMatcher(internal).GetMatcherTree().GetExactMatchMap().GetMap()["tls"]
-	if got := tls.GetAction().GetName(); got != forwardTLSChain {
-		t.Fatalf("TLS fallback chain = %q, want %q without SNI policy runtime", got, forwardTLSChain)
+	actions := tls.GetMatcher().GetMatcherTree().GetExactMatchMap().GetMap()
+	if actions["passthrough"].GetAction().GetName() != forwardTLSChain || actions["terminate"] != nil {
+		t.Fatal("static mode without hosts must support explicit passthrough without a termination chain")
 	}
 }
 
-func TestBuildStaticSNIMatcherOmitsEmptyHostGroups(t *testing.T) {
+func TestLegacyStaticSNIMatcherOmitsEmptyHostGroups(t *testing.T) {
 	resources, err := Build(Inputs{
+		LegacyGateway:    true,
 		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
 		TrustDomain:      "cluster.local",
 		Gateway: testGateway(&configv1.EgressGateway{
@@ -736,19 +738,17 @@ func TestSNIValidationUsesRustActions(t *testing.T) {
 				t.Fatal("SNI validation must not be duplicated in an Envoy predicate")
 			}
 			findFilterChain(t, internal, sniDenyChain)
-			if enabled {
-				if module.Value.Fields["filter_config"] != nil {
-					t.Fatal("enabled policy uses the default listener config")
-				}
-			} else {
-				settings := module.Value.Fields["filter_config"].GetStructValue().Fields["value"].GetStructValue()
-				if settings.Fields["policy_enabled"] == nil || settings.Fields["policy_enabled"].GetBoolValue() {
-					t.Fatal("static routing must skip policy evaluation")
-				}
-				if got := internal.FilterChainMatcher.GetMatcherTree().GetExactMatchMap().GetMap()["deny"].GetAction().
-					GetName(); got != sniDenyChain {
-					t.Fatalf("invalid SNI routes to %q, want denial", got)
-				}
+			settings := module.Value.Fields["filter_config"].GetStructValue().Fields["value"].GetStructValue()
+			if settings.Fields["policy_enabled"] == nil || settings.Fields["policy_enabled"].GetBoolValue() != enabled {
+				t.Fatalf("unexpected SNI policy mode: %v", settings)
+			}
+			if (settings.Fields["include_hosts"] != nil) == enabled ||
+				settings.Fields["exclude_hosts"].GetListValue().GetValues()[0].GetStringValue() != "*" {
+				t.Fatalf("unexpected gateway host rules: %v", settings)
+			}
+			decision := internal.FilterChainMatcher.GetMatcherTree().GetExactMatchMap().GetMap()["tls"].GetMatcher()
+			if got := decision.GetMatcherTree().GetExactMatchMap().GetMap()["deny"].GetAction().GetName(); got != sniDenyChain {
+				t.Fatalf("invalid SNI routes to %q, want denial", got)
 			}
 		}
 	}

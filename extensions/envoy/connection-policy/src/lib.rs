@@ -17,6 +17,7 @@ use envoy_proxy_dynamic_modules_rust_sdk::{
     envoy_log_debug, envoy_log_error,
 };
 use policy::Action;
+use std::sync::Arc;
 
 const FILTER_NAME: &str = "envoy_agentio_sni_policy";
 const ACTION_KEY: &[u8] = b"agentio.tls.action";
@@ -26,23 +27,24 @@ const DENIAL_REASON_KEY: &[u8] = b"agentio.egress.denial_reason";
 #[serde(deny_unknown_fields)]
 struct Config {
     policy_enabled: bool,
-}
-struct Filter {
-    policy_enabled: bool,
+    #[serde(default)]
+    include_hosts: Vec<String>,
+    #[serde(default)]
+    exclude_hosts: Vec<String>,
 }
 
-impl<ELF: EnvoyListenerFilter> ListenerFilterConfig<ELF> for Config {
+#[derive(Clone)]
+struct Filter {
+    hosts: Arc<policy::GatewayHosts>,
+}
+
+impl<ELF: EnvoyListenerFilter> ListenerFilterConfig<ELF> for Filter {
     fn new_listener_filter(&self, _: &mut ELF) -> Box<dyn ListenerFilter<ELF>> {
-        Box::new(Filter {
-            policy_enabled: self.policy_enabled,
-        })
+        Box::new(self.clone())
     }
 }
 
-fn decide(
-    envoy: &mut impl EnvoyListenerFilter,
-    policy_enabled: bool,
-) -> Result<Action, &'static str> {
+fn decide(envoy: &mut impl EnvoyListenerFilter, config: &Filter) -> Result<Action, &'static str> {
     match envoy
         .get_detected_transport_protocol()
         .as_ref()
@@ -64,9 +66,6 @@ fn decide(
     };
     if name.contains('*') || !policy::valid_pattern(name) {
         return Err("sni_invalid");
-    }
-    if !policy_enabled {
-        return Ok(Action::Fallthrough);
     }
     let Some(bytes) = envoy.get_filter_state_bytes(store::HASH_KEY) else {
         return Err("connection_policy_missing");
@@ -92,7 +91,12 @@ fn decide(
         Some((ip, port)) if port > 0 => std::net::SocketAddr::new(ip.to_canonical(), port),
         _ => return Err("connection_destination_invalid"),
     };
-    let (action, start) = policy.evaluate_sni(Some(name), target)?;
+    let (action, start) = policy.evaluate_sni(Some(name), target, config.hosts.dynamic)?;
+    // Only an explicit passthrough shortens the TCP policy chain. Gateway
+    // exclusions and the static default must retain the complete chain.
+    if action == Action::Terminate || (action == Action::Fallthrough && !config.hosts.dynamic) {
+        return Ok(config.hosts.select(name));
+    }
     if let Some(start) = start.filter(|_| action == Action::Passthrough) {
         let start = start.to_owned();
         if !envoy.set_filter_state_bytes(connection::TCP_END_BEFORE_KEY, start.as_bytes()) {
@@ -111,7 +115,7 @@ impl<ELF: EnvoyListenerFilter> ListenerFilter<ELF> for Filter {
             return Status::StopIteration;
         }
         // Runs once, after Envoy's inspectors. No buffering or ClientHello parser.
-        let action = match decide(envoy, self.policy_enabled) {
+        let action = match decide(envoy, self) {
             Ok(action) => action,
             Err(reason) => {
                 if !envoy.set_filter_state_bytes(DENIAL_REASON_KEY, reason.as_bytes()) {
@@ -144,12 +148,18 @@ fn new_config<EC: EnvoyListenerFilterConfig, ELF: EnvoyListenerFilter>(
         return None;
     }
     if config.is_empty() {
-        return Some(Box::new(Config {
-            policy_enabled: true,
+        return Some(Box::new(Filter {
+            hosts: Arc::new(policy::GatewayHosts::new(Vec::new(), Vec::new(), true)),
         }));
     }
     match serde_json::from_slice::<Config>(config) {
-        Ok(config) => Some(Box::new(config)),
+        Ok(config) => Some(Box::new(Filter {
+            hosts: Arc::new(policy::GatewayHosts::new(
+                config.include_hosts,
+                config.exclude_hosts,
+                config.policy_enabled,
+            )),
+        })),
         Err(error) => {
             envoy_log_error!("invalid SNI listener filter config: {}", error);
             None
@@ -165,6 +175,12 @@ mod tests {
     };
 
     const POLICY: &[u8] = br#"{"profiles":[{"uid":"profile","sniPolicy":{"rules":[{"match":{"sni":["*.example.com"]},"action":"SNI_ACTION_TLS_TERMINATION"}]}}]}"#;
+
+    fn filter(dynamic: bool) -> Filter {
+        Filter {
+            hosts: Arc::new(policy::GatewayHosts::new(Vec::new(), Vec::new(), dynamic)),
+        }
+    }
 
     fn tls_filter(
         policy: Option<&'static [u8]>,
@@ -260,9 +276,9 @@ mod tests {
                 .withf(move |k, v| k == ACTION_KEY && v == want.as_bytes())
                 .times(1)
                 .return_const(true);
-            assert_eq!(Filter { policy_enabled: true }.on_accept(&mut envoy), Status::Continue);
+            assert_eq!(filter(true).on_accept(&mut envoy), Status::Continue);
             // Data callbacks never reread policy or rewrite the action.
-            assert_eq!(Filter { policy_enabled: true }.on_data(&mut envoy, 10), Status::Continue);
+            assert_eq!(filter(true).on_data(&mut envoy, 10), Status::Continue);
         }
     }
 
@@ -308,7 +324,7 @@ mod tests {
                     .times(1)
                     .return_const(true);
                 assert_eq!(
-                    Filter { policy_enabled }.on_accept(&mut envoy),
+                    filter(policy_enabled).on_accept(&mut envoy),
                     Status::Continue
                 );
             }
@@ -316,26 +332,107 @@ mod tests {
     }
 
     #[test]
-    fn static_routing_validates_sni_without_evaluating_policy() {
+    fn static_hosts_keep_envoy_specificity_and_exclusion_ties() {
+        let hosts = policy::GatewayHosts::new(
+            [
+                "*.example.com",
+                "specific.overlap.example.com",
+                "same.test",
+                "api.*",
+                "*",
+            ]
+            .map(String::from)
+            .into(),
+            [
+                "*.overlap.example.com",
+                "SAME.TEST",
+                "blocked.example.com",
+                "other.*",
+                "*",
+            ]
+            .map(String::from)
+            .into(),
+            false,
+        );
+        for (name, expected) in [
+            ("same.test", Action::Passthrough),
+            ("api.test", Action::Terminate),
+            ("OTHER.TEST", Action::Passthrough),
+            ("a.b.example.com", Action::Terminate),
+            ("blocked.example.com", Action::Passthrough),
+            ("A.B.OVERLAP.EXAMPLE.COM", Action::Passthrough),
+            ("specific.overlap.example.com", Action::Terminate),
+            ("example.com", Action::Passthrough),
+        ] {
+            assert_eq!(hosts.select(name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn explicit_actions_and_gateway_exclusions_select_the_final_chain() {
+        const DENY: &[u8] = br#"{"profiles":[{"uid":"p","sniPolicy":{"rules":[
+            {"match":{"sni":["*"]},"action":"SNI_ACTION_TLS_TERMINATION"},
+            {"match":{"sni":["*"]},"action":"SNI_ACTION_DENY"}]}}]}"#;
+        const PASS: &[u8] = br#"{"profiles":[{"uid":"p","sniPolicy":{"rules":[
+            {"match":{"sni":["*"]},"action":"SNI_ACTION_PASSTHROUGH"}]}}]}"#;
+        for (dynamic, policy, name, expected) in [
+            (false, POLICY, "api.example.com", Ok(Action::Terminate)),
+            (false, POLICY, "unmatched.test", Ok(Action::Passthrough)),
+            (false, PASS, "api.example.com", Ok(Action::Passthrough)),
+            (false, DENY, "blocked.example.com", Err("sni_policy_denied")),
+            (true, DENY, "api.example.com", Ok(Action::Terminate)),
+            (
+                true,
+                POLICY,
+                "BLOCKED.EXAMPLE.COM.",
+                Ok(Action::Passthrough),
+            ),
+        ] {
+            let mut envoy = tls_filter(Some(policy), Some(name.as_bytes()));
+            envoy
+                .expect_set_filter_state_bytes()
+                .withf(|k, v| k == connection::TCP_END_BEFORE_KEY && v == b"p")
+                .times(usize::from(policy == PASS))
+                .return_const(true);
+            let mut config = Filter {
+                hosts: Arc::new(policy::GatewayHosts::new(
+                    vec!["*.example.com".into()],
+                    vec!["blocked.example.com".into()],
+                    dynamic,
+                )),
+            };
+            if let Err(reason) = expected {
+                envoy
+                    .expect_set_filter_state_bytes()
+                    .withf(move |key, value| key == DENIAL_REASON_KEY && value == reason.as_bytes())
+                    .times(1)
+                    .return_const(true);
+            }
+            let action = expected.unwrap_or(Action::Deny);
+            envoy
+                .expect_set_filter_state_bytes()
+                .withf(move |key, value| key == ACTION_KEY && value == action.as_bytes())
+                .times(1)
+                .return_const(true);
+            assert_eq!(config.on_accept(&mut envoy), Status::Continue, "{name}");
+        }
+    }
+
+    #[test]
+    fn static_routing_defaults_to_tls_passthrough() {
         for name in [
             b"api.example.com".as_slice(),
             b"A.B.EXAMPLE.COM.",
             b"xn--bcher-kva.example",
             b"node-1",
         ] {
-            let mut envoy = tls_filter(None, Some(name));
+            let mut envoy = tls_filter(Some(br#"{"profiles":[]}"#), Some(name));
             envoy
                 .expect_set_filter_state_bytes()
-                .withf(|key, value| key == ACTION_KEY && value == b"fallthrough")
+                .withf(|key, value| key == ACTION_KEY && value == b"passthrough")
                 .times(1)
                 .return_const(true);
-            assert_eq!(
-                Filter {
-                    policy_enabled: false
-                }
-                .on_accept(&mut envoy),
-                Status::Continue
-            );
+            assert_eq!(filter(false).on_accept(&mut envoy), Status::Continue);
         }
     }
 
@@ -395,13 +492,7 @@ mod tests {
                 .withf(move |k, v| k == ACTION_KEY && v == action.as_bytes())
                 .times(1)
                 .return_const(true);
-            assert_eq!(
-                Filter {
-                    policy_enabled: true
-                }
-                .on_accept(&mut envoy),
-                Status::Continue
-            );
+            assert_eq!(filter(true).on_accept(&mut envoy), Status::Continue);
         }
     }
 
@@ -422,13 +513,7 @@ mod tests {
             .withf(|key, value| key == ACTION_KEY && value == Action::Deny.as_bytes())
             .times(1)
             .return_const(true);
-        assert_eq!(
-            Filter {
-                policy_enabled: true
-            }
-            .on_accept(&mut envoy),
-            Status::Continue
-        );
+        assert_eq!(filter(true).on_accept(&mut envoy), Status::Continue);
     }
 
     #[test]
@@ -461,13 +546,7 @@ mod tests {
                 .withf(move |k, v| k == ACTION_KEY && v == action.as_bytes())
                 .times(1)
                 .return_const(true);
-            assert_eq!(
-                Filter {
-                    policy_enabled: true
-                }
-                .on_accept(&mut envoy),
-                Status::Continue
-            );
+            assert_eq!(filter(true).on_accept(&mut envoy), Status::Continue);
         }
     }
 
@@ -496,13 +575,7 @@ mod tests {
                 .withf(|key, value| key == ACTION_KEY && value == b"deny")
                 .times(1)
                 .return_const(true);
-            assert_eq!(
-                Filter {
-                    policy_enabled: true
-                }
-                .on_accept(&mut envoy),
-                Status::Continue
-            );
+            assert_eq!(filter(true).on_accept(&mut envoy), Status::Continue);
         }
     }
 
@@ -519,13 +592,7 @@ mod tests {
             .withf(|reason| *reason == Some("agentio_denial_reason_write_failed"))
             .times(1)
             .return_const(());
-        assert_eq!(
-            Filter {
-                policy_enabled: true
-            }
-            .on_accept(&mut envoy),
-            Status::StopIteration
-        );
+        assert_eq!(filter(true).on_accept(&mut envoy), Status::StopIteration);
     }
 
     #[test]
@@ -537,13 +604,7 @@ mod tests {
             .withf(|reason| *reason == Some("agentio_sni_action_write_failed"))
             .times(1)
             .return_const(());
-        assert_eq!(
-            Filter {
-                policy_enabled: true
-            }
-            .on_accept(&mut envoy),
-            Status::StopIteration
-        );
+        assert_eq!(filter(true).on_accept(&mut envoy), Status::StopIteration);
     }
 
     #[test]
@@ -559,13 +620,7 @@ mod tests {
             .withf(|reason| *reason == Some("agentio_sni_action_already_set"))
             .times(1)
             .return_const(());
-        assert_eq!(
-            Filter {
-                policy_enabled: true
-            }
-            .on_accept(&mut envoy),
-            Status::StopIteration
-        );
+        assert_eq!(filter(true).on_accept(&mut envoy), Status::StopIteration);
     }
 
     #[test]

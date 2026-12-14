@@ -101,6 +101,7 @@ agentiod:
   trustedNodeServiceAccount: ""
   enableDebugOnHTTP: true
   meshInternalTrafficPolicy: PEER_AWARE
+  # Let HTTPS rules select TLS termination. Explicit TLS Deny and Passthrough apply in both native modes.
   enableSNITrafficPolicy: false
   ca:
     secretName: agentio-ca-secret

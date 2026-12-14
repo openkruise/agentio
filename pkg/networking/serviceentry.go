@@ -43,24 +43,22 @@ const (
 )
 
 func (b *resourceBuilder) internalChainMatcher(config effectiveConfig, passthrough string) *xdsmatcher.Matcher {
-	if features.EnableSNITrafficPolicy {
-		return b.protocolMatcher(
-			toMatcher(b.sniTrafficPolicyMatcher(config.gateway.GetTlsTermination().GetExcludeHosts(), passthrough)),
+	termination := config.gateway.GetTlsTermination()
+	if !b.legacyGateway {
+		action := b.tlsActionMatcher(
+			b.toChain(sniDenyChain),
+			passthrough,
+			features.EnableSNITrafficPolicy || termination != nil,
 		)
+		return b.protocolMatcher(toMatcher(action))
 	}
-	routing := b.protocolMatcher(b.toChain(passthrough))
-	if termination := config.gateway.GetTlsTermination(); termination != nil {
-		routing = b.staticSNIMatcher(termination, passthrough)
+	if features.EnableSNITrafficPolicy {
+		return b.protocolMatcher(toMatcher(b.sniTrafficPolicyMatcher(termination.GetExcludeHosts(), passthrough)))
 	}
-	if b.legacyGateway {
-		return routing
+	if termination != nil {
+		return b.staticSNIMatcher(termination, passthrough)
 	}
-	// The Rust listener still validates TLS when SNI policy evaluation is disabled.
-	return exactMatcher(
-		typedExtension("tls-action", b.pack(&input.FilterStateInput{Key: tlsActionKey})),
-		map[string]*xdsmatcher.Matcher_OnMatch{"deny": b.toChain(sniDenyChain)},
-		toMatcher(routing),
-	)
+	return b.protocolMatcher(b.toChain(passthrough))
 }
 
 // Native SNI forwarding authorizes and pins a numeric endpoint before TCP proxy.

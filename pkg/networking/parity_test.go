@@ -305,7 +305,7 @@ func TestSupportedGatewayRuntimeInvariants(t *testing.T) {
 		{"MainForward TCP fallback", forwardApp.GetOnNoMatch().GetAction().GetName(), forwardTCPChain},
 	}
 
-	// Gateway exclusions only affect the native policy's termination branch.
+	// The native SNI listener has already evaluated gateway exclusions.
 	internalMatcher := routingMatcher(listeners[MainInternal])
 	internalTree := internalMatcher.GetMatcherTree()
 	if got := internalTree.GetInput().GetTypedConfig().GetTypeUrl(); got != transportProtocolInputType {
@@ -317,9 +317,6 @@ func TestSupportedGatewayRuntimeInvariants(t *testing.T) {
 	}
 	for action, chain := range map[string]string{"terminate": tlsTerminateChain, "passthrough": forwardTLSChain, "deny": sniDenyChain} {
 		decision := policyMatcher.GetMatcherTree().GetExactMatchMap().GetMap()[action]
-		if action == "terminate" {
-			decision = decision.GetMatcher().GetOnNoMatch()
-		}
 		decisions = append(
 			decisions,
 			struct {
