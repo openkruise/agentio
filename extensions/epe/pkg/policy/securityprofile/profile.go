@@ -24,10 +24,7 @@ package securityprofile
 
 import (
 	"fmt"
-	"net/url"
-	"regexp"
 	"sort"
-	"strings"
 
 	securityv1 "github.com/openkruise/agentio/api/security/v1"
 
@@ -37,249 +34,10 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/audit"
-	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
+	"github.com/openkruise/agentio/pkg/httpreq"
 	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/policy"
 )
-
-// pathMatcher is a pre-compiled path matcher for a single PathMatch entry.
-type pathMatcher struct {
-	Type  v1alpha1.PathMatchType
-	Value string
-	Re    *regexp.Regexp // non-nil only when Type == Regex
-}
-
-// stringMatcher is a pre-compiled string matcher for HeaderMatch / QueryParamMatch.
-type stringMatcher struct {
-	Name  string
-	Type  v1alpha1.StringMatchType
-	Value string
-	Re    *regexp.Regexp // non-nil only when Type == Regex
-}
-
-// Match holds pre-compiled matching information for a single v1alpha1.RuleMatch.
-// It encapsulates domain, path, method, port, header, and query-param matching
-// with regexps compiled once at profile load time.
-type Match struct {
-	Domains     []string
-	Paths       []pathMatcher
-	Methods     []string
-	Ports       []int32
-	Schemes     []string
-	Headers     []stringMatcher
-	QueryParams []stringMatcher
-}
-
-// compileRuleMatch compiles a v1alpha1.RuleMatch into a Match with
-// pre-compiled regexps. An uncompilable pattern is returned as an error: it is
-// a static authoring error, and the alternative — a nil matcher that never
-// matches — silently stops a block rule from firing.
-func compileRuleMatch(raw v1alpha1.RuleMatch) (Match, error) {
-	rm := Match{
-		Domains: raw.Domains,
-		Methods: raw.Methods,
-		Ports:   raw.Ports,
-		Schemes: raw.Schemes,
-	}
-
-	for _, p := range raw.Paths {
-		switch p.Type {
-		case "", v1alpha1.PathMatchTypeExact, v1alpha1.PathMatchTypePrefix, v1alpha1.PathMatchTypeRegex:
-		default:
-			return Match{}, fmt.Errorf("unsupported path match type %q", p.Type)
-		}
-		pm := pathMatcher{Type: p.Type, Value: p.Value}
-		if p.Type == v1alpha1.PathMatchTypeRegex {
-			re, err := regexp.Compile(p.Value)
-			if err != nil {
-				return Match{}, fmt.Errorf("path regex %q: %w", p.Value, err)
-			}
-			pm.Re = re
-		}
-		rm.Paths = append(rm.Paths, pm)
-	}
-
-	for _, h := range raw.Headers {
-		switch h.Type {
-		case "", v1alpha1.StringMatchTypeExact, v1alpha1.StringMatchTypePrefix, v1alpha1.StringMatchTypeRegex:
-		default:
-			return Match{}, fmt.Errorf("unsupported header match type %q", h.Type)
-		}
-		sm := stringMatcher{Name: strings.ToLower(h.Name), Type: h.Type, Value: h.Value}
-		if h.Type == v1alpha1.StringMatchTypeRegex {
-			re, err := regexp.Compile(h.Value)
-			if err != nil {
-				return Match{}, fmt.Errorf("header %q regex %q: %w", h.Name, h.Value, err)
-			}
-			sm.Re = re
-		}
-		rm.Headers = append(rm.Headers, sm)
-	}
-
-	for _, q := range raw.QueryParams {
-		switch q.Type {
-		case "", v1alpha1.StringMatchTypeExact, v1alpha1.StringMatchTypePrefix, v1alpha1.StringMatchTypeRegex:
-		default:
-			return Match{}, fmt.Errorf("unsupported query match type %q", q.Type)
-		}
-		sm := stringMatcher{Name: q.Name, Type: q.Type, Value: q.Value}
-		if q.Type == v1alpha1.StringMatchTypeRegex {
-			re, err := regexp.Compile(q.Value)
-			if err != nil {
-				return Match{}, fmt.Errorf("queryParam %q regex %q: %w", q.Name, q.Value, err)
-			}
-			sm.Re = re
-		}
-		rm.QueryParams = append(rm.QueryParams, sm)
-	}
-
-	return rm, nil
-}
-
-// Matches checks if the request matches this compiled Match condition.
-// All specified sub-conditions must be satisfied (AND semantics).
-func (rm *Match) Matches(req *httpreq.HTTPRequest) bool {
-	if !rm.matchDomain(req.Host) {
-		return false
-	}
-	if len(rm.Paths) > 0 && !rm.matchPath(req.Path) {
-		return false
-	}
-	if len(rm.Methods) > 0 && !rm.matchMethod(req.Method) {
-		return false
-	}
-	if len(rm.Ports) > 0 && !rm.matchPort(req.Port) {
-		return false
-	}
-	if len(rm.Schemes) > 0 && !rm.matchScheme(req.Scheme) {
-		return false
-	}
-	if len(rm.Headers) > 0 && !rm.matchHeaders(req.Headers) {
-		return false
-	}
-	if len(rm.QueryParams) > 0 && !rm.matchQueryParams(req.Query) {
-		return false
-	}
-	return true
-}
-
-func (rm *Match) matchDomain(host string) bool {
-	host = strings.TrimSuffix(host, ".")
-	for _, domain := range rm.Domains {
-		domain = strings.TrimSuffix(domain, ".")
-		if domain == "*" {
-			return true
-		}
-		if strings.HasPrefix(domain, "*.") {
-			suffix := domain[1:]
-			if len(host) > len(suffix) && strings.EqualFold(host[len(host)-len(suffix):], suffix) {
-				return true
-			}
-			continue
-		}
-		if strings.EqualFold(host, domain) {
-			return true
-		}
-	}
-	return false
-}
-
-func (rm *Match) matchPath(path string) bool {
-	for i := range rm.Paths {
-		pm := &rm.Paths[i]
-		switch pm.Type {
-		case v1alpha1.PathMatchTypeExact:
-			if path == pm.Value {
-				return true
-			}
-		// An empty type means the value never went through API-server
-		// defaulting; follow the CRD's own default (Prefix) instead of
-		// falling off the switch and never matching. The string matchers
-		// below do the same with their Exact default.
-		case "", v1alpha1.PathMatchTypePrefix:
-			if strings.HasPrefix(path, pm.Value) {
-				return true
-			}
-		case v1alpha1.PathMatchTypeRegex:
-			// Re is non-nil by construction: compileRuleMatch rejects a
-			// pattern it cannot compile, so there is no nil case to fall
-			// through to.
-			if pm.Re.MatchString(path) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (rm *Match) matchMethod(method string) bool {
-	for _, m := range rm.Methods {
-		if strings.EqualFold(method, m) {
-			return true
-		}
-	}
-	return false
-}
-
-func (rm *Match) matchPort(port int32) bool {
-	if port == 0 {
-		return false
-	}
-	for _, p := range rm.Ports {
-		if p == port {
-			return true
-		}
-	}
-	return false
-}
-
-func (rm *Match) matchScheme(scheme string) bool {
-	for _, s := range rm.Schemes {
-		if strings.EqualFold(s, scheme) {
-			return true
-		}
-	}
-	return false
-}
-
-func (rm *Match) matchHeaders(reqHeaders httpreq.Headers) bool {
-	for i := range rm.Headers {
-		h := &rm.Headers[i]
-		values := reqHeaders[h.Name]
-		if len(values) == 0 || !h.matchValue(values[len(values)-1]) {
-			return false
-		}
-	}
-	return true
-}
-
-func (sm *stringMatcher) matchValue(val string) bool {
-	switch sm.Type {
-	case "", v1alpha1.StringMatchTypeExact:
-		return val == sm.Value
-	case v1alpha1.StringMatchTypePrefix:
-		return strings.HasPrefix(val, sm.Value)
-	case v1alpha1.StringMatchTypeRegex:
-		// Non-nil by construction — see matchPath.
-		return sm.Re.MatchString(val)
-	default:
-		return false
-	}
-}
-
-func (rm *Match) matchQueryParams(query url.Values) bool {
-	for i := range rm.QueryParams {
-		q := &rm.QueryParams[i]
-		vals, ok := query[q.Name]
-		if !ok || len(vals) == 0 {
-			return false
-		}
-		if !q.matchValue(vals[0]) {
-			return false
-		}
-	}
-	return true
-}
 
 // Rule holds pre-compiled match conditions for a single CRD rule.
 // Audits holds the rule-level audit entries compiled once at write time so the
@@ -287,18 +45,13 @@ func (rm *Match) matchQueryParams(query url.Values) bool {
 type Rule struct {
 	Name    string
 	Actions v1alpha1.SecurityRuleActions
-	Matches []Match
+	Matches policy.HTTPMatches
 	Audits  []*audit.Audit
 }
 
 // MatchesRequest returns true if the request matches ANY of this rule's conditions.
 func (cr *Rule) MatchesRequest(req *httpreq.HTTPRequest) bool {
-	for i := range cr.Matches {
-		if cr.Matches[i].Matches(req) {
-			return true
-		}
-	}
-	return false
+	return cr.MatchingIndex(req) >= 0
 }
 
 // MatchingIndex returns the zero-based index of the first match clause that
@@ -307,12 +60,7 @@ func (cr *Rule) MatchesRequest(req *httpreq.HTTPRequest) bool {
 // can attribute the decision (used by the audit stream logger to rebuild
 // MatchedCriteria without re-running the matcher).
 func (cr *Rule) MatchingIndex(req *httpreq.HTTPRequest) int {
-	for i := range cr.Matches {
-		if cr.Matches[i].Matches(req) {
-			return i
-		}
-	}
-	return -1
+	return cr.Matches.MatchingIndex(req)
 }
 
 // compileRules compiles all rules from a Profile spec into Rules. The first
@@ -328,18 +76,11 @@ func compileRules(rules []v1alpha1.SecurityRule) ([]Rule, error) {
 		if rule.Actions.TLS != nil {
 			continue
 		}
-		cr := Rule{
-			Name:    rule.Name,
-			Actions: rule.Actions,
+		matches, err := policy.CompileHTTPMatches(rule)
+		if err != nil {
+			return nil, err
 		}
-		for j, m := range rule.Match {
-			cm, err := compileRuleMatch(m)
-			if err != nil {
-				return nil, fmt.Errorf("rule %q match %d: %w", rule.Name, j, err)
-			}
-			cr.Matches = append(cr.Matches, cm)
-		}
-		compiled = append(compiled, cr)
+		compiled = append(compiled, Rule{Name: rule.Name, Actions: rule.Actions, Matches: matches})
 	}
 	return compiled, nil
 }

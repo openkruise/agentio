@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -417,5 +418,62 @@ func TestWorkloadScopeSharesOneInspection(t *testing.T) {
 	}
 	if reads.Load() != 1 {
 		t.Fatalf("got %d upstream reads", reads.Load())
+	}
+}
+
+func TestSimulationActionOrder(t *testing.T) {
+	const callout = `"httpCallout":{"provider":{"name":"scan"},"request":{}}`
+	const header = `"headerManipulation":{"set":[{"name":"x-tag","value":"static"}]}`
+	for _, tc := range []struct {
+		name    string
+		actions string
+		want    []string
+		outcome string
+	}{
+		{"bypass first", `"bypass":true,"block":{}`, []string{"bypass"}, "bypass"},
+		{"block before mutation", `"block":{},` + header, []string{"block"}, "blocked"},
+		{"static then callout", header + "," + callout, []string{"headermutation", "httpcallout"}, "runtime"},
+		{"dynamic before callout", strings.Replace(header, "static", "{{.Request.Host}}", 1) + "," + callout,
+			[]string{"headermutation"}, "runtime"},
+		{"disabled token", header + `,"tokenTransformation":{"disabled":true}`, []string{"headermutation"}, "matched"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `{"rules":[{"name":"check","match":[{"domains":["*"]}],"actions":{` + tc.actions + `}}]}`
+			view, err := prepareInspection(diagnosis.Snapshot{
+				Sandbox:  diagnosis.Sandbox{State: "published"},
+				Policies: []diagnosis.Resource{snapshotResource(t, "SecurityProfile", "test", "id", raw)},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := (simulationRequest{Method: "GET", URL: "https://example.test"}).httpRequest(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			trace := view.simulate(req, "")
+			if len(trace.Steps) != 1 || trace.Steps[0].Outcome != tc.outcome ||
+				!slices.Equal(trace.Steps[0].Actions, tc.want) {
+				t.Fatalf("unexpected actions: %+v", trace)
+			}
+		})
+	}
+}
+
+func TestSimulationRejectsInvalidPublishedProfile(t *testing.T) {
+	for _, raw := range []string{
+		`null`,
+		`{"rules":[{"name":"bad","match":[{"domains":["*"],"paths":[{"type":"Regex","value":"["}]}]}]}`,
+		`{"rules":[{"name":"bad","actions":{"httpCallout":{"request":{}}}}]}`,
+	} {
+		view, err := prepareInspection(diagnosis.Snapshot{
+			Sandbox:  diagnosis.Sandbox{State: "published"},
+			Policies: []diagnosis.Resource{snapshotResource(t, "SecurityProfile", "test", "id", raw)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := view.initialTrace("").Outcome; got != "invalidPublishedProfile" {
+			t.Errorf("invalid profile %s: got %s", raw, got)
+		}
 	}
 }

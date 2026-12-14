@@ -19,8 +19,8 @@ import (
 
 	"github.com/google/cel-go/cel"
 
-	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
+	"github.com/openkruise/agentio/pkg/httpreq"
 )
 
 // benchSink defeats dead-code elimination.

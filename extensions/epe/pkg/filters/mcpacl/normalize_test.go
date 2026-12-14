@@ -23,7 +23,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
-	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
+	"github.com/openkruise/agentio/pkg/httpreq"
 )
 
 const deniedCall = `{"jsonrpc":"2.0","id":"1","method":"tools/call","params":{"name":"denied-tool"}}`

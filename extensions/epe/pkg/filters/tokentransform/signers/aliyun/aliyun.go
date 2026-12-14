@@ -26,9 +26,9 @@ import (
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform"
-	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform/signers/aliyun/sign"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
 	"github.com/openkruise/agentio/extensions/epe/pkg/logging"
+	"github.com/openkruise/agentio/pkg/aliyun/sign"
 )
 
 func init() { tokentransform.RegisterSigner(tokentransform.TypeAliyunSTS, New()) }

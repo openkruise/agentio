@@ -24,8 +24,8 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/eval"
-	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
+	"github.com/openkruise/agentio/pkg/httpreq"
 )
 
 func TestRenderParamsValueAndTemplate(t *testing.T) {

@@ -15,27 +15,25 @@
 package admin
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
-	"sync"
 
-	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
-	extproc "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	agents "github.com/openkruise/agents-api/agents/v1alpha1"
 	"golang.org/x/net/http/httpguts"
+	"google.golang.org/protobuf/proto"
 
 	security "github.com/openkruise/agentio/api/security/v1"
-	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
-	"github.com/openkruise/agentio/extensions/epe/pkg/extproc/attributes"
-	"github.com/openkruise/agentio/extensions/epe/pkg/filters/block"
-	"github.com/openkruise/agentio/extensions/epe/pkg/filters/bypass"
-	"github.com/openkruise/agentio/extensions/epe/pkg/filters/headermutation"
-	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
-	"github.com/openkruise/agentio/extensions/epe/pkg/policy/securityprofile"
-	"github.com/openkruise/agentio/extensions/epe/pkg/wiring"
 	"github.com/openkruise/agentio/pkg/diagnosis"
+	"github.com/openkruise/agentio/pkg/httpreq"
+	"github.com/openkruise/agentio/pkg/model"
+	"github.com/openkruise/agentio/pkg/policy"
+	"github.com/openkruise/agentio/pkg/validation"
 )
 
 type simulationRequest struct {
@@ -56,22 +54,26 @@ func (s simulationRequest) httpRequest(ctx context.Context) (httpreq.HTTPRequest
 	if !httpguts.ValidHeaderFieldName(s.Method) || strings.EqualFold(s.Method, "CONNECT") {
 		return httpreq.HTTPRequest{}, fmt.Errorf("expected an HTTP method for a post-TLS HTTP request")
 	}
-	values := map[string]string{":method": s.Method, ":authority": u.Host, ":scheme": u.Scheme, ":path": u.RequestURI()}
+	headers := httpreq.Headers{
+		":method":    {s.Method},
+		":authority": {u.Host},
+		":scheme":    {u.Scheme},
+		":path":      {u.RequestURI()},
+	}
 	for name, value := range s.Headers {
 		key := strings.ToLower(name)
 		if !httpguts.ValidHeaderFieldName(key) || !httpguts.ValidHeaderFieldValue(value) {
 			return httpreq.HTTPRequest{}, fmt.Errorf("invalid HTTP header")
 		}
-		if _, ok := values[key]; ok {
+		if _, ok := headers[key]; ok {
 			return httpreq.HTTPRequest{}, fmt.Errorf("duplicate header %q", key)
 		}
-		values[key] = value
+		headers[key] = []string{value}
 	}
-	headers := new(core.HeaderMap)
-	for key, value := range values {
-		headers.Headers = append(headers.Headers, &core.HeaderValue{Key: key, RawValue: []byte(value)})
+	request, err := httpreq.Parse(headers)
+	if err != nil {
+		slog.DebugContext(ctx, "using partial query for request simulation", "error", err)
 	}
-	_, request := attributes.Extract(ctx, &extproc.HttpHeaders{Headers: headers}, nil)
 	if s.Destination != "" {
 		addr, err := netip.ParseAddrPort(s.Destination)
 		if err != nil || addr.Port() == 0 {
@@ -97,50 +99,93 @@ type httpTrace struct {
 	Steps   []traceStep `json:"steps"`
 }
 
-var inspectionFilters = sync.OnceValues(wiring.BuildValidationFilters)
-
-// Compile once when the admin opens a publication. The resulting rules are read-only.
-func (p *inspection) prepareMatchers(raw []*security.SecurityProfile) error {
-	if p.report.State != "published" {
-		return nil
-	}
-	regs, err := inspectionFilters()
-	if err != nil {
-		return err
-	}
-	p.filters = regs
-	p.profiles = make([]*securityprofile.Profile, len(raw))
-	p.issues = make([]string, len(raw))
-	for i, ref := range p.report.Policies {
-		if ref.Kind != "Sandbox" && !strings.HasSuffix(ref.Kind, "SecurityProfile") {
-			continue
-		}
-		if !ref.Available {
-			p.issues[i] = "missingReference"
-		} else {
-			uid := ""
-			if ref.Kind == "Sandbox" {
-				uid = ref.SandboxUID
-				if uid == "" {
-					uid = p.report.UID
-				}
-			}
-			profile, err := securityprofile.FromXDS(raw[i], uid, regs)
-			if err == nil {
-				p.profiles[i] = profile
-				continue
-			}
-			p.issues[i] = "invalidPublishedProfile"
-		}
-	}
-	return nil
-}
-
 type inspection struct {
 	report   sandboxReport
-	profiles []*securityprofile.Profile
-	filters  []filter.Registration
-	issues   []string
+	profiles []*simulationProfile
+}
+
+type simulationProfile struct {
+	rules []simulationRule
+	tcp   bool
+	issue string
+}
+
+type simulationRule struct {
+	name    string
+	matches policy.HTTPMatches
+	actions []string
+	outcome string
+	status  int
+}
+
+// Compile once, before the display copy is redacted. Keep only the matching
+// criteria and the static outcome, never the original action payloads.
+func compileSimulation(src *security.SecurityProfile, spec agents.SecurityProfileSpec) *simulationProfile {
+	profile := model.SecurityProfile{
+		Name:      src.Name,
+		Namespace: src.Namespace,
+		Global:    src.Namespace == "",
+		Spec:      spec,
+	}
+	if src.Name == "" || len(validation.ValidateSecurityProfile(profile)) > 0 ||
+		policy.NormalizeTCPPolicy(proto.CloneOf(src.TcpPolicy)) != nil {
+		return &simulationProfile{issue: "invalidPublishedProfile"}
+	}
+	result := &simulationProfile{tcp: len(src.TcpPolicy.GetRules()) > 0}
+	for _, raw := range spec.Rules {
+		if raw.Actions.TLS != nil {
+			continue
+		}
+		matches, err := policy.CompileHTTPMatches(raw)
+		if err != nil {
+			return &simulationProfile{issue: "invalidPublishedProfile"}
+		}
+		rule := simulationRule{name: raw.Name, matches: matches}
+		rule.project(raw.Actions)
+		result.rules = append(result.rules, rule)
+	}
+	return result
+}
+
+// Follow the published action order. Stop at the first terminal action or
+// one that depends on runtime data, without loading executable filters.
+func (r *simulationRule) project(a agents.SecurityRuleActions) {
+	r.outcome = "runtime"
+	switch {
+	case a.Bypass:
+		r.actions = []string{"bypass"}
+		r.outcome = "bypass"
+		return
+	case a.Block != nil:
+		r.actions = []string{"block"}
+		r.outcome = "blocked"
+		r.status = cmp.Or(int(a.Block.StatusCode), http.StatusForbidden)
+		return
+	case a.MCPToolPolicy != nil:
+		r.actions = []string{"mcpacl"}
+		return
+	}
+	if h := a.HeaderManipulation; h != nil {
+		r.actions = append(r.actions, "headermutation")
+		for _, header := range h.Set {
+			if strings.Contains(header.Value, "{{") || strings.Contains(header.Value, "<no value>") ||
+				!httpguts.ValidHeaderFieldValue(header.Value) {
+				return
+			}
+		}
+	}
+	switch token := a.TokenTransformation; {
+	case a.HTTPCallout != nil:
+		r.actions = append(r.actions, "httpcallout")
+	case token != nil && !token.Disabled:
+		if token.Type == agents.TokenTransformationTypeOAuth2 {
+			r.actions = append(r.actions, "oauth2")
+		} else {
+			r.actions = append(r.actions, "tokentransform")
+		}
+	default:
+		r.outcome = "matched"
+	}
 }
 
 type sandboxReport struct {
@@ -159,14 +204,15 @@ func (p *inspection) initialTrace(sandboxUID string) httpTrace {
 		if scope := p.report.Policies[i].SandboxUID; scope != "" && scope != sandboxUID {
 			continue
 		}
-		if issue := p.issues[i]; issue != "" {
+		if profile == nil {
+			continue
+		}
+		if issue := profile.issue; issue != "" {
 			trace.Outcome = issue
 			trace.Steps = append(trace.Steps, traceStep{Policy: i, Outcome: issue})
 			return trace
 		}
-		if profile != nil {
-			trace.Outcome = "destinationAuthorization"
-		}
+		trace.Outcome = "destinationAuthorization"
 	}
 	return trace
 }
@@ -181,9 +227,9 @@ func (p *inspection) simulate(req httpreq.HTTPRequest, sandboxUID string) httpTr
 		if scope := p.report.Policies[i].SandboxUID; profile == nil || (scope != "" && scope != sandboxUID) {
 			continue
 		}
-		for j, rule := range profile.Rules {
-			step := traceStep{Policy: i, Rule: rule.Name, Outcome: "notMatched"}
-			match := rule.MatchingIndex(&req)
+		for _, rule := range profile.rules {
+			step := traceStep{Policy: i, Rule: rule.name, Outcome: "notMatched"}
+			match := rule.matches.MatchingIndex(&req)
 			if match >= 0 {
 				step.Match = &match
 			}
@@ -194,11 +240,14 @@ func (p *inspection) simulate(req httpreq.HTTPRequest, sandboxUID string) httpTr
 			case trace.Outcome == "runtime":
 				step.Outcome = "conditional"
 			default:
-				trace.projectRule(&step, profile.Projections[j], p.filters, rule)
+				step.Outcome, step.Actions = rule.outcome, rule.actions
+				if rule.outcome != "matched" {
+					trace.Outcome, trace.Status = rule.outcome, rule.status
+				}
 			}
 			trace.Steps = append(trace.Steps, step)
 		}
-		if len(profile.TCPPolicy.GetRules()) > 0 {
+		if profile.tcp {
 			// EPE interleaves destination checkpoints with profile actions.
 			step := traceStep{Policy: i, Rule: "tcpRules", TCP: true, Outcome: "runtime"}
 			switch trace.Outcome {
@@ -213,44 +262,4 @@ func (p *inspection) simulate(req httpreq.HTTPRequest, sandboxUID string) httpTr
 		}
 	}
 	return trace
-}
-
-func (t *httpTrace) projectRule(
-	step *traceStep,
-	projection securityprofile.RuleProjection,
-	regs []filter.Registration,
-	rule securityprofile.Rule,
-) {
-	step.Outcome = "matched"
-	for j, cfg := range projection.Cfgs {
-		if cfg == nil {
-			continue
-		}
-		name := regs[j].Name
-		step.Actions = append(step.Actions, name)
-		switch name {
-		case bypass.FilterName:
-			step.Outcome = "bypass"
-		case block.FilterName:
-			step.Outcome = "blocked"
-			t.Status = cfg.(block.Config).ReplyStatus()
-		case headermutation.FilterName:
-			dynamic := false
-			for _, h := range rule.Actions.HeaderManipulation.Set {
-				if strings.Contains(h.Value, "{{") || strings.Contains(h.Value, "<no value>") ||
-					!httpguts.ValidHeaderFieldValue(h.Value) {
-					dynamic = true
-					break
-				}
-			}
-			if !dynamic {
-				continue
-			}
-			step.Outcome = "runtime"
-		default:
-			step.Outcome = "runtime"
-		}
-		t.Outcome = step.Outcome
-		return
-	}
 }

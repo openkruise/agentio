@@ -21,7 +21,7 @@ import (
 	"testing"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
-	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
+	"github.com/openkruise/agentio/pkg/httpreq"
 )
 
 func TestParseHTTPRequest(t *testing.T) {
@@ -65,7 +65,7 @@ func TestSplitHostPort(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.in, func(t *testing.T) {
-			gotHost, gotPort := splitHostPort(tc.in)
+			gotHost, gotPort := httpreq.SplitHostPort(tc.in)
 			if gotHost != tc.wantHost || gotPort != tc.wantPort {
 				t.Errorf("splitHostPort(%q) = (%q,%d), want (%q,%d)",
 					tc.in, gotHost, gotPort, tc.wantHost, tc.wantPort)
@@ -88,7 +88,11 @@ func TestSplitPathAndQuery(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.in, func(t *testing.T) {
-			p, q := splitPathAndQuery(tc.in)
+			req, err := httpreq.Parse(httpreq.Headers{":path": {tc.in}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, q := req.Path, req.RawQuery
 			if p != tc.wantPath || q != tc.wantQuery {
 				t.Errorf("splitPathAndQuery(%q) = (%q,%q), want (%q,%q)",
 					tc.in, p, q, tc.wantPath, tc.wantQuery)
@@ -231,7 +235,7 @@ func TestInferPortFromScheme(t *testing.T) {
 		"":      0,
 	}
 	for in, want := range tests {
-		if got := inferPortFromScheme(in); got != want {
+		if got := httpreq.InferPortFromScheme(in); got != want {
 			t.Errorf("inferPortFromScheme(%q) = %d, want %d", in, got, want)
 		}
 	}

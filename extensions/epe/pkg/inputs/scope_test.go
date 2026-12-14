@@ -21,8 +21,8 @@ import (
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/audit"
 	"github.com/openkruise/agentio/extensions/epe/pkg/eval"
-	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
+	"github.com/openkruise/agentio/pkg/httpreq"
 )
 
 // TestScopeRendersTemplatePaths pins the documented text/template paths against

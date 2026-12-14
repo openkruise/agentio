@@ -16,8 +16,8 @@ package inputs
 import (
 	"testing"
 
-	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
+	"github.com/openkruise/agentio/pkg/httpreq"
 )
 
 func TestWorkloadFromSubjectWithoutWorkload(t *testing.T) {

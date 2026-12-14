@@ -35,7 +35,7 @@ import (
 	typedcore "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 
-	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform/signers/aliyun/sign"
+	"github.com/openkruise/agentio/pkg/aliyun/sign"
 )
 
 // ObservationOptions selects independent, opt-in workbench data sources.

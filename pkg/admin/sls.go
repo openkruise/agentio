@@ -27,7 +27,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
-	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform/signers/aliyun/sign"
+	"github.com/openkruise/agentio/pkg/aliyun/sign"
 )
 
 type slsLogs struct {

@@ -105,7 +105,6 @@ extensions/epe/
 │   │                        # chain and loggers; hosts the arch guard tests.
 │   ├── eval/                # CEL/template evaluation.
 │   ├── inputs/              # Shared request evaluation scope.
-│   ├── httpreq/             # Neutral HTTP request tuple.
 │   ├── audit/               # Audit routing and CEL conditions, plus the shared
 │   │   │                    # bounded async delivery primitive.
 │   │   ├── accesslog/       # Per-request audit log entries.
@@ -124,6 +123,10 @@ extensions/epe/
 │       └── securityprofile/ # SecurityProfile YAML fixtures and full-chain scenarios.
 └── docker/                  # Runtime container image definition.
 ```
+
+EPE and the admin workbench share request parsing in [pkg/httpreq](../../pkg/httpreq),
+HTTP matching in [pkg/policy](../../pkg/policy) and Aliyun signing in
+[pkg/aliyun/sign](../../pkg/aliyun/sign). EPE owns filter registration and execution.
 
 ## Build and test
 

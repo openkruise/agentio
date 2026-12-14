@@ -11,25 +11,19 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-// Package sign implements signature recomputation for intercepted
-// Aliyun-SDK egress requests. Each supported signature version (V3,
-// V1-RPC, V1-ROA, OSS V4, SLS V1/V4) lives in its own file and is dispatched through
-// a single Signer.Resign entry point.
+
+// Package sign signs new SLS requests and re-signs intercepted Aliyun SDK requests.
 package sign
 
-// Triplet is the Aliyun STS credential set required to (re)sign a request.
-// AccessKeySecret participates in HMAC; the other two travel in headers
-// (or query, for V1 RPC) and in the canonical request.
+// Triplet holds Aliyun credentials. SLS queries with long-term keys omit SecurityToken.
 type Triplet struct {
 	AccessKeyID     string
 	AccessKeySecret string
 	SecurityToken   string
 }
 
-// RequestSnapshot is the subset of HTTP request data Resign needs.
-// Headers keys are lower-cased (Envoy convention). Body is populated
-// only for signature versions that consume the request body
-// (currently V1-RPC POST with application/x-www-form-urlencoded).
+// RequestSnapshot carries the request fields used to compute a signature.
+// Body is required for schemes that hash or sign the request payload.
 type RequestSnapshot struct {
 	Method   string
 	Scheme   string

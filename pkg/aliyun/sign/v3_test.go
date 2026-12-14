@@ -273,7 +273,10 @@ func signedHeadersOf(t *testing.T, authorization string) []string {
 // same way, so signing the raw wire path diverges for any path carrying those
 // characters.
 func TestV3CanonicalURI_MatchesReferenceNormalization(t *testing.T) {
-	tests := []struct{ in, want string }{
+	tests := []struct {
+		in   string
+		want string
+	}{
 		{"/", "/"},
 		{"/clusters/c-abc", "/clusters/c-abc"},
 		{"/foo+bar", "/foo%20bar"},

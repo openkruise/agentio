@@ -234,7 +234,7 @@ func TestSignatureVersion_String(t *testing.T) {
 }
 
 // Compare the initial signature with the aliyun-log-go-sdk POST fixture in
-// the parent package's TestSignResignsSLSV4.
+// the EPE Aliyun signer's TestSignResignsSLSV4.
 func TestSLSV4Query(t *testing.T) {
 	req := RequestSnapshot{
 		Method: "POST",

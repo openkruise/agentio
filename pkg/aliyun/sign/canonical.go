@@ -104,7 +104,10 @@ func hostOf(req *RequestSnapshot) string {
 // sorted, terminated by "\n". signedHeadersList is the same set as a
 // semicolon-joined string.
 func canonicalHeaders(req *RequestSnapshot, predicate func(name string) bool) (string, string) {
-	type kv struct{ k, v string }
+	type kv struct {
+		k string
+		v string
+	}
 	var pairs []kv
 	sawHost := false
 	for name, val := range req.Headers {

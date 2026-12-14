@@ -445,7 +445,9 @@ func TestSignOSSV4_Oss2GoldenAdditionalHeaders(t *testing.T) {
 			declared: "Range;If-Match",
 			method:   "PUT",
 			extra: map[string]string{
-				"range": "bytes=0-99", "if-match": `"etag123"`, "content-type": "text/plain",
+				"range":        "bytes=0-99",
+				"if-match":     `"etag123"`,
+				"content-type": "text/plain",
 			},
 			wantSig:     "8d59e6d6329b04dac6b9777bf9014e0c8bd1e7a3ba8b44ddcbbbd5fb2ed51073",
 			wantSegment: "if-match;range",

@@ -13,7 +13,7 @@
 // limitations under the License.
 package filter
 
-import "github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
+import "github.com/openkruise/agentio/pkg/httpreq"
 
 // Body is the complete buffered view of one direction's body; both
 // OnRequestBody and OnResponseBody receive it.
