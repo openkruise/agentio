@@ -37,6 +37,9 @@ const (
 // Unit is the neutral execution rule shared with the request policy snapshot.
 type Unit = filter.Unit
 
+// DestinationAuthorization identifies an ordered authorization checkpoint in the audit log.
+const DestinationAuthorization = "destination_authorization"
+
 // Engine evaluates rules in policy order and actions in registration order.
 // It records every invocation and unit action into Stream.Info when the
 // caller attached one.
@@ -213,6 +216,8 @@ type RequestHeadersResult struct {
 	// Route is the folded request routing change. The result owns its nested
 	// values; modifying it cannot change filter data or a continuation.
 	Route *filter.RouteMutation
+	// AuthorizationPin is true when a checkpoint supplied the target without a preceding route override.
+	AuthorizationPin bool
 	// Body: nil = unchanged; non-nil (including empty) = replace, the same
 	// sentinel as filter.Mutation.Body. The last executed action to set one
 	// wins.
@@ -337,19 +342,22 @@ func (e *Engine) EvalRequestHeaders(
 		err = routeErr
 	}
 	res := &RequestHeadersResult{
-		Disposition:   reduced.disposition,
-		Reply:         reduced.reply,
-		HeaderOps:     reduced.headerOps,
-		Route:         reduced.route,
-		Body:          reduced.body,
-		ResponseScope: walk.scope,
-		bodyFilters:   walk.bodyFilters,
-		units:         units,
-		pending:       walk.pending,
+		Disposition:      reduced.disposition,
+		Reply:            reduced.reply,
+		HeaderOps:        reduced.headerOps,
+		Route:            reduced.route,
+		AuthorizationPin: walk.authorizationPin,
+		Body:             reduced.body,
+		ResponseScope:    walk.scope,
+		bodyFilters:      walk.bodyFilters,
+		units:            units,
+		pending:          walk.pending,
 	}
 	if err == nil && o.body != nil && res.NeedsBody() {
 		br, bodyErr := e.EvalRequestBody(ctx, st, res, *o.body)
-		return br.HeadersResult(), bodyErr
+		completed := br.HeadersResult()
+		completed.AuthorizationPin = res.AuthorizationPin
+		return completed, bodyErr
 	}
 	return res, err
 }
@@ -400,11 +408,12 @@ type requestBodyInvocation struct {
 
 type requestWalk struct {
 	actionWalk
-	scope       ResponseScope
-	bodyFilters []requestBodyInvocation
-	view        *filter.Stream
-	viewed      int
-	route       *filter.RouteMutation
+	scope            ResponseScope
+	bodyFilters      []requestBodyInvocation
+	view             *filter.Stream
+	viewed           int
+	route            *filter.RouteMutation
+	authorizationPin bool
 }
 
 type responseWalk struct {
@@ -528,12 +537,14 @@ func (e *Engine) walkRequest(ctx context.Context, st *filter.Stream, units []Uni
 			p := pair{
 				at:   evalCursor{unit: u},
 				unit: units[u],
-				reg:  filter.Registration{Name: "destination_authorization"},
+				reg:  filter.Registration{Name: DestinationAuthorization},
 			}
 			if err := walk.apply(p, act); err != nil {
 				return walk, err
 			}
 			if walk.halted() {
+				walk.authorizationPin = act.Kind() == filter.KindBypass &&
+					(reduced.route == nil || reduced.route.Upstream == nil)
 				return walk, nil
 			}
 		}
@@ -605,7 +616,11 @@ func (w *actionWalk) apply(p pair, act filter.Action) error {
 		w.reply, _ = act.Reply()
 		w.disposition = DispositionBlocked
 		w.pending = nil
-		w.record(p, filter.ActionBlock)
+		if act.HandledFailure() {
+			w.record(p, filter.ActionErrorClosed)
+		} else {
+			w.record(p, filter.ActionBlock)
+		}
 		return nil
 	case filter.KindBypass:
 		w.pending = append(w.pending, act.Mutations()...)
@@ -613,6 +628,9 @@ func (w *actionWalk) apply(p pair, act filter.Action) error {
 		w.record(p, filter.ActionBypass)
 		return nil
 	case filter.KindContinue:
+		if act.HandledFailure() {
+			w.record(p, filter.ActionContinueOnError)
+		}
 		if len(act.Mutations()) > 0 {
 			w.pending = append(w.pending, act.Mutations()...)
 			w.record(p, filter.ActionMutate)

@@ -312,7 +312,7 @@ For the fields in each message, see the [HTTPCallout API reference](httpcallout-
 - Headers and text/JSON body leaves are Go templates. JSON bodies preserve non-string values and render string leaves.
 - Audit is asynchronous and fires after stream resolution. Template/evaluation failures drop that event; audit never changes the request verdict or upstream response.
 
-Audit CEL sees `result` and `response.status` in addition to the request context. It may send selected request, input, and match information to the webhook, so treat its endpoint as a data-disclosure boundary.
+Audit CEL sees `result` and `reasons` in addition to the request context. For example, `"filter_failed_open" in reasons` matches a failed transformation that left the request unchanged. See [outcome reasons](../design/epe-audit-delivery.md#outcome-reasons) for the complete list. Audit may send selected request, input, and match information to the webhook, so treat its endpoint as a data-disclosure boundary.
 
 ## Inputs and credential references
 
@@ -350,7 +350,7 @@ Audit conditions and provider parameter values compile in separate CEL environme
 | `rule` | `map<string, string>` | `name`. |
 | `inputs` | `map<string, dyn>` | Named inline/ConfigMap inputs; nil when none are configured. Any read fails when the profile's inputs are unavailable. |
 | `result` | string | Audit only: final disposition. A provider parameter that references it is rejected during compilation. |
-| `response` | `map<string, dyn>` | Audit only: `status` (int; `0` if no response observed). |
+| `reasons` | `list<string>` | Audit only. Reason codes for the final stream result. |
 
 Audit `when` expressions must return `bool`; an empty `when` is true. Provider `parameters[].cel` may return any JSON-compatible value other than null.
 
@@ -383,7 +383,7 @@ String helpers take the input last for pipelines, for example `{{ .Token | trimP
 | Token transformation `apiKey.value.template` | `.Token`, `.Header.Name`, `.Header.Value`, `.Request`, `.Pod`, `.Profile`, `.Rule`, and lazy `.Inputs`. `.Pod` has `Name`, `Namespace`, `IP`, `Labels`, and `Label key`. |
 | Legacy token transformation `apiKey.valueTemplate` | The same context as `apiKey.value.template`; EPE normalizes the legacy single-header form to the same internal rule. |
 | Credential-provider parameter `template` | `.Request`, `.Pod`, `.Profile`, `.Rule`, `.Inputs`. `.Request` has `Host`, `Port`, `Path`, `Scheme`, `Method`, `Query`, `Header name`, and `QueryParam name`. |
-| Audit webhook URL, headers, and body | The shared roots above plus `.Result`, `.Response.Status`, and `.MatchedCriteria`/`.Matched`. Matched fields are populated only when the corresponding rule match constrained them. |
+| Audit webhook URL, headers, and body | The shared roots above plus `.Result`, `.Reasons`, and `.MatchedCriteria`/`.Matched`. Use `{{ join "," .Reasons }}` for comma-separated codes. Matched fields are populated only when the corresponding rule match constrained them. |
 
 Use lower-risk data in audit and provider templates. Rendered values can be transmitted to external providers/webhooks, and the `json` helper serializes its argument rather than redacting it.
 
