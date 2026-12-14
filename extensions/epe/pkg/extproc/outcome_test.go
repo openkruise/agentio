@@ -174,12 +174,12 @@ func TestClassifyResponse(t *testing.T) {
 					},
 				},
 			},
-			messageEffect{blockReason: "policy_blocked"},
+			messageEffect{blocked: true},
 		},
 		{
 			"immediate response with reason",
 			immediateFromReply(filter.Reply{Status: 403, Details: "epe_egress_denied"}),
-			messageEffect{blockReason: "epe_egress_denied"},
+			messageEffect{blocked: true, responseCodeDetails: "epe_egress_denied"},
 		},
 		{
 			"request trailers ack",
@@ -229,7 +229,7 @@ func TestClassifyResponse_ModeOverrideOnlyIsNotAMutation(t *testing.T) {
 func TestMessageEffect_ObserveKeepsStrongest(t *testing.T) {
 	none := messageEffect{}
 	mutated := messageEffect{mutationReasons: []string{"request_headers_modified"}}
-	blocked := messageEffect{blockReason: "policy_blocked"}
+	blocked := messageEffect{blocked: true}
 	tests := []struct {
 		name  string
 		start messageEffect
@@ -262,9 +262,14 @@ func TestMessageEffect_ObserveKeepsStrongest(t *testing.T) {
 func TestDeriveOutcome(t *testing.T) {
 	none := messageEffect{}
 	mutated := messageEffect{mutationReasons: []string{"request_headers_modified"}}
-	blocked := messageEffect{blockReason: "policy_blocked"}
+	blocked := messageEffect{blocked: true}
 	matched := []filter.UnitRecord{{}}
 	bypassed := []filter.UnitRecord{{FilterActions: []filter.UnitAction{{Kind: filter.ActionBypass}}}}
+	failedOpen := []filter.UnitRecord{{FilterActions: []filter.UnitAction{{Kind: filter.ActionErrorOpen}}}}
+	continued := []filter.UnitRecord{{FilterActions: []filter.UnitAction{{Kind: filter.ActionContinueOnError}}}}
+	bodyFailure := []filter.UnitRecord{{FilterActions: []filter.UnitAction{
+		{Kind: filter.ActionNeedBody}, {Kind: filter.ActionContinueOnError},
+	}}}
 	tests := []struct {
 		name          string
 		effect        messageEffect
@@ -276,6 +281,26 @@ func TestDeriveOutcome(t *testing.T) {
 		{"no units, nothing sent", none, "", nil, filter.DispositionPassthrough, "no_rule_matched"},
 		{"units matched, nothing modified", none, "", matched, filter.DispositionBypassed, "matched_without_mutation"},
 		{"explicit bypass", none, "", bypassed, filter.DispositionBypassed, "explicit_bypass"},
+		{"fail open", none, "", failedOpen, filter.DispositionBypassed, "filter_failed_open"},
+		{"filter continued on error", none, "", continued, filter.DispositionPassthrough, "filter_failed_open"},
+		{"body callback continued on error", none, "", bodyFailure, filter.DispositionBypassed, "filter_failed_open"},
+		{"block after failed continue", blocked, "", continued, filter.DispositionBlocked, "policy_blocked"},
+		{
+			"mutation after failed continue",
+			mutated,
+			"",
+			continued,
+			filter.DispositionMutated,
+			"request_headers_modified",
+		},
+		{
+			"mutation wins over fail open",
+			mutated,
+			"",
+			failedOpen,
+			filter.DispositionMutated,
+			"request_headers_modified",
+		},
 		{"mutation wins over bypass", mutated, "", bypassed, filter.DispositionMutated, "request_headers_modified"},
 		{"block wins over matching", blocked, "", matched, filter.DispositionBlocked, "policy_blocked"},
 		{
@@ -287,8 +312,6 @@ func TestDeriveOutcome(t *testing.T) {
 			"ext_proc_send_failed",
 		},
 		{"error with nothing sent", none, "stream_interrupted", nil, filter.DispositionError, "stream_interrupted"},
-		// Unreachable in practice (a block requires a matched unit) but the
-		// function must be total, and blocked outranks the unit count.
 		{"block without matched units", blocked, "", nil, filter.DispositionBlocked, "policy_blocked"},
 		// A mutation with no matched unit would mean EPE modified a message no
 		// policy selected. Report the modification rather than hiding it.
@@ -296,7 +319,7 @@ func TestDeriveOutcome(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, reasons := deriveOutcome(tc.effect, tc.failureReason, tc.matched)
+			got, reasons := deriveOutcome(tc.effect, tc.failureReason, tc.matched, nil)
 			if got != tc.want {
 				t.Errorf("deriveOutcome() = %q, want %q", got, tc.want)
 			}
@@ -304,5 +327,34 @@ func TestDeriveOutcome(t *testing.T) {
 				t.Errorf("deriveOutcome() reasons = %v, want [%s]", reasons, tc.wantReason)
 			}
 		})
+	}
+}
+
+func TestBypassAfterFailOpen(t *testing.T) {
+	matched := []filter.UnitRecord{
+		{FilterActions: []filter.UnitAction{{Kind: filter.ActionErrorOpen}, {Kind: filter.ActionContinueOnError}}},
+		{FilterActions: []filter.UnitAction{{Kind: filter.ActionBypass}}},
+	}
+	got, reasons := deriveOutcome(messageEffect{}, "", matched, nil)
+	if got != filter.DispositionBypassed || !slices.Equal(reasons, []string{"filter_failed_open", "explicit_bypass"}) {
+		t.Fatalf("outcome = %s, reasons = %v", got, reasons)
+	}
+}
+
+func TestLocalReplyReasons(t *testing.T) {
+	for _, tc := range []struct{ filter, details, want string }{
+		{"httpcallout", "", "http_callout_responded"},
+		{"httpcallout", "epe_egress_denied", "http_callout_responded"},
+		{"other", "arbitrary note", "policy_blocked"},
+		{"destination_authorization", "epe_egress_denied", "egress_denied"},
+	} {
+		matched := []filter.UnitRecord{
+			{FilterActions: []filter.UnitAction{{Kind: filter.ActionBlock, Filter: tc.filter}}},
+		}
+		resp := immediateFromReply(filter.Reply{Status: 403, Details: tc.details})
+		got, reasons := deriveOutcome(classifyResponse(resp, false), "", matched, nil)
+		if got != filter.DispositionBlocked || !slices.Equal(reasons, []string{tc.want}) {
+			t.Errorf("%+v: outcome = %s, reasons = %v", tc, got, reasons)
+		}
 	}
 }

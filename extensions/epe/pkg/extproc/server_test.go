@@ -183,13 +183,13 @@ func TestFinishStream_OutcomeIsDerivedFromSentResponses(t *testing.T) {
 		},
 		{
 			name:    "an immediate response was sent",
-			effect:  messageEffect{blockReason: "policy_blocked"},
+			effect:  messageEffect{blocked: true},
 			matched: []filter.UnitRecord{{ID: filter.UnitID{Name: "r1"}}},
 			want:    "blocked",
 		},
 		{
 			name:    "an error outranks a block",
-			effect:  messageEffect{blockReason: "policy_blocked"},
+			effect:  messageEffect{blocked: true},
 			matched: []filter.UnitRecord{{ID: filter.UnitID{Name: "r1"}}},
 			err:     errors.New("send failed"),
 			want:    "error",
@@ -220,7 +220,7 @@ func TestFinishStream_OutcomeIsDerivedFromSentResponses(t *testing.T) {
 func TestFinishStream_StreamErrorDoesNotEraseTheFilterReason(t *testing.T) {
 	state := newStreamState()
 	state.lifecycle = lifecycleActive
-	state.effect = messageEffect{blockReason: "epe_request_headers_failed_closed"}
+	state.effect = messageEffect{blocked: true, responseCodeDetails: "epe_request_headers_failed_closed"}
 	state.stream.Info.Matched = []filter.UnitRecord{{ID: filter.UnitID{Name: "r1"}}}
 	state.stream.Info.Error = "authz: upstream unreachable"
 

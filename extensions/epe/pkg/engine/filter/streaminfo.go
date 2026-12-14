@@ -103,6 +103,8 @@ type StreamInfo struct {
 	// The ext_proc layer sets the outcome and its reasons at stream end.
 	Outcome        Disposition
 	OutcomeReasons []string
+	// ResponseCodeDetails preserves the local reply's original Envoy detail.
+	ResponseCodeDetails string
 	// Error records the failure that resolved the stream, when one did.
 	Error string
 }
@@ -130,10 +132,8 @@ const (
 	ActionBlock  UnitActionKind = "block"
 	ActionBypass UnitActionKind = "bypass"
 	ActionMutate UnitActionKind = "mutate"
-	// ActionErrorClosed is a block the filter did not choose: it errored and the
-	// rule's FailClosed policy answered for it. Distinct from ActionBlock
-	// because "the policy denied this" and "the enforcement path broke and we
-	// denied to be safe" call for different responses from an operator.
+	// ActionErrorClosed records a failure that produced a local reply, whether
+	// the filter or the engine supplied the reply.
 	ActionErrorClosed UnitActionKind = "error-closed"
 	// ActionNeedBody is a promise, not an act: the filter asked for a body and
 	// deferred its verdict. It only reaches the audit when the promise went
@@ -142,6 +142,9 @@ const (
 	// ActionErrorOpen is a filter that errored where the rule's FailOpen policy
 	// admitted the request anyway — so the rule was not enforced.
 	ActionErrorOpen UnitActionKind = "error-open"
+	// ActionContinueOnError preserves the passthrough semantics of a filter
+	// that handled its own failure and continued without a mutation.
+	ActionContinueOnError UnitActionKind = "continue-on-error"
 )
 
 // RecordUnitAction appends one action to the unit's record, creating it on first

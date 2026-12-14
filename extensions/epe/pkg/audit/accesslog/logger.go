@@ -57,18 +57,19 @@ const DefaultBufferSize = 4096
 // A filter that ran and simply allowed the request records nothing in either.
 // Units counts matched policy units (rules), not profiles.
 type Entry struct {
-	RequestID     string
-	Workload      types.NamespacedName
-	Method        string
-	Host          string
-	Path          string
-	Units         int
-	Outcome       string
-	Reasons       []string
-	Actions       []string
-	Skipped       []string
-	Error         string
-	Authorization *filter.AuthorizationDecision
+	RequestID           string
+	Workload            types.NamespacedName
+	Method              string
+	Host                string
+	Path                string
+	Units               int
+	Outcome             string
+	Reasons             []string
+	ResponseCodeDetails string
+	Actions             []string
+	Skipped             []string
+	Error               string
+	Authorization       *filter.AuthorizationDecision
 }
 
 // Logger is the contract the request handler invokes once per request via
@@ -148,6 +149,9 @@ func (l *BufferedLogger) emit(e Entry) {
 	}
 	if len(e.Reasons) > 0 {
 		kvs = append(kvs, "reasons", e.Reasons)
+	}
+	if e.ResponseCodeDetails != "" {
+		kvs = append(kvs, "responseCodeDetails", e.ResponseCodeDetails)
 	}
 	if len(e.Actions) > 0 {
 		kvs = append(kvs, "actions", e.Actions)

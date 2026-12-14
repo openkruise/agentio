@@ -24,7 +24,10 @@ import (
 
 	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 
+	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
+	"github.com/openkruise/agentio/extensions/epe/pkg/filters/httpcallout"
+	"github.com/openkruise/agentio/extensions/epe/pkg/filters/oauth2"
 )
 
 const (
@@ -37,6 +40,11 @@ const (
 	reasonUpstreamTargetOverridden = "upstream_target_overridden"
 
 	reasonPolicyBlocked          = "policy_blocked"
+	reasonHTTPCalloutResponded   = "http_callout_responded"
+	reasonOAuth2Responded        = "oauth2_responded"
+	reasonFilterFailedClosed     = "filter_failed_closed"
+	reasonFilterFailedOpen       = "filter_failed_open"
+	reasonDestinationAllowed     = "destination_allowed"
 	reasonExplicitBypass         = "explicit_bypass"
 	reasonMatchedWithoutMutation = "matched_without_mutation"
 	reasonNoRuleMatched          = "no_rule_matched"
@@ -48,16 +56,17 @@ const (
 )
 
 type messageEffect struct {
-	mutationReasons []string
-	blockReason     string
+	mutationReasons     []string
+	blocked             bool
+	responseCodeDetails string
 }
 
 // observe collects distinct mutations until a terminal reply determines the outcome.
 func (e *messageEffect) observe(other messageEffect) {
-	if e.blockReason != "" {
+	if e.blocked {
 		return
 	}
-	if other.blockReason != "" || len(e.mutationReasons) == 0 {
+	if other.blocked || len(e.mutationReasons) == 0 {
 		*e = other
 		return
 	}
@@ -79,11 +88,7 @@ func classifyResponse(resp *extProcPb.ProcessingResponse, upstreamMutation bool)
 	var request bool
 	switch r := resp.GetResponse().(type) {
 	case *extProcPb.ProcessingResponse_ImmediateResponse:
-		reason := r.ImmediateResponse.GetDetails()
-		if reason == "" {
-			reason = reasonPolicyBlocked
-		}
-		return messageEffect{blockReason: reason}
+		return messageEffect{blocked: true, responseCodeDetails: r.ImmediateResponse.GetDetails()}
 	case *extProcPb.ProcessingResponse_RequestHeaders:
 		common, request = r.RequestHeaders.GetResponse(), true
 	case *extProcPb.ProcessingResponse_RequestBody:
@@ -139,29 +144,107 @@ func commonMutationReasons(common *extProcPb.CommonResponse, request bool) []str
 	return reasons
 }
 
+// Callout notes can contain arbitrary text, including the same strings as EPE's own replies.
+func blockReason(details string, matched []filter.UnitRecord) string {
+	for _, unit := range matched {
+		for _, action := range unit.FilterActions {
+			if action.Kind == filter.ActionErrorClosed {
+				return reasonFilterFailedClosed
+			}
+			if action.Kind == filter.ActionBlock {
+				switch action.Filter {
+				case httpcallout.FilterName:
+					return reasonHTTPCalloutResponded
+				case oauth2.FilterName:
+					return reasonOAuth2Responded
+				}
+			}
+		}
+	}
+	switch details {
+	case "epe_egress_denied":
+		return "egress_denied"
+	case "epe_request_authorization_failed":
+		return "request_authorization_failed"
+	case missingIdentityDetails:
+		return "missing_source_identity"
+	case connectRequestBodyUnsupportedDetails:
+		return "connect_request_body_unsupported"
+	case connectResponseBodyUnsupportedDetails:
+		return "connect_response_body_unsupported"
+	case "epe_invalid_route_upstream":
+		return "invalid_route_upstream"
+	case "epe_invalid_route_mutation":
+		return "invalid_route_mutation"
+	case "epe_conflicting_upstream_target":
+		return "conflicting_upstream_target"
+	default:
+		return reasonPolicyBlocked
+	}
+}
+
 // deriveOutcome keeps reasons for the final outcome, in order of precedence.
 func deriveOutcome(
 	effect messageEffect,
 	failureReason string,
 	matched []filter.UnitRecord,
+	rules []filter.Unit,
 ) (filter.Disposition, []string) {
 	switch {
 	case failureReason != "":
 		return filter.DispositionError, []string{failureReason}
-	case effect.blockReason != "":
-		return filter.DispositionBlocked, []string{effect.blockReason}
+	case effect.blocked:
+		return filter.DispositionBlocked, []string{blockReason(effect.responseCodeDetails, matched)}
 	case len(effect.mutationReasons) > 0:
 		return filter.DispositionMutated, effect.mutationReasons
 	case len(matched) > 0:
-		for _, unit := range matched {
-			for _, action := range unit.FilterActions {
-				if action.Kind == filter.ActionBypass {
-					return filter.DispositionBypassed, []string{reasonExplicitBypass}
+		return unchangedOutcome(matched)
+	}
+	// A no-op HTTP rule still matched. An authorization checkpoint alone
+	// does not imply that any TCP rule selected the destination.
+	for _, rule := range rules {
+		if rule.CheckRequest == nil {
+			return filter.DispositionPassthrough, []string{reasonMatchedWithoutMutation}
+		}
+	}
+	return filter.DispositionPassthrough, []string{reasonNoRuleMatched}
+}
+
+// A filter's own fail-open Continue used to leave no action record. Keep
+// its passthrough result unless another action already accounted for a bypass.
+func unchangedOutcome(matched []filter.UnitRecord) (filter.Disposition, []string) {
+	var failedOpen, otherAction bool
+	var bypass string
+	for _, unit := range matched {
+		for _, action := range unit.FilterActions {
+			if action.Kind == filter.ActionContinueOnError {
+				failedOpen = true
+				continue
+			}
+			otherAction = true
+			switch action.Kind {
+			case filter.ActionErrorOpen:
+				failedOpen = true
+			case filter.ActionBypass:
+				bypass = reasonExplicitBypass
+				if action.Filter == engine.DestinationAuthorization {
+					bypass = reasonDestinationAllowed
 				}
 			}
 		}
-		return filter.DispositionBypassed, []string{reasonMatchedWithoutMutation}
-	default:
-		return filter.DispositionPassthrough, []string{reasonNoRuleMatched}
 	}
+	if failedOpen && !otherAction {
+		return filter.DispositionPassthrough, []string{reasonFilterFailedOpen}
+	}
+	var reasons []string
+	if failedOpen {
+		reasons = append(reasons, reasonFilterFailedOpen)
+	}
+	if bypass != "" {
+		reasons = append(reasons, bypass)
+	}
+	if len(reasons) == 0 {
+		reasons = append(reasons, reasonMatchedWithoutMutation)
+	}
+	return filter.DispositionBypassed, reasons
 }

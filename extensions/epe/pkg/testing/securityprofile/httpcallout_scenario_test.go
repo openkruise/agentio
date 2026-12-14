@@ -187,10 +187,19 @@ spec:
         failStrategy: %s
 `, strategy))
 			v := h.Run(t, enginetest.NewRequest("GET", "api.example.com", "/").Workload("test-ns", "sandbox", nil))
+			entry := accessLogEntry(t, v)
 			if strategy == "Block" {
 				v.RequireBlocked(t, http.StatusInternalServerError)
+				if entry.Outcome != "blocked" || !slices.Equal(entry.Reasons, []string{"filter_failed_closed"}) ||
+					entry.ResponseCodeDetails != "epe_request_headers_failed_closed" {
+					t.Fatalf("fail-closed audit = %+v", entry)
+				}
 			} else {
 				v.RequireBypassed(t)
+				if entry.Outcome != "bypassed" || !slices.Equal(entry.Reasons, []string{"filter_failed_open"}) ||
+					entry.ResponseCodeDetails != "" {
+					t.Fatalf("fail-open audit = %+v", entry)
+				}
 			}
 		})
 	}

@@ -241,7 +241,12 @@ func (s *Server) finishStream(ctx context.Context, state *streamState, err error
 			state.failureReason = reasonStreamInterrupted
 		}
 	}
-	info.Outcome, info.OutcomeReasons = deriveOutcome(state.effect, state.failureReason, info.Matched)
+	info.Outcome, info.OutcomeReasons = deriveOutcome(
+		state.effect, state.failureReason, info.Matched, state.stream.Policies.FilterRules,
+	)
+	if info.Outcome == filter.DispositionBlocked {
+		info.ResponseCodeDetails = state.effect.responseCodeDetails
+	}
 	for _, l := range s.loggers {
 		l.Log(ctx, state.stream, info)
 	}

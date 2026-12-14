@@ -249,7 +249,7 @@ func (f *Filter) resolveFailure(ctx context.Context, cfg Config, st *filter.Stre
 	}
 	log.FromContext(ctx).
 		Error(err, "token transformation failed, passing through", "workload", st.Caller.Subject.Workload.String(), "sandbox", st.Caller.Subject.Sandbox.String())
-	return filter.Continue()
+	return filter.ContinueOnError()
 }
 
 // blockReply denies the request without telling the caller why.
@@ -257,10 +257,9 @@ func (f *Filter) resolveFailure(ctx context.Context, cfg Config, st *filter.Stre
 // The body reaches the client, which is untrusted, and the failures routed here
 // name internal infrastructure: Secret names, Kubernetes RBAC messages ("User
 // system:serviceaccount:… cannot get resource secrets"), credential-provider
-// endpoints. Operators lose nothing by keeping it generic — every caller logs
-// the full error alongside this reply, and it is recorded on the stream.
+// endpoints. The caller logs the error. The audit records only the failure category.
 func blockReply(error) filter.Action {
-	return filter.Stop(credentialUnavailableReply)
+	return filter.StopOnError(credentialUnavailableReply)
 }
 
 // warnNoPermission logs the no-Secret-permission warn, throttled per

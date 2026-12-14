@@ -137,7 +137,7 @@ func TestRequestCheckpointSeesEffectiveTargetAndRetainsEarlierBodyWork(t *testin
 		},
 	}}}
 	headers, err := e.EvalRequestHeaders(t.Context(), stream, units)
-	if err != nil || headers.Disposition != DispositionBypassed || !headers.NeedsBody() {
+	if err != nil || headers.Disposition != DispositionBypassed || !headers.NeedsBody() || !headers.AuthorizationPin {
 		t.Fatalf("headers=%+v err=%v", headers, err)
 	}
 	if stream.Request.Host != "old.example.com" {
@@ -156,6 +156,21 @@ func TestRequestCheckpointSeesEffectiveTargetAndRetainsEarlierBodyWork(t *testin
 	}
 	if !found {
 		t.Fatal("TCP allow dropped an earlier body callback")
+	}
+}
+
+func TestCheckpointPreservesExplicitUpstream(t *testing.T) {
+	target := routeMutation("203.0.113.8:443", false)
+	e, units := routeTestEngine(t, &routeTestFilter{headers: filter.Continue(target)})
+	units = append(units, Unit{
+		Cfgs: make([]any, len(e.regs)),
+		CheckRequest: func(context.Context, *filter.Stream) (filter.Action, error) {
+			return filter.Bypass(target), nil
+		},
+	})
+	result, err := e.EvalRequestHeaders(t.Context(), &filter.Stream{}, units)
+	if err != nil || result.AuthorizationPin || result.Route == nil || result.Route.Upstream == nil {
+		t.Fatalf("explicit route followed by checkpoint: result=%+v err=%v", result, err)
 	}
 }
 
