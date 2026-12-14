@@ -75,8 +75,11 @@ type HTTPRequest struct {
 
 // TLSConnection identifies the terminated connection as seen by the gateway.
 type TLSConnection struct {
-	ServerName  string
+	ServerName string
+	// For CONNECT this is the HTTPS proxy endpoint. The tunnel target remains in Host and Port.
 	Destination netip.AddrPort
+	// Static termination ignores implicit HTTPS rules during connection selection.
+	StaticTermination bool
 }
 
 // HTTPResponse is the response tuple recorded from Envoy response headers.

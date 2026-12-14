@@ -434,6 +434,26 @@ func TestTLSPassthroughUsesAuthorizedDestination(t *testing.T) {
 	}
 }
 
+func TestNativeTerminationRelaysStaticModeToEPE(t *testing.T) {
+	for _, dynamic := range []bool{false, true} {
+		test.SetForTest(t, &features.EnableSNITrafficPolicy, dynamic)
+		chain := (&resourceBuilder{}).buildTLSTerminateChain(nil)
+		capture := &setstatenetworkv3.Config{}
+		if err := chain.Filters[0].GetTypedConfig().UnmarshalTo(capture); err != nil {
+			t.Fatal(err)
+		}
+		var static bool
+		for _, value := range capture.OnNewConnection {
+			if value.GetObjectKey() == model.FilterStateStaticTLSTermination {
+				static = value.GetFormatString().GetTextFormatSource().GetInlineString() == "true"
+			}
+		}
+		if static == dynamic {
+			t.Errorf("dynamic termination = %t, unexpected capture %v", dynamic, capture)
+		}
+	}
+}
+
 func TestPostTLSForwardingUsesOuterSNI(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
 		resources := buildGatewayGraph(t, legacy)

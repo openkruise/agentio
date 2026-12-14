@@ -106,6 +106,9 @@ func NewResolver(
 func deniesTerminatedTLS(profiles []*Profile, conn *httpreq.TLSConnection) bool {
 	for _, profile := range profiles {
 		for _, rule := range profile.SNIPolicy.GetRules() {
+			if conn.StaticTermination && rule.GetAction() == securityv1.SniAction_SNI_ACTION_TLS_TERMINATION {
+				continue
+			}
 			match := rule.GetMatch()
 			if ports := match.GetPorts(); len(ports) > 0 && !slices.Contains(ports, uint32(conn.Destination.Port())) {
 				continue

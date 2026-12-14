@@ -212,7 +212,7 @@ For a request to `http://api.example.com`, the header change lets evaluation con
 
 `rules[].actions.tls.action` accepts `Deny` or `Passthrough`, with no default. `Deny` rejects the connection without decrypting TLS; it does not guarantee an HTTP response or a particular TLS alert. `Passthrough` forwards encrypted traffic without HTTP rule processing. TLS actions cannot be combined with HTTP actions or rule-level audit; `bypass: false` is equivalent to omission. Profile-level audit applies only to HTTP rules.
 
-When the native egress gateway uses SNI policy and EPE, an effective TLS `Deny` also returns HTTP `403` for subsequent requests on an already terminated connection. EPE matches the original ClientHello SNI and destination using the current policy.
+On a native gateway with EPE, an effective TLS `Deny` returns HTTP `403` for subsequent HTTP requests on an already terminated connection. EPE checks the current policy against the original ClientHello SNI and destination. With static termination, EPE ignores implicit HTTPS termination rules when checking for an explicit denial. For CONNECT over a terminated HTTPS proxy connection, this check uses the proxy SNI and port. A change to `Passthrough` alone does not revoke an established connection. Existing opaque TLS tunnels remain unchanged. EPE runs this connection check before processing HTTP actions.
 
 ```yaml
 rules:
@@ -233,7 +233,7 @@ rules:
 
 Explicit TLS rules allow only `domains` and `ports` in each match clause. Domains match the TLS inspector's visible SNI, never the CONNECT authority. `*` matches every TLS connection, including missing SNI; exact names and suffix wildcards require a non-empty SNI. Unmatched TLS is evaluated by `tcpRules` against the original destination. If allowed, it is forwarded to that address without decryption. Ports match the original destination port restored from CONNECT: values are ORed, an empty list allows any port, and a missing destination port never matches a restricted list. Each clause keeps its own domain/port pair.
 
-The first matching connection rule decides, in profile order and then source rule order. HTTP rules also participate in connection selection: each clause with no `schemes` or with `https` selects TLS termination using its domains and ports. Paths, methods, headers, and query parameters are deferred to HTTP processing. Put passthrough exceptions before broader HTTP rules; an earlier HTTP rule may already select TLS termination.
+The first matching connection rule decides, in profile order and then source rule order. HTTP rules also participate in connection selection: each clause with no `schemes` or with `https` selects TLS termination using its domains and ports. Paths, methods, headers, and query parameters are deferred to HTTP processing. Put passthrough exceptions before broader HTTP rules; an earlier HTTP rule may already select TLS termination. TLS rules themselves are excluded from EPE's HTTP processing and audit.
 
 No matching connection rule preserves the existing passthrough default. Gateway exclusions still take precedence, and cleartext follows the existing HTTP path. The same projection applies to per-Sandbox security rules. Install the updated SecurityProfile CRDs and use matching Agentio control-plane, Porter, and gateway builds before using port-restricted rules.
 

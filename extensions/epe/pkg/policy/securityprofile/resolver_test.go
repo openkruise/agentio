@@ -73,6 +73,11 @@ func TestResolverRejectsOnlyEffectiveTLSConnectionDeny(t *testing.T) {
 		{"explicit deny from Kubernetes", []*Profile{deny}, terminated, true},
 		{"explicit deny from xDS", []*Profile{denyFromXDS}, terminated, true},
 		{"earlier termination wins", []*Profile{inspect, deny}, terminated, false},
+		{"static skips implicit termination", []*Profile{inspect, deny}, &httpreq.TLSConnection{
+			ServerName:        terminated.ServerName,
+			Destination:       terminated.Destination,
+			StaticTermination: true,
+		}, true},
 		{"earlier passthrough wins", []*Profile{passthrough}, terminated, false},
 		{"earlier TCP match ends SNI evaluation", []*Profile{tcpAllow, deny}, terminated, false},
 		{"cleartext request", []*Profile{deny}, nil, false},
@@ -108,6 +113,39 @@ func TestResolverRejectsOnlyEffectiveTLSConnectionDeny(t *testing.T) {
 				t.Fatalf("request disposition %v with reply %+v, want 403", result.Disposition, result.Reply)
 			}
 		})
+	}
+}
+
+func TestConnectTLSDenyMatchesOnlyOuterProxy(t *testing.T) {
+	regs := claimAll(t, nil)
+	req := testRequest("api.example.com")
+	req.Method, req.Port = http.MethodConnect, 443
+	req.TerminatedTLS = &httpreq.TLSConnection{
+		ServerName:  "proxy.example.com",
+		Destination: netip.MustParseAddrPort("192.0.2.1:8443"),
+	}
+	for _, tc := range []struct {
+		host   string
+		port   int32
+		denied bool
+	}{
+		{"proxy.example.com", 8443, true},
+		{"api.example.com", 443, false},
+		{"proxy.example.com", 443, false},
+	} {
+		profile := compile(t, regs, "deny", "ns", "1", []v1alpha1.SecurityRule{{
+			Name:    "deny",
+			Match:   []v1alpha1.RuleMatch{{Domains: []string{tc.host}, Ports: []int32{tc.port}}},
+			Actions: v1alpha1.SecurityRuleActions{TLS: &v1alpha1.TLSAction{Action: v1alpha1.TLSActionDeny}},
+		}})
+		resolve := NewResolver(benchStore{profiles: []*Profile{profile}}, regs, nil, nil)
+		res, err := resolve(t.Context(), subject.Subject{}, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if denied := len(res.Units) == 1 && res.Units[0].ID.Name == "tlsDeny"; denied != tc.denied {
+			t.Errorf("TLS deny for %s:%d = %v, want %v", tc.host, tc.port, denied, tc.denied)
+		}
 	}
 }
 

@@ -22,6 +22,8 @@ const (
 
 // Filter-state keys shared by gateway configuration and CONNECT processing.
 const (
+	FilterStateStaticTLSTermination = "agentio.tls.static_termination"
+
 	FilterStateOuterSNI          = "agentio.tls.outer_sni"
 	FilterStateDenialReason      = "agentio.egress.denial_reason"
 	FilterStateWorkloadUID       = "agentio.workload.uid"
@@ -41,6 +43,8 @@ const (
 
 // ExtProc attributes requested by Envoy and consumed by Porter and EPE.
 const (
+	AttributeStaticTLSTermination = "filter_state['" + FilterStateStaticTLSTermination + "']"
+
 	ExtProcAttributesKey       = "envoy.filters.http.ext_proc"
 	AttributeWorkloadUID       = "filter_state['" + FilterStateWorkloadUID + "']"
 	AttributeWorkloadName      = "filter_state['" + FilterStateWorkloadName + "']"

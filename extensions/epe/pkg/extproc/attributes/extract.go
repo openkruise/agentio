@@ -146,7 +146,11 @@ func Extract(
 		req.Port = int32(destination.Port())
 	}
 	if sni := extractFilterStateString(attrs, model.AttributeOuterSNI); sni != "" && destination.IsValid() {
-		req.TerminatedTLS = &httpreq.TLSConnection{ServerName: sni, Destination: destination}
+		req.TerminatedTLS = &httpreq.TLSConnection{
+			ServerName:        sni,
+			Destination:       destination,
+			StaticTermination: extractFilterStateString(attrs, model.AttributeStaticTLSTermination) == "true",
+		}
 	}
 
 	return caller, req
