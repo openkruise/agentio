@@ -45,8 +45,8 @@ type Deps struct {
 }
 
 // BuildFilters returns the production action order used inside every rule.
-// Rules themselves always run in policy order. Bypass runs last and preserves
-// the mutations from actions already evaluated. Generic header mutations precede
+// Rules themselves always run in policy order. Proxy and bypass run last.
+// Proxy terminates before an optional same-rule bypass. Generic header mutations precede
 // credential transforms so a credential-derived value wins if two policy sources
 // target the same header. OAuth endpoint handling has its own filter. Other
 // credential transformations use the tokentransform signer registry. Invalid

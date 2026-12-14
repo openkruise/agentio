@@ -175,7 +175,36 @@ func TestHandleRequestHeaders_BypassNotMatched_FallsThroughToBlock(t *testing.T)
 		RequireBlocked(t, 403)
 }
 
-func TestHandleRequestHeaders_BypassPreservesSameRuleActions(t *testing.T) {
+func TestHandleRequestHeaders_BypassRunsLastWithinRule(t *testing.T) {
+	h := New(t, Options{})
+	h.Fixture.ApplyYAML(blockedAppProfileYAML(`  - name: deny
+    match:
+    - domains: ["denied.example.com"]
+    actions:
+      bypass: true
+      block: {statusCode: 451}
+  - name: modify
+    match:
+    - domains: ["*"]
+    actions:
+      bypass: true
+      headerManipulation:
+        set: [{name: x-client, value: worker}]
+  - name: fallback
+    match:
+    - domains: ["*"]
+    actions:
+      block: {statusCode: 403}
+`))
+
+	h.Run(t, blockedPeerRequest("GET", "denied.example.com", "/")).RequireBlocked(t, 451)
+	verdict := h.Run(t, blockedPeerRequest("GET", "api.example.com", "/"))
+	verdict.RequireHeader(t, "x-client", "worker")
+	verdict.RequireAction(t, "bypass:bypass:")
+	verdict.RequireOutcome(t, "mutated")
+}
+
+func TestHandleRequestHeaders_ProxyPreservesHeadersAndTerminatesBeforeBypass(t *testing.T) {
 	h := New(t, Options{AuthorizeRequest: egressauthz.NewAggregate(dns.NewClient(nil, 0)).Authorize})
 	h.Fixture.ApplyYAML(blockedAppProfileYAML(`  - name: modify-proxy-and-bypass
     match:
@@ -207,7 +236,8 @@ func TestHandleRequestHeaders_BypassPreservesSameRuleActions(t *testing.T) {
 		}})
 	verdict := h.Run(t, request)
 	verdict.RequireHeader(t, "x-before-bypass", "preserved")
-	verdict.RequireAction(t, ":bypass:")
+	verdict.RequireAction(t, "proxy:bypass:")
+	verdict.RequireOutcome(t, "mutated")
 	metadata := verdict.Raw[0].GetDynamicMetadata().GetFields()["agentio.proxy"].GetStructValue()
 	if metadata.GetFields()["address"].GetStringValue() != "192.0.2.20:8080" {
 		t.Fatalf("proxy selection was not preserved: %v", metadata)

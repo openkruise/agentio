@@ -57,10 +57,18 @@ func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, action := range []string{"allow", "deny"} {
-		t.Run(action, func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		action   string
+		laterMCP bool
+	}{
+		{name: "same rule allows", action: "allow"},
+		{name: "same rule denies", action: "deny"},
+		{name: "later denial skipped", action: "deny", laterMCP: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			before := calls.Load()
-			mcp, err := regs[0].Parse(json.RawMessage(`{"defaultAction":"` + action + `"}`))
+			mcp, err := regs[0].Parse(json.RawMessage(`{"defaultAction":"` + tc.action + `"}`))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -69,7 +77,10 @@ func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 				t.Fatal(err)
 			}
 			eng := engine.NewEngine(regs, 0)
-			units := []filter.Unit{{Cfgs: []any{nil, cfg}}, {Cfgs: []any{mcp, secondProxy}}}
+			units := []filter.Unit{{Cfgs: []any{mcp, cfg}}, {Cfgs: []any{nil, secondProxy}}}
+			if tc.laterMCP {
+				units[0].Cfgs[0], units[1].Cfgs[0] = nil, mcp
+			}
 			headers := makeRequestHeaders("203.0.113.10:80", "/tools", "POST")
 			headers.Headers.Headers = append(headers.Headers.Headers,
 				&corev3.HeaderValue{Key: ":scheme", RawValue: []byte("http")},
@@ -80,7 +91,8 @@ func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 			st := &filter.Stream{RequestContext: filter.RequestContext{Request: request}}
 			st.Caller.Subject.Workload.UID = "workload"
 			h, err := eng.EvalRequestHeaders(t.Context(), st, units)
-			if err != nil || !h.NeedsBody() || h.Route == nil || h.Route.Proxy == nil || h.Route.Proxy.Endpoint != cfg {
+			if err != nil || h.Disposition != engine.DispositionBypassed || h.NeedsBody() == tc.laterMCP ||
+				h.Route == nil || h.Route.Proxy == nil || h.Route.Proxy.Endpoint != cfg {
 				t.Fatalf("headers=%+v err=%v", h, err)
 			}
 			server := NewServer(ServerDeps{AuthorizeRequest: egressauthz.NewAggregate(dns.NewClient(nil, 0)).Authorize})
@@ -90,6 +102,13 @@ func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 			}
 			h.Route = route
 			response := translateRequestHeadersResult(h, logr.Discard(), st.Caller)[0]
+			if tc.laterMCP {
+				fields := response.GetDynamicMetadata().GetFields()[proxyMetadataNamespace].GetStructValue().GetFields()
+				if fields[proxyAddressField].GetStringValue() != proxy.Listener.Addr().String() {
+					t.Fatalf("expected immediate proxy selection: %v", response)
+				}
+				return
+			}
 			if response.GetImmediateResponse() != nil || response.GetDynamicMetadata() != nil ||
 				response.GetRequestHeaders().GetResponse().GetClearRouteCache() {
 				t.Fatalf("decision published before body: %v", response)
@@ -100,7 +119,7 @@ func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 				t.Fatal(err)
 			}
 			response = translateRequestBodyResult(b, st.Caller)[0]
-			if action == "deny" {
+			if tc.action == "deny" {
 				if b.Route != nil || response.GetImmediateResponse().GetStatus().GetCode() != 403 ||
 					response.GetDynamicMetadata() != nil ||
 					calls.Load() != before {

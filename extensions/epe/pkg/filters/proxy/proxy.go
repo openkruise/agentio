@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package proxy selects an upstream without releasing the request.
+// Package proxy selects an upstream proxy and ends request rule evaluation.
 package proxy
 
 import (
@@ -33,13 +33,13 @@ type Filter struct {
 	endpoint upstreamproxy.Endpoint
 }
 
-// OnRequestHeaders selects the outlet and allows subsequent policy rules to run.
+// OnRequestHeaders preserves earlier mutations and pending body checks.
 func (f *Filter) OnRequestHeaders(_ context.Context, stream *filter.Stream) (filter.Action, error) {
 	if strings.EqualFold(stream.Request.Method, "CONNECT") {
 		return filter.Stop(filter.Reply{Status: 403, Details: "agentio_proxy_client_tunnel_unsupported"}), nil
 	}
 	route := &filter.RouteMutation{Proxy: &filter.ProxySelection{Endpoint: f.endpoint}}
-	return filter.Continue(filter.Mutation{Route: route}), nil
+	return filter.Bypass(filter.Mutation{Route: route}), nil
 }
 
 // Definition registers the request-header action that selects the proxy outlet.

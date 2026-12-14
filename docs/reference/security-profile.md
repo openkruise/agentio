@@ -80,9 +80,10 @@ Configure `actions.proxy` in a `SecurityProfile` or `GlobalSecurityProfile`
 resource. Agentio rejects Sandbox policy annotations that contain
 `actions.proxy`. Each proxy rule requires a match with explicit domains.
 Use `domains: ["*"]` to match any domain.
-The first proxy action actually executed selects the outlet; a later proxy does
-not replace it, and a later Block or MCP denial still prevents forwarding.
-A proxy action allows subsequent rules to run.
+For HTTP and terminated HTTPS, `proxy` selects the forward proxy and ends
+evaluation of all remaining HTTP rules and `tcpRules` across matching profiles.
+Place required denials before the proxy rule. When upgrading, move any
+later HTTP checks that must still apply ahead of the proxy selection.
 
 ```yaml
 spec:
@@ -92,13 +93,18 @@ spec:
     - domains: ["api.example.com"]
       schemes: ["http"]
     actions:
+      headerManipulation:
+        set:
+        - name: x-client
+          value: worker
       proxy:
         url: "http://proxy.example:80"
 ```
 
-The runtime supports only `http` and `https` proxy URLs with an explicit port.
-The chart API schema and runtime reject `socks5`. Proxy credentials,
-business paths, queries, and fragments are forbidden; a root slash is accepted.
+The CRD checks that the URL has 1 to 2048 characters and starts with
+`http://` or `https://` (case-insensitive). Agentio validates the full URL
+and requires a host and an explicit port from 1 to 65535. It accepts a root
+slash and rejects credentials, other paths, queries and fragments.
 
 For HTTP and terminated HTTPS, EPE resolves the current request policy from its
 configured source. For allowed requests that select a proxy, EPE sends the
@@ -128,9 +134,9 @@ a proxy through native gateways during a mixed-version rollout.
 
 A configured forward proxy is a trusted destination. Once a rule selects it,
 the gateway skips `tcpRules` for both the origin and the proxy, including
-on TLS passthrough tunnels. Earlier terminal decisions still stand. For HTTP
-and terminated HTTPS, later HTTP rules can still inspect or block the request.
-Selecting a proxy does not imply `bypass: true`.
+on TLS passthrough tunnels. Earlier terminal decisions still stand. In the example,
+EPE sets `x-client` before selecting the proxy. Adding `bypass: true` to
+the same rule is allowed and has no additional effect.
 
 Envoy resolves the proxy hostname, applies the gateway's mandatory
 `egressAuthorization.deniedCIDRs` to the dial address and verifies HTTPS
@@ -327,11 +333,18 @@ EPE runs actions in this fixed order within each matched rule.
 6. `proxy`
 7. `bypass`
 
-`bypass` runs after the rule's other actions. It preserves request changes and
-proxy selection already made by this rule and earlier rules, then skips
-subsequent rules and TCP checkpoints across matching profiles. `block` stops
-immediately, discards pending mutations, and returns `statusCode` (default 403)
-with optional `body`.
+**Upgrade note.** Earlier versions ran `bypass` first. Review every HTTP rule
+that combines `bypass: true` with other actions, including rules without a
+proxy. A same-rule `block` now rejects the request. Header changes, callouts,
+credential transformations and MCP checks also run before bypass. To exempt
+a request from those actions, move the exemption to a separate earlier rule.
+
+`block` stops immediately, discards pending mutations, and returns
+`statusCode` (default 403) with optional `body`. It cannot share a rule with
+`proxy`. Both `proxy` and `bypass` preserve earlier changes and skip later
+rules and TCP checkpoints across all matching profiles. Only `proxy` selects
+a forward proxy. A pending body check can still deny the request before
+forwarding. A successful proxy selection counts as `mutated` in the audit log.
 
 `mcpToolPolicy` is a non-terminal allow/deny filter for MCP JSON-RPC `tools/call`. `defaultAction` defaults to `deny`; its ordered `rules` match method and optionally tool names. `unsupportedVersionAction` defaults to `deny`, and `denyResponse` defaults to HTTP 403. It buffers complete request bodies and only understands MCP versions currently documented in [Configure MCP access control](../tasks/configure-mcp-access-control.md).
 

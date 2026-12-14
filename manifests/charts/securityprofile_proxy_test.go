@@ -49,18 +49,38 @@ func TestSourceProxyAdmissionAndConsumerValidation(t *testing.T) {
 				t.Fatal(err)
 			}
 			actions := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"].Properties["rules"].Items.Schema.Properties["actions"]
-			pattern, err := regexp.Compile(actions.Properties["proxy"].Properties["url"].Pattern)
+			urlSchema := actions.Properties["proxy"].Properties["url"]
+			if urlSchema.Type != "string" || urlSchema.MinLength == nil || *urlSchema.MinLength != 1 ||
+				urlSchema.MaxLength == nil || *urlSchema.MaxLength != 2048 {
+				t.Fatal("proxy URL must be a string of 1 to 2048 characters")
+			}
+			pattern, err := regexp.Compile(urlSchema.Pattern)
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, url := range []string{"http://proxy.test:443", "https://proxy.test:80/"} {
-				if !pattern.MatchString(url) {
-					t.Fatalf("valid forward proxy rejected: %s", url)
+			for _, tc := range []struct {
+				url      string
+				prefixOK bool
+				valid    bool
+			}{
+				{"http://proxy.test:443", true, true},
+				{"HTTPS://proxy.test:80/", true, true},
+				{"socks5://proxy.test:1080", false, false},
+				{"xhttp://proxy.test:80", false, false},
+				{"http://", true, false},
+				{"http://proxy.test", true, false},
+				{"http://user:password@proxy.test:80", true, false},
+				{"http://proxy.test:80/business", true, false},
+			} {
+				if pattern.MatchString(tc.url) != tc.prefixOK {
+					t.Errorf("unexpected CRD prefix check for %q", tc.url)
 				}
-			}
-			for _, url := range []string{"socks5://proxy.test:1080", "http://user:password@proxy.test:80", "http://proxy.test:80/business"} {
-				if pattern.MatchString(url) {
-					t.Fatalf("unsupported proxy admitted: %s", url)
+				_, err := policy.ValidateTLSAndProxyRule(agents.SecurityRule{
+					Match:   []agents.RuleMatch{{Domains: []string{"origin.test"}}},
+					Actions: agents.SecurityRuleActions{Proxy: &agents.ProxyAction{URL: tc.url}},
+				})
+				if (err == nil) != tc.valid {
+					t.Errorf("unexpected consumer validation for %q: %v", tc.url, err)
 				}
 			}
 			programs := []cel.Program{}

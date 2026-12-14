@@ -148,21 +148,25 @@ order. Requests without a terminal decision continue to TCPRules.
 <td>
 
 TCPRules authorizes forwarding destinations at the egress gateway.
-Applicable profiles contribute rules in the same priority order as Rules.
-Evaluation proceeds as follows:
+Evaluate profiles in priority order. Within each profile, evaluate
+applicable application Rules before TCPRules. HTTP Block, Proxy and
+Bypass and explicit TLS Passthrough and Deny skip remaining TCPRules.
+Header and token changes alone allow evaluation to continue. The first
+matching TCP rule ends evaluation across profiles. If no profile makes
+a decision, the default is allow.
 
-1. Evaluate application Rules when the protocol permits. HTTP Bypass or
-   Block and explicit TLS Passthrough or Deny are terminal and skip TCPRules.
-2. Otherwise, evaluate TCPRules in order. The first matching rule's Allow
-   or Deny ends TCP evaluation across all applicable profiles.
-3. If no TCP rule matches, including when the chain is empty, allow.
+HTTP Proxy and TLS Passthrough with Proxy skip remaining TCPRules for
+both the origin and proxy. Earlier terminal denials still stand.
+Independent gateway restrictions and sandbox TrafficPolicy still apply.
 
-HTTP uses the resolved forwarding IP and port. Unmatched TLS (including
-missing SNI), raw TCP, and sniffing timeouts use the original destination.
-TLS termination followed by non-HTTP traffic also uses the original
-destination. Non-terminal HTTP actions, such as header or token changes,
-do not skip TCPRules. TrafficPolicy remains independently enforced at the
-sandbox side, including ingress and UDP; TCPRules does not replace it.
+The native gateway rejects inspected TLS with missing or malformed SNI
+and closes connections on protocol detection timeout. Raw TCP and
+unmatched TLS with valid SNI use the original destination.
+HTTP requests forwarded without an upstream proxy, including those
+after gateway TLS termination, use the resolved forwarding IP and port.
+For non-HTTP traffic after TLS termination, the gateway resolves the
+outer SNI and checks the resulting IP and original port against TCPRules.
+A statically configured endpoint keeps its original address.
 For example, in an IPv4 deployment:
 
     tcpRules:
@@ -629,7 +633,7 @@ TLS rules allow only domains and ports in each match entry, and deny or
 pass through matched connections. HTTP rules select TLS termination when the matching entry
 has no schemes or includes https. HTTP-only conditions are deferred.
 During HTTP processing, every matching HTTP rule executes until an action terminates the
-request. Mutations from earlier rules are preserved by Bypass and discarded
+request. Earlier mutations are preserved by Proxy and Bypass and discarded
 by Block. A wildcard match does not prevent later, more specific rules from
 matching.
 Consumers validate the TLS match-field restriction; the CRD does not enforce
@@ -725,9 +729,11 @@ to the client without forwarding upstream.
 <td>boolean</td>
 <td>
 
-Bypass forwards the request and skips all remaining actions and rules
-across matching profiles, including TCPRules. Independent platform
-authorization still applies. False is equivalent to omission.
+Bypass runs last in every HTTP rule. Block or a denying MCPToolPolicy
+still rejects the request. Bypass preserves earlier mutations, forwards
+the request and skips remaining HTTP rules and TCPRules across profiles.
+Independent platform authorization still applies. False is equivalent
+to omission.
 
 </td>
 <td>false</td>
@@ -786,15 +792,19 @@ denied.
 <td>object</td>
 <td>
 
-Proxy alone selects an unauthenticated upstream proxy for HTTP/HTTPS
+Proxy selects an unauthenticated upstream proxy for HTTP/HTTPS
 requests. HTTPS origins require gateway TLS termination before HTTP
-inspection. The first executed Proxy wins without terminating evaluation;
-later denials still prevent forwarding. If none executes, existing
-forwarding and security semantics apply. Explicit client proxy requests,
-client CONNECT tunnels, and Sandbox inline rules are not supported.
+inspection. Proxy preserves earlier mutations and skips all remaining
+HTTP rules and TCPRules across matching profiles. Bypass in the same
+HTTP rule is redundant. Place required denials before Proxy.
+Explicit client proxy requests, client CONNECT tunnels and Sandbox
+inline rules are unsupported.
 With explicit TLS Passthrough, Proxy instead selects a connection-level
 HTTP/HTTPS CONNECT tunnel to the origin, carrying client TLS unchanged.
 HTTP, body, and MCP inspection or modification are unavailable in this mode.
+In both modes, remaining TCPRules are skipped for both the origin and
+proxy. Earlier terminal decisions and independent platform restrictions
+still apply.
 
 </td>
 <td>false</td>
@@ -1819,15 +1829,19 @@ StatusCode is the HTTP status returned to the client. Defaults to 403.
 
 ### GlobalSecurityProfile.spec.rules[].actions.proxy
 
-Proxy alone selects an unauthenticated upstream proxy for HTTP/HTTPS
+Proxy selects an unauthenticated upstream proxy for HTTP/HTTPS
 requests. HTTPS origins require gateway TLS termination before HTTP
-inspection. The first executed Proxy wins without terminating evaluation;
-later denials still prevent forwarding. If none executes, existing
-forwarding and security semantics apply. Explicit client proxy requests,
-client CONNECT tunnels, and Sandbox inline rules are not supported.
+inspection. Proxy preserves earlier mutations and skips all remaining
+HTTP rules and TCPRules across matching profiles. Bypass in the same
+HTTP rule is redundant. Place required denials before Proxy.
+Explicit client proxy requests, client CONNECT tunnels and Sandbox
+inline rules are unsupported.
 With explicit TLS Passthrough, Proxy instead selects a connection-level
 HTTP/HTTPS CONNECT tunnel to the origin, carrying client TLS unchanged.
 HTTP, body, and MCP inspection or modification are unavailable in this mode.
+In both modes, remaining TCPRules are skipped for both the origin and
+proxy. Earlier terminal decisions and independent platform restrictions
+still apply.
 
 <table>
 <thead>
@@ -1846,14 +1860,13 @@ HTTP, body, and MCP inspection or modification are unavailable in this mode.
 
 URL is an absolute HTTP or HTTPS forward-proxy URL with an explicit
 port (1-65535). Hosts may be DNS names, IPv4, or bracketed IPv6.
+Admission checks only the string length and HTTP(S) scheme prefix.
+Consumers must validate the complete URL before using it.
 Userinfo, business paths, queries, and fragments are forbidden; a root
 slash is accepted. HTTPS proxies require certificate verification.
 The scheme, never the port, determines whether the proxy requires TLS
 (require_tls in consumers); <http://proxy:443> is plaintext to the proxy,
 while <https://proxy:80> requires TLS to the proxy.
-The IPv6 alternatives cover eight groups, compressed groups, and an
-IPv4 tail (two groups). A pattern avoids per-rule CEL URL parsing costs
-in profiles whose existing rule list is unbounded.
 
 </td>
 <td>true</td>
@@ -1884,7 +1897,7 @@ destination port. This rule does not participate in HTTP processing.
 Action is required and has no default. Deny rejects the connection;
 it does not promise an HTTP response or a specific TLS alert.
 Passthrough forwards without decryption or HTTP rule processing.
-Both actions stop further TLS rule selection and skip TCPRules.
+Both actions stop further TLS rule selection and skip remaining TCPRules.
 
 <i>Enum</i>: Deny, Passthrough<br/>
 </td>
@@ -3304,21 +3317,25 @@ order. Requests without a terminal decision continue to TCPRules.
 <td>
 
 TCPRules authorizes forwarding destinations at the egress gateway.
-Applicable profiles contribute rules in the same priority order as Rules.
-Evaluation proceeds as follows:
+Evaluate profiles in priority order. Within each profile, evaluate
+applicable application Rules before TCPRules. HTTP Block, Proxy and
+Bypass and explicit TLS Passthrough and Deny skip remaining TCPRules.
+Header and token changes alone allow evaluation to continue. The first
+matching TCP rule ends evaluation across profiles. If no profile makes
+a decision, the default is allow.
 
-1. Evaluate application Rules when the protocol permits. HTTP Bypass or
-   Block and explicit TLS Passthrough or Deny are terminal and skip TCPRules.
-2. Otherwise, evaluate TCPRules in order. The first matching rule's Allow
-   or Deny ends TCP evaluation across all applicable profiles.
-3. If no TCP rule matches, including when the chain is empty, allow.
+HTTP Proxy and TLS Passthrough with Proxy skip remaining TCPRules for
+both the origin and proxy. Earlier terminal denials still stand.
+Independent gateway restrictions and sandbox TrafficPolicy still apply.
 
-HTTP uses the resolved forwarding IP and port. Unmatched TLS (including
-missing SNI), raw TCP, and sniffing timeouts use the original destination.
-TLS termination followed by non-HTTP traffic also uses the original
-destination. Non-terminal HTTP actions, such as header or token changes,
-do not skip TCPRules. TrafficPolicy remains independently enforced at the
-sandbox side, including ingress and UDP; TCPRules does not replace it.
+The native gateway rejects inspected TLS with missing or malformed SNI
+and closes connections on protocol detection timeout. Raw TCP and
+unmatched TLS with valid SNI use the original destination.
+HTTP requests forwarded without an upstream proxy, including those
+after gateway TLS termination, use the resolved forwarding IP and port.
+For non-HTTP traffic after TLS termination, the gateway resolves the
+outer SNI and checks the resulting IP and original port against TCPRules.
+A statically configured endpoint keeps its original address.
 For example, in an IPv4 deployment:
 
     tcpRules:
@@ -3785,7 +3802,7 @@ TLS rules allow only domains and ports in each match entry, and deny or
 pass through matched connections. HTTP rules select TLS termination when the matching entry
 has no schemes or includes https. HTTP-only conditions are deferred.
 During HTTP processing, every matching HTTP rule executes until an action terminates the
-request. Mutations from earlier rules are preserved by Bypass and discarded
+request. Earlier mutations are preserved by Proxy and Bypass and discarded
 by Block. A wildcard match does not prevent later, more specific rules from
 matching.
 Consumers validate the TLS match-field restriction; the CRD does not enforce
@@ -3881,9 +3898,11 @@ to the client without forwarding upstream.
 <td>boolean</td>
 <td>
 
-Bypass forwards the request and skips all remaining actions and rules
-across matching profiles, including TCPRules. Independent platform
-authorization still applies. False is equivalent to omission.
+Bypass runs last in every HTTP rule. Block or a denying MCPToolPolicy
+still rejects the request. Bypass preserves earlier mutations, forwards
+the request and skips remaining HTTP rules and TCPRules across profiles.
+Independent platform authorization still applies. False is equivalent
+to omission.
 
 </td>
 <td>false</td>
@@ -3942,15 +3961,19 @@ denied.
 <td>object</td>
 <td>
 
-Proxy alone selects an unauthenticated upstream proxy for HTTP/HTTPS
+Proxy selects an unauthenticated upstream proxy for HTTP/HTTPS
 requests. HTTPS origins require gateway TLS termination before HTTP
-inspection. The first executed Proxy wins without terminating evaluation;
-later denials still prevent forwarding. If none executes, existing
-forwarding and security semantics apply. Explicit client proxy requests,
-client CONNECT tunnels, and Sandbox inline rules are not supported.
+inspection. Proxy preserves earlier mutations and skips all remaining
+HTTP rules and TCPRules across matching profiles. Bypass in the same
+HTTP rule is redundant. Place required denials before Proxy.
+Explicit client proxy requests, client CONNECT tunnels and Sandbox
+inline rules are unsupported.
 With explicit TLS Passthrough, Proxy instead selects a connection-level
 HTTP/HTTPS CONNECT tunnel to the origin, carrying client TLS unchanged.
 HTTP, body, and MCP inspection or modification are unavailable in this mode.
+In both modes, remaining TCPRules are skipped for both the origin and
+proxy. Earlier terminal decisions and independent platform restrictions
+still apply.
 
 </td>
 <td>false</td>
@@ -4975,15 +4998,19 @@ StatusCode is the HTTP status returned to the client. Defaults to 403.
 
 ### SecurityProfile.spec.rules[].actions.proxy
 
-Proxy alone selects an unauthenticated upstream proxy for HTTP/HTTPS
+Proxy selects an unauthenticated upstream proxy for HTTP/HTTPS
 requests. HTTPS origins require gateway TLS termination before HTTP
-inspection. The first executed Proxy wins without terminating evaluation;
-later denials still prevent forwarding. If none executes, existing
-forwarding and security semantics apply. Explicit client proxy requests,
-client CONNECT tunnels, and Sandbox inline rules are not supported.
+inspection. Proxy preserves earlier mutations and skips all remaining
+HTTP rules and TCPRules across matching profiles. Bypass in the same
+HTTP rule is redundant. Place required denials before Proxy.
+Explicit client proxy requests, client CONNECT tunnels and Sandbox
+inline rules are unsupported.
 With explicit TLS Passthrough, Proxy instead selects a connection-level
 HTTP/HTTPS CONNECT tunnel to the origin, carrying client TLS unchanged.
 HTTP, body, and MCP inspection or modification are unavailable in this mode.
+In both modes, remaining TCPRules are skipped for both the origin and
+proxy. Earlier terminal decisions and independent platform restrictions
+still apply.
 
 <table>
 <thead>
@@ -5002,14 +5029,13 @@ HTTP, body, and MCP inspection or modification are unavailable in this mode.
 
 URL is an absolute HTTP or HTTPS forward-proxy URL with an explicit
 port (1-65535). Hosts may be DNS names, IPv4, or bracketed IPv6.
+Admission checks only the string length and HTTP(S) scheme prefix.
+Consumers must validate the complete URL before using it.
 Userinfo, business paths, queries, and fragments are forbidden; a root
 slash is accepted. HTTPS proxies require certificate verification.
 The scheme, never the port, determines whether the proxy requires TLS
 (require_tls in consumers); <http://proxy:443> is plaintext to the proxy,
 while <https://proxy:80> requires TLS to the proxy.
-The IPv6 alternatives cover eight groups, compressed groups, and an
-IPv4 tail (two groups). A pattern avoids per-rule CEL URL parsing costs
-in profiles whose existing rule list is unbounded.
 
 </td>
 <td>true</td>
@@ -5040,7 +5066,7 @@ destination port. This rule does not participate in HTTP processing.
 Action is required and has no default. Deny rejects the connection;
 it does not promise an HTTP response or a specific TLS alert.
 Passthrough forwards without decryption or HTTP rule processing.
-Both actions stop further TLS rule selection and skip TCPRules.
+Both actions stop further TLS rule selection and skip remaining TCPRules.
 
 <i>Enum</i>: Deny, Passthrough<br/>
 </td>

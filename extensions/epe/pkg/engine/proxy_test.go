@@ -21,41 +21,18 @@ import (
 	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
-func TestProxyFirstExecutedAndLaterDeny(t *testing.T) {
+func TestProxyTerminatesRequestRules(t *testing.T) {
 	first := upstreamproxy.Endpoint{Host: "first", Port: 80}
-	selection := func(endpoint upstreamproxy.Endpoint) filter.Mutation {
-		return filter.Mutation{Route: &filter.RouteMutation{Proxy: &filter.ProxySelection{Endpoint: endpoint}}}
-	}
-	for _, tc := range []struct {
-		name    string
-		last    filter.Action
-		blocked bool
-	}{
-		{"second proxy", filter.Continue(selection(upstreamproxy.Endpoint{Host: "second", Port: 443, RequireTLS: true})), false},
-		{"later block", filter.Stop(filter.Reply{Status: 403}), true},
-		{"later bypass", filter.Bypass(), false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e, units := routeTestEngine(
-				t,
-				&routeTestFilter{headers: filter.Continue()},
-				&routeTestFilter{headers: filter.Continue(selection(first))},
-				&routeTestFilter{headers: tc.last},
-			)
-			r, err := e.EvalRequestHeaders(context.Background(), &filter.Stream{}, units)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tc.blocked {
-				if r.Route != nil || r.Disposition != DispositionBlocked {
-					t.Fatalf("denial retained proxy: %+v", r)
-				}
-				return
-			}
-			if r.Route == nil || r.Route.Proxy == nil || r.Route.Proxy.Endpoint != first {
-				t.Fatalf("first selection lost: %+v", r.Route)
-			}
-		})
+	selection := filter.Mutation{Route: &filter.RouteMutation{Proxy: &filter.ProxySelection{Endpoint: first}}}
+	e, units := routeTestEngine(
+		t,
+		&routeTestFilter{headers: filter.Bypass(selection)},
+		&routeTestFilter{headers: filter.Stop(filter.Reply{Status: 403})},
+	)
+	r, err := e.EvalRequestHeaders(t.Context(), &filter.Stream{}, units)
+	if err != nil || r.Disposition != DispositionBypassed ||
+		r.Route == nil || r.Route.Proxy == nil || r.Route.Proxy.Endpoint != first {
+		t.Fatalf("headers=%+v err=%v", r, err)
 	}
 }
 
@@ -68,7 +45,7 @@ func TestProxyPendingBodyDeny(t *testing.T) {
 	e, units := routeTestEngine(
 		t,
 		&routeTestFilter{headers: filter.NeedBody(), body: filter.Stop(filter.Reply{Status: 403})},
-		&routeTestFilter{headers: filter.Continue(m)},
+		&routeTestFilter{headers: filter.Bypass(m)},
 	)
 	h, err := e.EvalRequestHeaders(context.Background(), &filter.Stream{}, units)
 	if err != nil || !h.NeedsBody() {

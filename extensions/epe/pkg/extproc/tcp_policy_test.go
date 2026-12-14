@@ -41,7 +41,7 @@ import (
 	"github.com/openkruise/agentio/pkg/dns"
 )
 
-func TestProxySkipsTCPRulesButContinuesHTTPPolicy(t *testing.T) {
+func TestProxySkipsRemainingHTTPAndTCPRules(t *testing.T) {
 	regs, err := filter.Build(proxyfilter.Definition(), block.Definition())
 	if err != nil {
 		t.Fatal(err)
@@ -61,10 +61,9 @@ func TestProxySkipsTCPRulesButContinuesHTTPPolicy(t *testing.T) {
 		{name: "earlier unmatched TCP deny is not reapplied to proxy", prior: tcp(agents.TCPActionDeny, "192.0.2.0/24")},
 		{name: "earlier terminal TCP deny stands", prior: denyAll, status: 403},
 		{
-			name:       "TCP allow cannot bypass later HTTP block",
+			name:       "proxy skips current TCP and later HTTP block",
 			current:    tcp(agents.TCPActionAllow, "0.0.0.0/0"),
 			laterBlock: true,
-			status:     451,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -127,6 +126,9 @@ func TestProxySkipsTCPRulesButContinuesHTTPPolicy(t *testing.T) {
 					t.Fatal("denial published routing metadata")
 				}
 				return
+			}
+			if got := classifyResponse(response, false); !slices.Contains(got.mutationReasons, reasonUpstreamTargetOverridden) {
+				t.Fatalf("proxy-only audit effect = %v, want mutated", got)
 			}
 			proxy := response.GetDynamicMetadata().GetFields()["agentio.proxy"].GetStructValue().GetFields()
 			if proxy["address"].GetStringValue() != "proxy.example:8443" ||

@@ -69,11 +69,6 @@ func (a *tcpAuthorizer) checkpoint(
 	targets *egressauthz.Aggregate,
 ) func(context.Context, *filter.Stream) (filter.Action, error) {
 	return func(ctx context.Context, stream *filter.Stream) (filter.Action, error) {
-		// The configured proxy is trusted. Skip only this TCP checkpoint so
-		// subsequent HTTP rules can still inspect or block the request.
-		if stream.Proxy != nil {
-			return filter.Continue(), nil
-		}
 		if targets == nil {
 			return filter.Action{}, fmt.Errorf("TCP authorization requires a destination resolver")
 		}

@@ -246,6 +246,12 @@ spec:
       proxy: {url: "{{ .Proxy }}"}
       headerManipulation:
         set: [{name: x-proxy-epe, value: terminated}]
+  - name: deny-after-proxy
+    match:
+    - domains: ["{{ .Host }}"]
+      ports: [18080, 18443]
+    actions:
+      block: {statusCode: 403, body: unexpected-post-proxy-block}
   - name: tls-passthrough
     match:
     - domains: ["{{ .Host }}"]
