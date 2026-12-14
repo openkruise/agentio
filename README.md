@@ -36,6 +36,10 @@ Inspect the policies published for a Pod and its bound Sandboxes and trace an HT
 
 Connect a gRPC external processor or an HTTP webhook to process outbound traffic. See [Egress gateway extensions](docs/concepts/egress-gateway-extensions.md).
 
+## Performance
+
+See the [performance reports](docs/performance/README.md) for measured results, test conditions, and guidance on publishing a benchmark.
+
 ## License & Attribution
 
 Agentio is licensed under the [Apache License 2.0](LICENSE). Copyright 2026 The Kruise Authors.
