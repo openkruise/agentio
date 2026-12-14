@@ -44,6 +44,23 @@ For example, a header change and a path rewrite produce `["request_headers_modif
 
 For a successfully sent local reply, the access log preserves nonempty Envoy response-code details in `responseCodeDetails`. HTTP Callout notes appear there, while the reason code stays `http_callout_responded`.
 
+### Forward proxy actions in the access log
+
+Each entry in `actions` uses `<filter>:<kind>:<unit>`. For example, a rule that sets a request header and selects a forward proxy produces these fields when EPE sends both changes to Envoy.
+
+```json
+{
+  "actions": [
+    "headermutation:mutate:default/payments/route-api#0",
+    "proxy:bypass:default/payments/route-api#0"
+  ],
+  "outcome": "mutated",
+  "reasons": ["request_headers_modified", "upstream_target_overridden"]
+}
+```
+
+`proxy:bypass` means the proxy action stopped evaluation of later rules. It appears even when the rule omits `bypass: true`. Selecting the proxy alone counts as `mutated` because it changes the upstream target. If a pending request-body check denies the request, EPE discards the selection and reports `blocked`.
+
 ## Delivery and backpressure
 
 EPE writes a separate structured access log for every successfully handled request-header stream. The log includes `requestID`, `pod`, HTTP method, host, path, matched unit count, final `outcome`, its `reasons`, actions, skipped filters, and an error when present. It uses one worker and a non-blocking queue of 4,096 entries by default; a full queue drops the log entry and increments `epe_audit_log_dropped_total`.

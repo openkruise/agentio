@@ -24,8 +24,8 @@ import (
 // RouteMutation describes request routing changes. It and all nested values
 // must remain immutable after the filter returns them.
 type RouteMutation struct {
-	// Proxy is a pending policy decision, never a client supplied header.
-	// The first executed selection wins; it does not terminate evaluation.
+	// Proxy is selected by policy. The proxy action stops further rule evaluation
+	// but preserves pending body checks.
 	Proxy *ProxySelection
 	// Upstream is nil when the upstream target is unchanged.
 	Upstream *UpstreamTarget
