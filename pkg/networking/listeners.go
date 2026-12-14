@@ -132,8 +132,7 @@ var (
 	)
 
 	// Shared state must be Hashable to isolate internal connections by outer SNI.
-	captureSNIFilter       = buildCaptureSNIFilter("envoy.hashable_string", outerSNIKey, false)
-	staticCaptureSNIFilter = buildCaptureSNIFilter("envoy.hashable_string", outerSNIKey, true)
+	captureSNIFilter       = buildCaptureSNIFilter("envoy.hashable_string", outerSNIKey)
 	outerTLSIdentityFilter = buildOuterTLSIdentityFilter(outerSNIKey)
 
 	inspectionDeadlineFilter = buildInspectionDeadlineListenerFilter()
@@ -742,13 +741,9 @@ func (b *resourceBuilder) extProcFilter(
 			}
 		}
 	}
-	if !b.legacyGateway {
-		if !slices.Contains(attributes, model.AttributeOuterSNI) {
-			attributes = append(attributes, model.AttributeOuterSNI)
-		}
-		if !features.EnableSNITrafficPolicy && !slices.Contains(attributes, model.AttributeStaticTLSTermination) {
-			attributes = append(attributes, model.AttributeStaticTLSTermination)
-		}
+
+	if !b.legacyGateway && !slices.Contains(attributes, model.AttributeOuterSNI) {
+		attributes = append(attributes, model.AttributeOuterSNI)
 	}
 
 	return httpFilter(name, b.pack(&extprocv3.ExternalProcessor{
@@ -931,8 +926,6 @@ func (b *resourceBuilder) buildTLSTerminateChain(tcpSettings *configv1.TcpSettin
 	capture, relay := captureSNIFilter, relayDownstreamFilter
 	if b.legacyGateway {
 		capture, relay = legacyCaptureSNI, legacyRelayDownstream
-	} else if !features.EnableSNITrafficPolicy {
-		capture = staticCaptureSNIFilter
 	}
 	return &listenerv3.FilterChain{
 		Name:                          tlsTerminateChain,
@@ -1485,29 +1478,19 @@ func workloadSDSConfigSource() *corev3.ConfigSource {
 	}
 }
 
-func buildCaptureSNIFilter(factory, key string, static bool) *listenerv3.Filter {
-	values := []*setstatecommonv3.FilterStateValue{{
-		Key:        &setstatecommonv3.FilterStateValue_ObjectKey{ObjectKey: key},
-		FactoryKey: factory,
-		Value: &setstatecommonv3.FilterStateValue_FormatString{
-			FormatString: formatString("%REQUESTED_SERVER_NAME%"),
-		},
-		SharedWithUpstream: setstatecommonv3.FilterStateValue_ONCE,
-		SkipIfEmpty:        true,
-	}}
-	if static {
-		// EPE must skip implicit HTTPS selections in the same mode as the gateway.
-		values = append(values, &setstatecommonv3.FilterStateValue{
-			Key: &setstatecommonv3.FilterStateValue_ObjectKey{
-				ObjectKey: model.FilterStateStaticTLSTermination,
-			},
-			FactoryKey:         factory,
-			Value:              &setstatecommonv3.FilterStateValue_FormatString{FormatString: formatString("true")},
-			SharedWithUpstream: setstatecommonv3.FilterStateValue_ONCE,
-		})
-	}
+func buildCaptureSNIFilter(factory, key string) *listenerv3.Filter {
 	return networkFilter(
 		"envoy.filters.network.set_filter_state",
-		mustPack(&setstatenetworkv3.Config{OnNewConnection: values}),
+		mustPack(&setstatenetworkv3.Config{OnNewConnection: []*setstatecommonv3.FilterStateValue{
+			{
+				Key:        &setstatecommonv3.FilterStateValue_ObjectKey{ObjectKey: key},
+				FactoryKey: factory,
+				Value: &setstatecommonv3.FilterStateValue_FormatString{
+					FormatString: formatString("%REQUESTED_SERVER_NAME%"),
+				},
+				SharedWithUpstream: setstatecommonv3.FilterStateValue_ONCE,
+				SkipIfEmpty:        true,
+			},
+		}}),
 	)
 }

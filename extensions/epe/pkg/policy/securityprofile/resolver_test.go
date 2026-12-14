@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	v1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
+	"istio.io/istio/pkg/test"
 
 	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
@@ -31,6 +32,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
+	"github.com/openkruise/agentio/pkg/features"
 )
 
 func TestResolverRejectsOnlyEffectiveTLSConnectionDeny(t *testing.T) {
@@ -66,30 +68,28 @@ func TestResolverRejectsOnlyEffectiveTLSConnectionDeny(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name     string
+		enabled  bool
 		profiles []*Profile
 		conn     *httpreq.TLSConnection
 		blocked  bool
 	}{
-		{"explicit deny from Kubernetes", []*Profile{deny}, terminated, true},
-		{"explicit deny from xDS", []*Profile{denyFromXDS}, terminated, true},
-		{"earlier termination wins", []*Profile{inspect, deny}, terminated, false},
-		{"static skips implicit termination", []*Profile{inspect, deny}, &httpreq.TLSConnection{
-			ServerName:        terminated.ServerName,
-			Destination:       terminated.Destination,
-			StaticTermination: true,
-		}, true},
-		{"earlier passthrough wins", []*Profile{passthrough}, terminated, false},
-		{"earlier TCP match ends SNI evaluation", []*Profile{tcpAllow, deny}, terminated, false},
-		{"cleartext request", []*Profile{deny}, nil, false},
-		{"original port misses", []*Profile{deny}, &httpreq.TLSConnection{
+		{"SNI policy disabled", false, []*Profile{deny}, terminated, false},
+		{"explicit deny from Kubernetes", true, []*Profile{deny}, terminated, true},
+		{"explicit deny from xDS", true, []*Profile{denyFromXDS}, terminated, true},
+		{"earlier termination wins", true, []*Profile{inspect, deny}, terminated, false},
+		{"earlier passthrough wins", true, []*Profile{passthrough}, terminated, false},
+		{"earlier TCP match ends SNI evaluation", true, []*Profile{tcpAllow, deny}, terminated, false},
+		{"cleartext request", true, []*Profile{deny}, nil, false},
+		{"original port misses", true, []*Profile{deny}, &httpreq.TLSConnection{
 			ServerName:  terminated.ServerName,
 			Destination: netip.MustParseAddrPort("192.0.2.1:443"),
 		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			test.SetForTest(t, &features.EnableSNITrafficPolicy, tc.enabled)
 			req := testRequest("api.example.com")
 			req.Port = 443
-			req.TerminatedTLS = tc.conn
+			req.TLSConn = tc.conn
 			resolve := NewResolver(benchStore{profiles: tc.profiles}, regs, nil, nil)
 			res, err := resolve(t.Context(), subject.Subject{}, req)
 			if err != nil {
@@ -117,10 +117,11 @@ func TestResolverRejectsOnlyEffectiveTLSConnectionDeny(t *testing.T) {
 }
 
 func TestConnectTLSDenyMatchesOnlyOuterProxy(t *testing.T) {
+	test.SetForTest(t, &features.EnableSNITrafficPolicy, true)
 	regs := claimAll(t, nil)
 	req := testRequest("api.example.com")
 	req.Method, req.Port = http.MethodConnect, 443
-	req.TerminatedTLS = &httpreq.TLSConnection{
+	req.TLSConn = &httpreq.TLSConnection{
 		ServerName:  "proxy.example.com",
 		Destination: netip.MustParseAddrPort("192.0.2.1:8443"),
 	}

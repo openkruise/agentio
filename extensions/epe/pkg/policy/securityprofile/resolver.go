@@ -26,6 +26,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
+	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/policy"
 )
 
@@ -71,7 +72,7 @@ func NewResolver(
 		if len(profiles) == 0 {
 			return engine.Resolution{}, nil
 		}
-		if req.TerminatedTLS != nil && deniesTerminatedTLS(profiles, req.TerminatedTLS) {
+		if features.EnableSNITrafficPolicy && req.TLSConn != nil && deniesTLSConnection(profiles, req.TLSConn) {
 			return engine.Resolution{Units: []engine.Unit{{
 				ID:   filter.UnitID{Name: "tlsDeny"},
 				Cfgs: make([]any, len(regs)),
@@ -103,12 +104,9 @@ func NewResolver(
 }
 
 // Use the gateway's connection-policy order to find an effective explicit TLS deny.
-func deniesTerminatedTLS(profiles []*Profile, conn *httpreq.TLSConnection) bool {
+func deniesTLSConnection(profiles []*Profile, conn *httpreq.TLSConnection) bool {
 	for _, profile := range profiles {
 		for _, rule := range profile.SNIPolicy.GetRules() {
-			if conn.StaticTermination && rule.GetAction() == securityv1.SniAction_SNI_ACTION_TLS_TERMINATION {
-				continue
-			}
 			match := rule.GetMatch()
 			if ports := match.GetPorts(); len(ports) > 0 && !slices.Contains(ports, uint32(conn.Destination.Port())) {
 				continue

@@ -611,12 +611,11 @@ func TestExtractPolicyIdentitiesFromCapturedContext(t *testing.T) {
 
 func TestExtractTerminatedProxyConnect(t *testing.T) {
 	attrs := makeAttrs(t, map[string]any{
-		FilterStateDownstreamPeerName:       "pod",
-		FilterStateDownstreamPeerNamespace:  "default",
-		AttrDestinationAddress:              "192.0.2.1:8443",
-		AttrDestinationPort:                 8443,
-		model.AttributeOuterSNI:             "proxy.example.com",
-		model.AttributeStaticTLSTermination: "true",
+		FilterStateDownstreamPeerName:      "pod",
+		FilterStateDownstreamPeerNamespace: "default",
+		AttrDestinationAddress:             "192.0.2.1:8443",
+		AttrDestinationPort:                8443,
+		model.AttributeOuterSNI:            "proxy.example.com",
 	})
 	_, req := Extract(t.Context(), makeHTTPHeaders(httpreq.Headers{
 		":method":    {"CONNECT"},
@@ -626,12 +625,11 @@ func TestExtractTerminatedProxyConnect(t *testing.T) {
 		t.Fatalf("CONNECT target = %s:%d, original destination = %s", req.Host, req.Port, req.OriginalDestination)
 	}
 	want := httpreq.TLSConnection{
-		ServerName:        "proxy.example.com",
-		Destination:       netip.MustParseAddrPort("192.0.2.1:8443"),
-		StaticTermination: true,
+		ServerName:  "proxy.example.com",
+		Destination: netip.MustParseAddrPort("192.0.2.1:8443"),
 	}
-	if req.TerminatedTLS == nil || *req.TerminatedTLS != want {
-		t.Fatalf("outer TLS = %+v, want %+v", req.TerminatedTLS, want)
+	if req.TLSConn == nil || *req.TLSConn != want {
+		t.Fatalf("outer TLS = %+v, want %+v", req.TLSConn, want)
 	}
 }
 

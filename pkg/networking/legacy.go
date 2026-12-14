@@ -50,7 +50,7 @@ var (
 		legacyLocalPrincipal,
 		true,
 	)
-	legacyCaptureSNI                        = buildCaptureSNIFilter("istio.hashable_string", legacyOuterSNIKey, false)
+	legacyCaptureSNI                        = buildCaptureSNIFilter("istio.hashable_string", legacyOuterSNIKey)
 	legacyOuterTLSIdentityFilter            = buildOuterTLSIdentityFilter(legacyOuterSNIKey)
 	legacyConnectProxyTLSIdentityHTTPFilter = buildConnectProxyTLSIdentityHTTPFilter(legacyOuterSNIKey, "")
 	legacySNIHostMatchRBACFilter            = buildHostMatchRBACFilter(

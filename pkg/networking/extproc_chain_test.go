@@ -108,8 +108,7 @@ func TestAdditionalExtProcChain(t *testing.T) {
 							if err := f.GetTypedConfig().UnmarshalTo(cfg); err != nil {
 								t.Fatal(err)
 							}
-							if slices.Contains(cfg.RequestAttributes, model.AttributeOuterSNI) == legacy ||
-								slices.Contains(cfg.RequestAttributes, model.AttributeStaticTLSTermination) == legacy {
+							if slices.Contains(cfg.RequestAttributes, model.AttributeOuterSNI) == legacy {
 								t.Errorf(
 									"%s outer SNI attributes = %v, legacy = %t",
 									f.Name,
