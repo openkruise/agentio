@@ -453,9 +453,6 @@ func startEnvoyBootstrap(
 	}, "Envoy listener accepts connections")
 	return r
 }
-func (r *runtime) counter(t *testing.T, name string) int {
-	return r.stat(t, "listener_manager.lds."+name)
-}
 func (r *runtime) stat(t *testing.T, name string) int {
 	t.Helper()
 	client := http.Client{Timeout: 2 * time.Second}
@@ -489,13 +486,19 @@ func (r *runtime) reload(t *testing.T, edit func(object), reject bool) {
 		nested(invalid, "typed_config", "value")["filter_name"] = "unknown-filter"
 		setFilters(listener, append(fs[:len(fs)-1], invalid, fs[len(fs)-1]))
 	}
-	name := "update_success"
-	if reject {
-		name = "update_rejected"
+	// LDS acceptance can precede listener installation on the workers.
+	// This fixture updates one listener, with one completion per worker.
+	stat, delta := "listener_manager.lds.update_rejected", 1
+	if !reject {
+		stat = "listener_manager.listener_create_success"
+		delta = r.stat(t, "server.concurrency")
+		if delta == 0 {
+			t.Fatal("missing Envoy worker count")
+		}
 	}
-	before := r.counter(t, name)
+	want := r.stat(t, stat) + delta
 	r.writeLDS(t, listener)
-	testutil.Eventually(t, func() bool { return r.counter(t, name) > before }, "LDS counter increments")
+	testutil.Eventually(t, func() bool { return r.stat(t, stat) >= want }, stat+" reaches expected count")
 }
 
 type stream struct {
