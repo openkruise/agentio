@@ -433,9 +433,23 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 		{"passthrough_proxy_ip_denied", true, false, true, "sni-proxy-deny"},
 		{"passthrough_proxy_ip_as_origin_denied", true, false, true, ""},
 		{"passthrough_dns_failure", true, true, true, "sni-dns"}, {"passthrough_proxy_ca_failure", true, true, true, "sni-proxy-ca"},
-		{"connect_502", true, true, false, "502"}, {"later_block", false, false, false, "block"},
+		{"connect_502", true, true, false, "502"},
+
+		// Same-rule actions use filter order. Separate rules use policy order.
 		{"mcp_body_deny", false, false, false, "mcp"},
 		{"mcp_body_allow_post_observer", true, true, false, ""},
+		{"header_proxy_bypass", false, false, false, ""},
+		{"mcp_deny_before_proxy", false, false, false, "mcp"},
+		{"mcp_allow_before_proxy", true, true, false, ""},
+		{"proxy_before_mcp_deny", false, false, false, ""},
+		{"later_block", false, false, false, ""},
+		{"block_before_proxy", false, false, false, "block"},
+		{"proxy_before_proxy", false, false, false, ""},
+		{"bypass_before_proxy", false, false, false, ""},
+		{"proxy_before_bypass", false, false, false, ""},
+		{"header_before_proxy", false, false, false, ""},
+		{"proxy_before_header", false, false, false, ""},
+
 		{"ordinary_http", false, false, false, ""}, {"ordinary_https", true, true, false, ""},
 		{"ordinary_http_no_primary_trailers", false, false, false, ""},
 		{"ordinary_https_no_primary_trailers", true, true, false, ""},
@@ -460,7 +474,10 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			applicationConnect := strings.HasPrefix(c.name, "unmanaged_connect_")
 			ordinary := strings.HasPrefix(c.name, "ordinary_")
+			direct := ordinary || c.name == "bypass_before_proxy"
 			mcpBodyAllow := c.name == "mcp_body_allow_post_observer"
+			waitForMCP := mcpBodyAllow || c.name == "mcp_allow_before_proxy"
+			competingProxies := c.name == "proxy_before_proxy"
 			concurrentProxies := c.name == "concurrent_https_proxies"
 			sameProxyAddress := c.name == "sequence_http_proxy_identity" || c.name == "sequence_https_proxy_identity"
 			withTrailers := strings.HasSuffix(c.name, "_trailers")
@@ -502,21 +519,21 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 					(r.URL.Query().Get("AccessKeyId") != "test-ak" || r.URL.Query().Get("Signature") == "old" || r.URL.Query().Get("Signature") == "") {
 					t.Errorf("signed query missing: %s", r.URL.RawQuery)
 				}
-				if c.passthrough && r.Header.Get("x-egress-route") != "" {
-					t.Error("passthrough modified HTTP")
+				wantHeader := "payments"
+				if c.passthrough || strings.HasPrefix(c.name, "only_proxy") ||
+					strings.Contains(c.name, "no_primary") || strings.Contains(c.name, "header_skip") ||
+					c.name == "proxy_before_header" || c.name == "bypass_before_proxy" {
+					wantHeader = ""
 				}
-				if !c.passthrough && !strings.HasPrefix(c.name, "only_proxy") &&
-					!strings.Contains(c.name, "no_primary") &&
-					!strings.Contains(c.name, "header_skip") &&
-					r.Header.Get("x-egress-route") != "payments" {
-					t.Error("EPE header modification missing")
+				if got := r.Header.Get("x-egress-route"); got != wantHeader {
+					t.Errorf("origin x-egress-route = %q, want %q", got, wantHeader)
 				}
 				if (mcpBodyAllow || c.name == "ordinary_http_postprocessor") &&
 					(r.Header.Get("x-post-processor") != "modified" ||
 						r.Header.Get("x-agentio-sandbox-token") != "late-token") {
 					t.Error("request lost an additional processor header")
 				}
-				if !c.passthrough && !ordinary && r.Header.Get("proxy-authorization") != "" {
+				if !c.passthrough && !direct && r.Header.Get("proxy-authorization") != "" {
 					t.Error("client proxy-authorization reached the origin")
 				}
 				if !c.passthrough && (r.Header.Get("x-agentio-proxy-trace") != "kept" ||
@@ -581,7 +598,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 				discardTestErr(writeErr)
 				w.Header().Set("X-End", "done")
 			}))
-			if ordinary {
+			if direct {
 				if err := origin.Listener.Close(); err != nil {
 					t.Fatal(err)
 				}
@@ -716,7 +733,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 			var proxyBURL string
 			if sameProxyAddress {
 				proxyBURL = strings.Replace(proxyURL, "proxy.test", proxyIP, 1)
-			} else if strings.HasPrefix(c.name, "sequence") || concurrentProxies {
+			} else if strings.HasPrefix(c.name, "sequence") || concurrentProxies || competingProxies {
 				b := httptest.NewUnstartedServer(wrap("B"))
 				if err := b.Listener.Close(); err != nil {
 					t.Fatal(err)
@@ -766,35 +783,13 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 				second := *spec.Rules[0].DeepCopy()
 				second.Name = "B"
 				second.Actions.Proxy.URL = proxyBURL
-				spec.Rules[0].Match[0].Paths = []api.PathMatch{{Type: api.PathMatchTypeExact, Value: "/a"}}
-				second.Match[0].Paths = []api.PathMatch{{Type: api.PathMatchTypeExact, Value: "/b"}}
+				if !competingProxies {
+					spec.Rules[0].Match[0].Paths = []api.PathMatch{{Type: api.PathMatchTypeExact, Value: "/a"}}
+					second.Match[0].Paths = []api.PathMatch{{Type: api.PathMatchTypeExact, Value: "/b"}}
+				}
 				spec.Rules = append(spec.Rules, second)
 			}
-			if c.fault == "block" {
-				spec.Rules = append(
-					spec.Rules,
-					api.SecurityRule{
-						Match:   []api.RuleMatch{{Domains: []string{"origin.test"}}},
-						Actions: api.SecurityRuleActions{Block: &api.BlockAction{}},
-					},
-				)
-			}
-			if c.fault == "mcp" {
-				if err := json.Unmarshal(
-					[]byte(`{"actions":{"mcpToolPolicy":{"defaultAction":"deny"}}}`),
-					newRule(spec),
-				); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if mcpBodyAllow {
-				if err := json.Unmarshal(
-					[]byte(`{"actions":{"mcpToolPolicy":{"defaultAction":"allow"}}}`),
-					newRule(spec),
-				); err != nil {
-					t.Fatal(err)
-				}
-			}
+			configureProxyChain(c.name, spec)
 			sni, err := policy.CompileSNIRules(spec.Rules)
 			if err != nil {
 				t.Fatal(err)
@@ -962,7 +957,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 			conn = hbone
 			// CONNECT establishes the fixture's authenticated connection boundary.
 			destination := "192.0.2.10:" + originPort
-			if ordinary {
+			if direct {
 				destination = net.JoinHostPort(proxyIP, originPort)
 			}
 			if applicationConnect {
@@ -1108,7 +1103,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 				reader = bufio.NewReader(conn)
 			}
 			method, body := "GET", ""
-			if c.fault == "mcp" || mcpBodyAllow {
+			if c.fault == "mcp" || waitForMCP || c.name == "proxy_before_mcp_deny" {
 				method = "POST"
 				body = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec"}}`
 			}
@@ -1129,7 +1124,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 				method = "POST"
 				body = strings.Repeat("u", 1<<20)
 			}
-			if proxyBURL != "" {
+			if proxyBURL != "" && !competingProxies {
 				paths = []string{"/a", "/b", "/a"}
 			}
 			requestHost := originAuthority
@@ -1151,7 +1146,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 					}
 				} else {
 					sendBody := body
-					if mcpBodyAllow {
+					if waitForMCP {
 						sendBody = ""
 					}
 					if _, err := fmt.Fprintf(
@@ -1165,7 +1160,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 					); err != nil {
 						t.Fatal(err)
 					}
-					if mcpBodyAllow {
+					if waitForMCP {
 						time.Sleep(30 * time.Millisecond)
 						if proxyConnections.Load() != 0 {
 							t.Fatal("proxy dial before final MCP body verdict")
@@ -1228,9 +1223,9 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 				if c.name == "proxy_response_only_processor" && response.Header.Get("x-post-response") != "kept" {
 					t.Fatal("response-only additional processor was restricted")
 				}
-				if c.fault == "block" || c.fault == "mcp" || ordinary {
+				if c.fault == "block" || c.fault == "mcp" || direct {
 					if proxyConnections.Load() != 0 {
-						t.Fatalf("denial opened %d proxy sockets", proxyConnections.Load())
+						t.Fatalf("unexpected proxy sockets: %d", proxyConnections.Load())
 					}
 				}
 				if c.fault == "invalid-scheme" || c.fault == "missing-pin" || c.fault == "empty-pin" ||
@@ -1261,27 +1256,31 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 			if c.fault == "" && originCalls.Load() != int64(len(paths)) {
 				t.Fatalf("origin calls=%d", originCalls.Load())
 			}
-			if mcpBodyAllow && connects.Load() != 1 {
-				t.Fatalf("proxy CONNECTs=%d want 1 after observer ran", connects.Load())
+			if waitForMCP && connects.Load() != 1 {
+				t.Fatalf("proxy CONNECTs=%d want 1 after MCP allowed the body", connects.Load())
 			}
-			if proxyBURL != "" {
+			if c.fault == "" && !direct {
 				outletsMu.Lock()
 				actual := strings.Join(outlets, ",")
 				outletsMu.Unlock()
-				wantOutlets := "A,B,A" // A plaintext origin sends one absolute-form request per hop.
-				if c.originTLS {
+				wantOutlets, wantSockets := "A", int64(1)
+				if proxyBURL != "" && !competingProxies {
+					wantOutlets, wantSockets = "A,B,A", 2
+				}
+				if wantSockets == 2 && c.originTLS {
 					wantOutlets = "A,B" // One CONNECT per tunnel, with the third request back on A.
 					if originPeers[0] == "" || originPeers[1] == "" || originPeers[0] == originPeers[1] ||
 						originPeers[0] != originPeers[2] {
 						t.Fatalf("origin peers for A,B,A = %v", originPeers)
 					}
 				}
-				if actual != wantOutlets || proxyConnections.Load() != 2 {
+				if actual != wantOutlets || proxyConnections.Load() != wantSockets {
 					t.Fatalf(
-						"outlets=%s proxySockets=%d, want %s on two sockets",
+						"outlets=%s proxySockets=%d, want %s on %d sockets",
 						actual,
 						proxyConnections.Load(),
 						wantOutlets,
+						wantSockets,
 					)
 				}
 			}
@@ -1299,9 +1298,41 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 	}
 }
 
-func newRule(spec *api.SecurityProfileSpec) *api.SecurityRule {
-	spec.Rules = append(spec.Rules, api.SecurityRule{Match: []api.RuleMatch{{Domains: []string{"origin.test"}}}})
-	return &spec.Rules[len(spec.Rules)-1]
+func configureProxyChain(name string, spec *api.SecurityProfileSpec) {
+	if len(spec.Rules) != 1 {
+		return
+	}
+	proxy := &spec.Rules[0]
+	other := api.SecurityRule{Name: "other", Match: proxy.Match}
+	switch name {
+	case "mcp_body_deny":
+		proxy.Actions.MCPToolPolicy = &api.MCPToolPolicySpec{DefaultAction: "deny"}
+		return
+	case "mcp_body_allow_post_observer":
+		proxy.Actions.MCPToolPolicy = &api.MCPToolPolicySpec{DefaultAction: "allow"}
+		return
+	case "header_proxy_bypass":
+		proxy.Actions.Bypass = true
+		return
+	case "mcp_deny_before_proxy", "proxy_before_mcp_deny":
+		other.Actions.MCPToolPolicy = &api.MCPToolPolicySpec{DefaultAction: "deny"}
+	case "mcp_allow_before_proxy":
+		other.Actions.MCPToolPolicy = &api.MCPToolPolicySpec{DefaultAction: "allow"}
+	case "block_before_proxy", "later_block":
+		other.Actions.Block = &api.BlockAction{}
+	case "bypass_before_proxy", "proxy_before_bypass":
+		other.Actions.Bypass = true
+	case "header_before_proxy", "proxy_before_header":
+		other.Actions.HeaderManipulation = proxy.Actions.HeaderManipulation
+		proxy.Actions.HeaderManipulation = nil
+	default:
+		return
+	}
+	if strings.HasSuffix(name, "_before_proxy") {
+		spec.Rules = []api.SecurityRule{other, *proxy}
+	} else {
+		spec.Rules = append(spec.Rules, other)
+	}
 }
 
 func nativeLivePorter(
