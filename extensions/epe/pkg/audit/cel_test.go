@@ -17,8 +17,8 @@ import (
 	"testing"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/eval"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
-	"github.com/openkruise/agentio/pkg/httpreq"
 )
 
 // baseScope builds an empty inputs.Scope for the fixtures that need a working

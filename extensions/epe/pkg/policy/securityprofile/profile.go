@@ -34,7 +34,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/audit"
-	"github.com/openkruise/agentio/pkg/httpreq"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/policy"
 )
@@ -49,6 +49,19 @@ type Rule struct {
 	Audits  []*audit.Audit
 }
 
+// matchInput borrows the request maps for the duration of policy evaluation.
+func matchInput(req *httpreq.HTTPRequest) policy.HTTPMatchInput {
+	return policy.HTTPMatchInput{
+		Host:    req.Host,
+		Port:    req.Port,
+		Path:    req.Path,
+		Method:  req.Method,
+		Scheme:  req.Scheme,
+		Headers: req.Headers,
+		Query:   req.Query,
+	}
+}
+
 // MatchesRequest returns true if the request matches ANY of this rule's conditions.
 func (cr *Rule) MatchesRequest(req *httpreq.HTTPRequest) bool {
 	return cr.MatchingIndex(req) >= 0
@@ -60,7 +73,8 @@ func (cr *Rule) MatchesRequest(req *httpreq.HTTPRequest) bool {
 // can attribute the decision (used by the audit stream logger to rebuild
 // MatchedCriteria without re-running the matcher).
 func (cr *Rule) MatchingIndex(req *httpreq.HTTPRequest) int {
-	return cr.Matches.MatchingIndex(req)
+	input := matchInput(req)
+	return cr.Matches.MatchingIndex(&input)
 }
 
 // compileRules compiles all rules from a Profile spec into Rules. The first

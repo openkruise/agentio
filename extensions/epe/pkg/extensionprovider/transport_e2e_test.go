@@ -39,10 +39,10 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/extproc"
 	"github.com/openkruise/agentio/extensions/epe/pkg/extproc/attributes"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/httpcallout"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 	"github.com/openkruise/agentio/pkg/config"
-	"github.com/openkruise/agentio/pkg/httpreq"
 	fixture "github.com/openkruise/agentio/test/fixtures/httpcallout"
 )
 

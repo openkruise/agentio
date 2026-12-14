@@ -20,7 +20,7 @@ import (
 	"testing"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
-	"github.com/openkruise/agentio/pkg/httpreq"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 )
 
 func run(t *testing.T, f filter.Filter, host string, port int32) *filter.RouteMutation {

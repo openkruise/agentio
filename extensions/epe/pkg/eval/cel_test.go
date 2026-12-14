@@ -24,8 +24,8 @@ import (
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/interpreter"
 
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
-	"github.com/openkruise/agentio/pkg/httpreq"
 )
 
 // layerAuditOnly layers audit-only variables over a scope activation as a

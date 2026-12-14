@@ -19,7 +19,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/openkruise/agentio/pkg/httpreq"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/pkg/policy"
 
 	v1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
@@ -253,6 +253,18 @@ func TestCompileRuleMatch_AndMatches(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "last header and first query value in request order",
+			raw: v1alpha1.RuleMatch{
+				Domains:     []string{"api.example.test"},
+				Headers:     []v1alpha1.HeaderMatch{{Name: "X-Client", Value: "console"}},
+				QueryParams: []v1alpha1.QueryParamMatch{{Name: "view", Value: "summary"}},
+			},
+			req: reqInfo("api.example.test", "/", "GET", 443,
+				httpreq.Headers{"x-client": {"other", "console"}},
+				url.Values{"view": {"summary", "other"}}),
+			want: true,
+		},
+		{
 			name: "query param exact match",
 			raw: v1alpha1.RuleMatch{
 				Domains: []string{"*"},
@@ -351,7 +363,8 @@ func TestCompileRuleMatch_AndMatches(t *testing.T) {
 				return
 			}
 			rm := mustCompileRuleMatch(t, tc.raw)
-			if got := rm.Matches(&tc.req); got != tc.want {
+			input := matchInput(&tc.req)
+			if got := rm.Matches(&input); got != tc.want {
 				t.Errorf("Matches() = %v, want %v", got, tc.want)
 			}
 		})
@@ -516,7 +529,8 @@ func TestCompileRuleMatch_ValidRegexAlwaysCarriesProgram(t *testing.T) {
 		Headers: httpreq.Headers{"x-k": {"v2"}},
 		Query:   url.Values{"q": []string{"abc"}},
 	}
-	if !m.Matches(&req) {
+	input := matchInput(&req)
+	if !m.Matches(&input) {
 		t.Error("a request satisfying every compiled regex did not match")
 	}
 }

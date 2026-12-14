@@ -35,8 +35,8 @@ import (
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/credential"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
-	"github.com/openkruise/agentio/pkg/httpreq"
 )
 
 // FilterName is the chain attribution used by metrics and accesslog.

@@ -18,7 +18,7 @@ import (
 	"encoding/base64"
 	"testing"
 
-	"github.com/openkruise/agentio/pkg/httpreq"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 )

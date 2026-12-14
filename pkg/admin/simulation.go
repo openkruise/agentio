@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 
 	agents "github.com/openkruise/agents-api/agents/v1alpha1"
@@ -30,7 +31,6 @@ import (
 
 	security "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/pkg/diagnosis"
-	"github.com/openkruise/agentio/pkg/httpreq"
 	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/policy"
 	"github.com/openkruise/agentio/pkg/validation"
@@ -45,43 +45,65 @@ type simulationRequest struct {
 	Headers      map[string]string `json:"headers,omitempty"`
 }
 
-func (s simulationRequest) httpRequest(ctx context.Context) (httpreq.HTTPRequest, error) {
+func (s simulationRequest) matchInput(ctx context.Context) (policy.HTTPMatchInput, error) {
 	u, err := url.ParseRequestURI(s.URL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil ||
 		strings.Contains(s.URL, "#") {
-		return httpreq.HTTPRequest{}, fmt.Errorf("expected an absolute HTTP(S) URL without userinfo or fragment")
+		return policy.HTTPMatchInput{}, fmt.Errorf("expected an absolute HTTP(S) URL without userinfo or fragment")
 	}
 	if !httpguts.ValidHeaderFieldName(s.Method) || strings.EqualFold(s.Method, "CONNECT") {
-		return httpreq.HTTPRequest{}, fmt.Errorf("expected an HTTP method for a post-TLS HTTP request")
+		return policy.HTTPMatchInput{}, fmt.Errorf("expected an HTTP method for a post-TLS HTTP request")
 	}
-	headers := httpreq.Headers{
-		":method":    {s.Method},
-		":authority": {u.Host},
-		":scheme":    {u.Scheme},
-		":path":      {u.RequestURI()},
+	port, err := s.destinationPort(u)
+	if err != nil {
+		return policy.HTTPMatchInput{}, err
 	}
+	headers := make(map[string][]string, len(s.Headers))
 	for name, value := range s.Headers {
 		key := strings.ToLower(name)
 		if !httpguts.ValidHeaderFieldName(key) || !httpguts.ValidHeaderFieldValue(value) {
-			return httpreq.HTTPRequest{}, fmt.Errorf("invalid HTTP header")
+			return policy.HTTPMatchInput{}, fmt.Errorf("invalid HTTP header")
 		}
 		if _, ok := headers[key]; ok {
-			return httpreq.HTTPRequest{}, fmt.Errorf("duplicate header %q", key)
+			return policy.HTTPMatchInput{}, fmt.Errorf("duplicate header %q", key)
 		}
 		headers[key] = []string{value}
 	}
-	request, err := httpreq.Parse(headers)
+	query, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
+		// As in EPE, valid pairs still participate in matching.
 		slog.DebugContext(ctx, "using partial query for request simulation", "error", err)
 	}
+	return policy.HTTPMatchInput{
+		Host:    u.Hostname(),
+		Port:    port,
+		Path:    cmp.Or(u.EscapedPath(), "/"),
+		Method:  s.Method,
+		Scheme:  u.Scheme,
+		Headers: headers,
+		Query:   query,
+	}, nil
+}
+
+func (s simulationRequest) destinationPort(u *url.URL) (int32, error) {
 	if s.Destination != "" {
 		addr, err := netip.ParseAddrPort(s.Destination)
 		if err != nil || addr.Port() == 0 {
-			return request, fmt.Errorf("destination must be an IP:port")
+			return 0, fmt.Errorf("destination must be an IP:port")
 		}
-		request.OriginalDestination, request.Port = addr, int32(addr.Port())
+		return int32(addr.Port()), nil
 	}
-	return request, nil
+	if raw := u.Port(); raw != "" {
+		port, err := strconv.ParseUint(raw, 10, 16)
+		// EPE infers the scheme port when the authority has no usable port.
+		if err == nil && port > 0 {
+			return int32(port), nil
+		}
+	}
+	if u.Scheme == "https" {
+		return 443, nil
+	}
+	return 80, nil
 }
 
 type traceStep struct {
@@ -218,7 +240,7 @@ func (p *inspection) initialTrace(sandboxUID string) httpTrace {
 }
 
 // Simulate against the pinned publication without running filters or calling providers.
-func (p *inspection) simulate(req httpreq.HTTPRequest, sandboxUID string) httpTrace {
+func (p *inspection) simulate(req policy.HTTPMatchInput, sandboxUID string) httpTrace {
 	trace := p.initialTrace(sandboxUID)
 	if trace.Outcome != "destinationAuthorization" {
 		return trace

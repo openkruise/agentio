@@ -24,8 +24,8 @@ import (
 	"time"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/pkg/dns"
-	"github.com/openkruise/agentio/pkg/httpreq"
 )
 
 type authorizeFunc func(context.Context, *filter.Stream) (*filter.UpstreamTarget, *filter.Reply, error)

@@ -22,10 +22,10 @@ import (
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/egressauthz"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 	"github.com/openkruise/agentio/extensions/epe/pkg/testing/enginetest"
 	"github.com/openkruise/agentio/pkg/dns"
-	"github.com/openkruise/agentio/pkg/httpreq"
 )
 
 // Exercise target resolution through the request engine with an empty rule chain.

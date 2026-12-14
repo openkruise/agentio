@@ -22,9 +22,20 @@ import (
 	"strings"
 
 	v1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
-
-	"github.com/openkruise/agentio/pkg/httpreq"
 )
+
+// HTTPMatchInput contains only the fields used by HTTP policy rules.
+// Path is escaped, Port is the effective destination port, and header names
+// are lowercase. Matching reads the original header and query value order.
+type HTTPMatchInput struct {
+	Host    string
+	Port    int32
+	Path    string
+	Method  string
+	Scheme  string
+	Headers map[string][]string
+	Query   url.Values
+}
 
 // pathMatcher is a pre-compiled path matcher for a single PathMatch entry.
 type pathMatcher struct {
@@ -119,7 +130,7 @@ func CompileHTTPMatch(raw v1alpha1.RuleMatch) (HTTPMatch, error) {
 
 // Matches checks if the request matches this compiled HTTPMatch condition.
 // All specified sub-conditions must be satisfied (AND semantics).
-func (rm *HTTPMatch) Matches(req *httpreq.HTTPRequest) bool {
+func (rm *HTTPMatch) Matches(req *HTTPMatchInput) bool {
 	if !rm.matchDomain(req.Host) {
 		return false
 	}
@@ -215,7 +226,7 @@ func (rm *HTTPMatch) matchScheme(scheme string) bool {
 	return false
 }
 
-func (rm *HTTPMatch) matchHeaders(reqHeaders httpreq.Headers) bool {
+func (rm *HTTPMatch) matchHeaders(reqHeaders map[string][]string) bool {
 	for i := range rm.Headers {
 		h := &rm.Headers[i]
 		values := reqHeaders[h.Name]
@@ -271,7 +282,7 @@ func CompileHTTPMatches(rule v1alpha1.SecurityRule) (HTTPMatches, error) {
 }
 
 // MatchingIndex returns the first matching clause, or -1 if no clause matches.
-func (matches HTTPMatches) MatchingIndex(req *httpreq.HTTPRequest) int {
+func (matches HTTPMatches) MatchingIndex(req *HTTPMatchInput) int {
 	for i := range matches {
 		if matches[i].Matches(req) {
 			return i

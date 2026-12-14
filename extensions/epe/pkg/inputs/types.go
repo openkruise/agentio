@@ -16,8 +16,8 @@ package inputs
 import (
 	"strings"
 
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
-	"github.com/openkruise/agentio/pkg/httpreq"
 )
 
 // Workload is the source Workload's expression view. Exposed to templates as

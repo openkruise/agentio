@@ -18,7 +18,7 @@ import (
 	"testing"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
-	"github.com/openkruise/agentio/pkg/httpreq"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 )
 
 // The signature must cover the query Envoy forwards, byte for byte. Rebuilding

@@ -31,8 +31,8 @@ import (
 	"github.com/go-logr/logr"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
-	"github.com/openkruise/agentio/pkg/httpreq"
 )
 
 func resolveNone(context.Context, subject.Subject, *httpreq.HTTPRequest) (engine.Resolution, error) {

@@ -19,7 +19,7 @@ import (
 	"net/netip"
 	"strings"
 
-	"github.com/openkruise/agentio/pkg/httpreq"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 )
 
 // RequestAfterMutations projects routing headers without changing the matching input.

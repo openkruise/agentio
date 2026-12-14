@@ -105,6 +105,7 @@ extensions/epe/
 │   │                        # chain and loggers; hosts the arch guard tests.
 │   ├── eval/                # CEL/template evaluation.
 │   ├── inputs/              # Shared request evaluation scope.
+│   ├── httpreq/             # Neutral HTTP request tuple.
 │   ├── audit/               # Audit routing and CEL conditions, plus the shared
 │   │   │                    # bounded async delivery primitive.
 │   │   ├── accesslog/       # Per-request audit log entries.
@@ -124,9 +125,9 @@ extensions/epe/
 └── docker/                  # Runtime container image definition.
 ```
 
-EPE and the admin workbench share request parsing in [pkg/httpreq](../../pkg/httpreq),
-HTTP matching in [pkg/policy](../../pkg/policy) and Aliyun signing in
-[pkg/aliyun/sign](../../pkg/aliyun/sign). EPE owns filter registration and execution.
+EPE extracts its request from Envoy headers. The admin simulator parses a URL
+and user-supplied headers independently. Both use the HTTP matcher in
+[pkg/policy](../../pkg/policy) and the Aliyun signer in [pkg/aliyun/sign](../../pkg/aliyun/sign).
 
 ## Build and test
 

@@ -104,7 +104,7 @@ func (s *Server) simulateRequest(r *http.Request, ns, name, target string) (any,
 		) {
 		return nil, apierrors.NewBadRequest("Sandbox is not bound to this workload in this inspection")
 	}
-	request, err := flow.httpRequest(r.Context())
+	request, err := flow.matchInput(r.Context())
 	if err != nil {
 		return nil, apierrors.NewBadRequest(err.Error())
 	}

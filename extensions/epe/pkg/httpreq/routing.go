@@ -15,7 +15,6 @@
 package httpreq
 
 import (
-	"net/url"
 	"strconv"
 	"strings"
 )
@@ -69,45 +68,4 @@ func InferPortFromScheme(scheme string) int32 {
 	default:
 		return 0
 	}
-}
-
-// Parse extracts an HTTPRequest from Envoy header values.
-// Envoy sends pseudo-headers (:method, :path, :authority, :scheme) and the
-// Host header. :authority is the gRPC/HTTP2 equivalent of Host.
-//
-// Splits performed here:
-//   - :authority "host:port"  -> Host, Port
-//   - :path "/p?q=1"          -> Path, Query
-//
-// Port inference: for ordinary requests whose :authority does not include an
-// explicit port, the default is taken from :scheme — http=80, https=443. A
-// CONNECT authority must name its target port explicitly; its :scheme belongs
-// to the proxy hop and is never used to invent a tunnel target port. The
-// :scheme value itself is stored on HTTPRequest.Scheme.
-//
-// A malformed query returns the successfully parsed pairs along with the error.
-func Parse(headers Headers) (HTTPRequest, error) {
-	info := HTTPRequest{
-		Headers: headers,
-		Method:  headers.Last(":method"),
-		Scheme:  headers.Last(":scheme"),
-	}
-
-	if auth := headers.Last(":authority"); auth != "" {
-		info.Host, info.Port = SplitHostPort(auth)
-	} else if host := headers.Last("host"); host != "" {
-		info.Host, info.Port = SplitHostPort(host)
-	}
-
-	if info.Port == 0 && !strings.EqualFold(info.Method, "CONNECT") {
-		info.Port = InferPortFromScheme(info.Scheme)
-	}
-
-	info.Path, info.RawQuery, _ = strings.Cut(headers.Last(":path"), "?")
-	if info.RawQuery == "" {
-		return info, nil
-	}
-	var err error
-	info.Query, err = url.ParseQuery(info.RawQuery)
-	return info, err
 }

@@ -17,8 +17,8 @@ import (
 	"testing"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/eval"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
-	"github.com/openkruise/agentio/pkg/httpreq"
 )
 
 // benchSink defeats dead-code elimination.

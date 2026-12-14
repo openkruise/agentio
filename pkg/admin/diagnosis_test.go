@@ -197,7 +197,7 @@ func TestSimulationDoesNotExecuteCallout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := (simulationRequest{Method: "GET", URL: "https://api.example.com/path", Destination: "192.0.2.7:8443"}).httpRequest(
+	req, err := (simulationRequest{Method: "GET", URL: "https://api.example.com/path", Destination: "192.0.2.7:8443"}).matchInput(
 		t.Context(),
 	)
 	if err != nil || req.Port != 8443 {
@@ -249,13 +249,52 @@ func TestTCPCheckpointIsDistinctFromHTTPRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := (simulationRequest{Method: "GET", URL: "https://api.example.test/"}).httpRequest(t.Context())
+	req, err := (simulationRequest{Method: "GET", URL: "https://api.example.test/"}).matchInput(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	steps := view.simulate(req, "").Steps
 	if len(steps) != 2 || steps[0].TCP || !steps[1].TCP || steps[1].Outcome != "runtime" {
 		t.Fatalf("incorrect HTTP/TCP trace: %+v", steps)
+	}
+}
+
+func TestSimulationMatchInput(t *testing.T) {
+	for _, tc := range []struct {
+		url         string
+		destination string
+		host        string
+		port        int32
+		path        string
+	}{
+		{"http://api.test", "", "api.test", 80, "/"},
+		{"https://api.test/a%2Fb?x=1", "", "api.test", 443, "/a%2Fb"},
+		{"https://[2001:db8::1]:8443/data", "", "2001:db8::1", 8443, "/data"},
+		{"http://api.test:8080/", "[2001:db8::1]:9000", "api.test", 9000, "/"},
+		{"https://api.test:0", "", "api.test", 443, "/"},
+		{"http://api.test:65536", "", "api.test", 80, "/"},
+	} {
+		flow := simulationRequest{Method: "GET", URL: tc.url, Destination: tc.destination}
+		input, err := flow.matchInput(t.Context())
+		if err != nil || input.Host != tc.host || input.Port != tc.port || input.Path != tc.path {
+			t.Errorf("%s with destination %q: %+v, %v", tc.url, tc.destination, input, err)
+		}
+	}
+
+	flow := simulationRequest{
+		Method:  "POST",
+		URL:     "https://api.test/?view=a%2Bb&bad=%XX&view=other",
+		Headers: map[string]string{"X-Client": "console"},
+	}
+	input, err := flow.matchInput(t.Context())
+	if err != nil || input.Method != "POST" || input.Scheme != "https" ||
+		!slices.Equal(input.Query["view"], []string{"a+b", "other"}) ||
+		!slices.Equal(input.Headers["x-client"], []string{"console"}) {
+		t.Fatalf("unexpected match input: %+v, %v", input, err)
+	}
+	flow.Headers["x-client"] = "duplicate"
+	if _, err := flow.matchInput(t.Context()); err == nil {
+		t.Fatal("accepted duplicate header names with different casing")
 	}
 }
 
@@ -306,7 +345,7 @@ func TestSimulationMatchClausesAndBypass(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			flow := simulationRequest{Method: "GET", URL: tc.url, Destination: tc.destination, Headers: tc.headers}
-			req, err := flow.httpRequest(t.Context())
+			req, err := flow.matchInput(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -446,7 +485,7 @@ func TestSimulationActionOrder(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req, err := (simulationRequest{Method: "GET", URL: "https://example.test"}).httpRequest(t.Context())
+			req, err := (simulationRequest{Method: "GET", URL: "https://example.test"}).matchInput(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -22,7 +22,7 @@ package securityprofile
 import (
 	"fmt"
 
-	"github.com/openkruise/agentio/pkg/httpreq"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
@@ -82,6 +82,7 @@ func newBinder(regs []filter.Registration, targets *egressauthz.Aggregate) *bind
 // The caller must discard the execution plan when err != nil.
 func (b *binder) bind(profiles []*Profile, req *httpreq.HTTPRequest, workload inputs.Workload) (binding, error) {
 	request := inputs.RequestFrom(*req)
+	match := matchInput(req)
 
 	type checkpoint struct {
 		profileIndex int
@@ -101,7 +102,7 @@ func (b *binder) bind(profiles []*Profile, req *httpreq.HTTPRequest, workload in
 		}
 		for i := range profile.Rules {
 			rule := &profile.Rules[i]
-			matchIdx := rule.MatchingIndex(req)
+			matchIdx := rule.Matches.MatchingIndex(&match)
 			if matchIdx < 0 {
 				continue
 			}
