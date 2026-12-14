@@ -140,15 +140,13 @@ mod tests {
         assert_eq!(
             old.policy()
                 .unwrap()
-                .evaluate_sni(Some("api.test"), target, true)
+                .evaluate_sni(Some("api.test"), target)
                 .unwrap()
                 .0,
             Action::Passthrough
         );
         assert_eq!(
-            new.policy()
-                .unwrap()
-                .evaluate_sni(Some("api.test"), target, true),
+            new.policy().unwrap().evaluate_sni(Some("api.test"), target),
             Err("sni_policy_denied")
         );
         let hash = old.hash().to_string();

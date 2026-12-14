@@ -93,7 +93,7 @@ func TestEnvoyEndpointServiceEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	test.SetForTest(t, &features.GatewayRootCAPath, rootPath)
-	for _, mode := range []string{"http", "http_no_epe", "passthrough", "terminate", "terminate_no_epe", "passthrough_policy", "terminate_policy", "passthrough_explicit", "passthrough_excluded_policy"} {
+	for _, mode := range []string{"http", "http_no_epe", "passthrough", "terminate", "terminate_no_epe", "passthrough_policy", "terminate_policy", "passthrough_excluded_policy"} {
 		t.Run(mode, func(t *testing.T) {
 			test.SetForTest(t, &features.EnableSNITrafficPolicy, strings.HasSuffix(mode, "policy"))
 			var originCalls, originHandshakes, originConnections, dnsQueries, epeCalls atomic.Int64
@@ -273,7 +273,7 @@ func TestEnvoyEndpointServiceEntry(t *testing.T) {
 					trafficCase{"epe_denial", "127.0.0.1", "allowed.invalid", "allowed.invalid", "/deny", 403},
 				)
 			}
-			if isTLS {
+			if features.EnableSNITrafficPolicy {
 				cases = append(
 					cases,
 					trafficCase{"policy_denial", "127.0.0.1", "allowed.invalid", "allowed.invalid", "/", 0},
@@ -482,10 +482,10 @@ func endpointServiceEntryConfig(
 		{Hosts: []string{"other.invalid"}, Endpoints: []*configv1.EgressServiceEntryEndpoint{{Address: "127.0.0.2"}}},
 		{Hosts: []string{"shared.invalid"}, Endpoints: []*configv1.EgressServiceEntryEndpoint{{Address: "127.0.0.1"}}},
 	}}}
-	if strings.HasPrefix(mode, "terminate") || mode == "passthrough_explicit" {
-		config.gateway.TlsTermination = &configv1.TlsTerminationConfig{IncludeHosts: []string{"*"}}
-	} else if mode == "passthrough_excluded_policy" {
+	if mode == "passthrough_excluded_policy" {
 		config.gateway.TlsTermination = &configv1.TlsTerminationConfig{ExcludeHosts: []string{"*"}}
+	} else if strings.HasPrefix(mode, "terminate") {
+		config.gateway.TlsTermination = &configv1.TlsTerminationConfig{IncludeHosts: []string{"*"}}
 	}
 	if epePort != 0 {
 		config.extProc = &configv1.ExtProcProvider{Service: "127.0.0.1", Port: epePort, MessageTimeout: "1s"}
@@ -518,21 +518,23 @@ func endpointServiceEntryConfig(
 		}},
 	}
 	// Exercise the production modules, with loopback origins allowed only by this fixture.
-	// The static case must skip the implicit HTTPS selection and still see a later deny.
-	rules := `{"match":{"sni":["*"]},"action":"SNI_ACTION_TLS_TERMINATION"}`
-	if mode == "passthrough_policy" || mode == "passthrough_explicit" {
-		rules = `{"match":{"sni":["*"]},"action":"SNI_ACTION_PASSTHROUGH"}`
+	policyJSON := `{"profiles":[]}`
+	if features.EnableSNITrafficPolicy {
+		action := "SNI_ACTION_PASSTHROUGH"
+		if strings.HasPrefix(mode, "terminate") || mode == "passthrough_excluded_policy" {
+			action = "SNI_ACTION_TLS_TERMINATION"
+		}
+		allow := fmt.Sprintf(
+			`{"profiles":[{"uid":"test","sniPolicy":{"rules":[{"match":{"sni":["*"]},"action":%q}]}}]}`,
+			action,
+		)
+		deny := `{"profiles":[{"uid":"test","sniPolicy":{"rules":[{"match":{"sni":["*"]},"action":"SNI_ACTION_DENY"}]}}]}`
+		policyJSON = fmt.Sprintf(
+			`%%CEL('x-test-tls-action' in request.headers && request.headers['x-test-tls-action'] == 'deny' ? %q : %q)%%`,
+			deny,
+			allow,
+		)
 	}
-	deny := `{"match":{"sni":["*"]},"action":"SNI_ACTION_DENY"}`
-	if !features.EnableSNITrafficPolicy {
-		deny = `{"match":{"sni":["*"]},"action":"SNI_ACTION_TLS_TERMINATION"},` + deny
-	}
-	const profile = `{"profiles":[{"uid":"test","sniPolicy":{"rules":[%s]}}]}`
-	policyJSON := fmt.Sprintf(
-		`%%CEL('x-test-tls-action' in request.headers && request.headers['x-test-tls-action'] == 'deny' ? %q : %q)%%`,
-		fmt.Sprintf(profile, deny),
-		fmt.Sprintf(profile, rules),
-	)
 	policy := httpFilter("test.policy", b.pack(&httpstate.Config{OnRequestHeaders: []*common.FilterStateValue{{
 		Key:        &common.FilterStateValue_ObjectKey{ObjectKey: "agentio.connection.policy_json"},
 		FactoryKey: "envoy.string",

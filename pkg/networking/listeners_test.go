@@ -364,7 +364,7 @@ func TestBuildWithoutSNITrafficPolicyUsesProtocolMatcher(t *testing.T) {
 	tls := routingMatcher(internal).GetMatcherTree().GetExactMatchMap().GetMap()["tls"]
 	actions := tls.GetMatcher().GetMatcherTree().GetExactMatchMap().GetMap()
 	if actions["passthrough"].GetAction().GetName() != forwardTLSChain || actions["terminate"] != nil {
-		t.Fatal("static mode without hosts must support explicit passthrough without a termination chain")
+		t.Fatal("static mode without hosts must default to passthrough without a termination chain")
 	}
 }
 

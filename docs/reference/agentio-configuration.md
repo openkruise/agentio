@@ -322,7 +322,7 @@ Each entry in `egressGateways` matches a running gateway by verified workload id
 | --- | --- | --- | --- |
 | `name` | String | Empty | Gateway name and expected ServiceAccount name. |
 | `namespace` | String | Empty | Namespace of the gateway workload. Gateways may run outside `agentio-system`. |
-| `tlsTermination.includeHosts` | `string[]` | Empty | Static termination patterns used when dynamic termination is disabled and no explicit TLS action wins. Wildcards such as `*.example.com` are supported. Gateway identity authorizes on-demand certificate issuance. |
+| `tlsTermination.includeHosts` | `string[]` | Empty | SNI host patterns selected for TLS termination when SNI traffic policy is disabled. Wildcards such as `*.example.com` are supported. Gateway identity authorizes on-demand certificate issuance. |
 | `tlsTermination.excludeHosts` | `string[]` | Empty | SNI host patterns forwarded without TLS termination. With native SNI policy enabled, exclusions cannot override a policy denial; an excluded termination checks the complete TCP policy chain. Wildcards are supported. In static SNI matching, an identical pattern in both lists belongs to `excludeHosts` (case-insensitive); repeated patterns are registered once. Different overlapping patterns retain Envoy's most-specific-match precedence. |
 | `extProc` | `ExtProcProvider` | Inherit global | Per-gateway external-processing override. An explicitly empty provider disables it for this gateway. |
 | `tls.origination` | `UpstreamTlsSettings` | TLS 1.2–1.3 and eight cipher suites | Per-gateway upstream TLS defaults and overrides; see below. |
@@ -496,8 +496,6 @@ Agentio validates the configuration structure; Envoy validates substitution oper
 
 ### TLS termination for HTTPS inspection
 
-Native gateways evaluate [explicit TLS actions](security-profile.md#tls-connection-actions) even when `agentiod.enableSNITrafficPolicy` is `false`. This flag only enables dynamic selection of TLS termination by HTTPS rules. Before upgrading a static deployment, review existing SecurityProfile and inline Sandbox TLS rules. Explicit `Deny` can reject a connection and `Passthrough` can prevent inspection even for a host in `includeHosts`.
-
 An HTTPS connection reaches gateway HTTP filters such as EPE only when its SNI host is selected for TLS termination. A routed HTTPS connection that is not terminated stays on the TCP forwarding chain and bypasses request-level `SecurityProfile` evaluation.
 
 Native Envoy gateways resolve the actual ClientHello SNI for TLS passthrough and connect to that name on the original destination port. They do not fall back to the original destination IP when SNI is absent or resolution fails. The gateway's DNS destination restrictions apply to this resolution. TLS passthrough preserves the client's TLS handshake; it does not create an additional upstream TLS layer.
@@ -508,11 +506,11 @@ After TLS termination, non-HTTP TCP payloads and application-level CONNECT reque
 
 Configure all three parts of the trust boundary:
 
-1. Select hosts to inspect. With dynamic termination disabled, set `tlsTermination.includeHosts` in the `egressGateways` entry whose `name` and `namespace` match the gateway ServiceAccount. With dynamic termination enabled on the native Envoy gateway, use an HTTPS-capable `SecurityProfile` rule that selects the calling workload and matches the SNI and destination port. Use `actions: {}` to select termination without adding an HTTP action. A match in `tlsTermination.excludeHosts` prevents a selected termination. [HTTPS processing examples](../tasks/configure-additional-ext-procs.md#terminate-https-for-one-host-and-pass-another-through)
+1. Select hosts to inspect. With SNI traffic policy disabled, set `tlsTermination.includeHosts` in the `egressGateways` entry whose `name` and `namespace` match the gateway ServiceAccount. With SNI traffic policy enabled on the native Envoy gateway, use an HTTPS-capable `SecurityProfile` rule that selects the calling workload and matches the SNI and destination port. Use `actions: {}` to select termination without adding an HTTP action. A match in `tlsTermination.excludeHosts` prevents a selected termination. [HTTPS processing examples](../tasks/configure-additional-ext-procs.md#terminate-https-for-one-host-and-pass-another-through)
 2. Configure the MITM signing CA. For production, select `SECRET` mode and provide a Secret containing `ca.crt` and `ca.key`; the default `SELF_SIGN` mode maintains a control-plane-managed CA in a Secret.
 3. Configure calling workloads to trust the MITM CA. Set `agentiod.injector.clientTrust.enabled: true` to combine and distribute public CAs with the MITM trust bundle and inject Python/Node.js/curl trust environment variables into newly created business containers. This master switch defaults to disabled and is independent of the data-plane profile. Namespace and Pod labels `client-trust.agentio.kruise.io/inject: "true"` enable CA injection into workloads without a sidecar; Pod labels take precedence. Ambient installations use CA-only admission. See [client CA trust](../tasks/configure-client-ca-trust.md) for container selection, overrides, custom sources and the rollout required for existing Pods, and the [Istio integration guide](../integrations/istio-ambient.md) for using an existing mesh. For clients that read a fixed system CA file, [mount the bundle at that path](../tasks/configure-client-ca-trust.md#mount-the-bundle-at-a-system-ca-file). Do not disable certificate verification as a production workaround.
 
-The following values select two hosts for static TLS termination. Use them with dynamic termination disabled and an operator-managed CA in the `agentio-mitm-ca` Secret in `agentio-system`.
+The following values select two hosts for static TLS termination. Use them with SNI traffic policy disabled and an operator-managed CA in the `agentio-mitm-ca` Secret in `agentio-system`.
 
 ```yaml
 agentiod:

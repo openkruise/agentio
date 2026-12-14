@@ -156,15 +156,13 @@ impl<'de> Deserialize<'de> for Policy {
 }
 
 impl Policy {
-    pub fn evaluate(&self, sni: Option<&str>, port: Option<u32>, dynamic: bool) -> Action {
+    pub fn evaluate(&self, sni: Option<&str>, port: Option<u32>) -> Action {
         let name = sni.unwrap_or("");
         let name = name.strip_suffix('.').unwrap_or(name);
         self.rules
             .iter()
             .find(|r| {
-                (dynamic || r.action != Action::Terminate)
-                    && (r.r#match.ports.is_empty()
-                        || port.is_some_and(|p| r.r#match.ports.contains(&p)))
+                (r.r#match.ports.is_empty() || port.is_some_and(|p| r.r#match.ports.contains(&p)))
                     && r.r#match.sni.iter().any(|p| pattern_matches(p, name))
             })
             .map_or(Action::Fallthrough, |r| r.action)
@@ -226,9 +224,9 @@ mod tests {
             ("example.com.evil", Action::Deny),
             ("", Action::Deny),
         ] {
-            assert_eq!(policy.evaluate(Some(name), None, true), want, "{name}");
+            assert_eq!(policy.evaluate(Some(name), None), want, "{name}");
         }
-        assert_eq!(policy.evaluate(None, None, true), Action::Deny);
+        assert_eq!(policy.evaluate(None, None), Action::Deny);
     }
 
     #[test]
@@ -244,9 +242,9 @@ mod tests {
             ]}))
             .unwrap();
             for name in [None, Some("")] {
-                assert_eq!(policy.evaluate(name, Some(443), true), expected);
-                assert_eq!(policy.evaluate(name, Some(8443), true), Action::Fallthrough);
-                assert_eq!(policy.evaluate(name, None, true), Action::Fallthrough);
+                assert_eq!(policy.evaluate(name, Some(443)), expected);
+                assert_eq!(policy.evaluate(name, Some(8443)), Action::Fallthrough);
+                assert_eq!(policy.evaluate(name, None), Action::Fallthrough);
             }
         }
     }
@@ -260,7 +258,7 @@ mod tests {
         ] {
             let policy: Policy = serde_json::from_str(json).unwrap();
             assert_eq!(
-                policy.evaluate(Some("different.test"), None, true),
+                policy.evaluate(Some("different.test"), None),
                 Action::Fallthrough
             );
         }
@@ -282,7 +280,7 @@ mod tests {
             (Some("api.example.com"), None, Action::Deny),
             (None, Some(443), Action::Deny),
         ] {
-            assert_eq!(policy.evaluate(name, port, true), want, "{name:?}:{port:?}");
+            assert_eq!(policy.evaluate(name, port), want, "{name:?}:{port:?}");
         }
     }
 

@@ -39,7 +39,7 @@ var (
 	EnableSNITrafficPolicy = env.Register(
 		"AGENTIO_ENABLE_SNI_TRAFFIC_POLICY",
 		false,
-		"Let HTTPS rules select TLS termination. Native gateways enforce explicit TLS Deny and Passthrough in both modes.",
+		"If enabled, enforce SNI traffic policies in egress gateways, using HBONE TLS action headers when present.",
 	).Get()
 	MeshInternalTrafficPolicy = meshInternalTrafficPolicyFromString(env.Register(
 		"AGENTIO_MESH_INTERNAL_TRAFFIC_POLICY",

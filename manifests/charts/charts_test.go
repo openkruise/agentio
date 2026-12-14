@@ -403,11 +403,12 @@ func TestCNIAndZtunnelOverrides(t *testing.T) {
 	)
 }
 
-func TestAgentiodSNIPolicyFlag(t *testing.T) {
+func TestStaticPorterSNIPolicyFlag(t *testing.T) {
 	for _, value := range []string{"default", "false", "true"} {
 		t.Run(value, func(t *testing.T) {
 			args := []string{
-				"--show-only", "templates/agentiod/deployment.yaml",
+				"--set", "egressGateway.enabled=true",
+				"--show-only", "templates/gateway/deployment.yaml",
 			}
 			want := "false"
 			if value != "default" {
@@ -418,19 +419,19 @@ func TestAgentiodSNIPolicyFlag(t *testing.T) {
 			if err := yaml.Unmarshal([]byte(renderAgentio(t, args...)), &deployment); err != nil {
 				t.Fatal(err)
 			}
-			for _, container := range deployment.Spec.Template.Spec.Containers {
-				if container.Name == "discovery" {
+			for _, container := range deployment.Spec.Template.Spec.InitContainers {
+				if container.Name == "agentio-porter" {
 					for _, env := range container.Env {
 						if env.Name == "AGENTIO_ENABLE_SNI_TRAFFIC_POLICY" {
 							if env.Value != want {
-								t.Fatalf("Agentiod SNI flag = %q, want %q", env.Value, want)
+								t.Fatalf("Porter SNI flag = %q, want %q", env.Value, want)
 							}
 							return
 						}
 					}
 				}
 			}
-			t.Fatal("Agentiod SNI flag is missing")
+			t.Fatal("Porter SNI flag is missing")
 		})
 	}
 }
