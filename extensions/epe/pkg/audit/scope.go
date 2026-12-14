@@ -48,11 +48,12 @@ type Scope struct {
 	// means a policy unit matched and the message was not modified, not that an
 	// exemption fired.
 	Result  string
+	Reasons []string
 	Matched Match
 }
 
 // Activation shadows the embedded inputs.Scope.Activation: the audit projection
-// additionally exposes the audit-only `result` variable. It is layered as a
+// additionally exposes the audit-only `result` and `reasons` variables. It is layered as a
 // hierarchical child rather than written into the base, so the
 // base stays immutable and shared with the unit's Scope — which is what makes
 // audit see the request exactly as it was evaluated at request time.
@@ -61,7 +62,8 @@ type Scope struct {
 // inputs.Scope.buildBag, the site it constrains.
 func (s *Scope) Activation() cel.Activation {
 	top, err := cel.NewActivation(map[string]any{
-		"result": s.Result,
+		"result":  s.Result,
+		"reasons": s.Reasons,
 	})
 	if err != nil {
 		// Unreachable: NewActivation rejects only nil and non-map bindings.

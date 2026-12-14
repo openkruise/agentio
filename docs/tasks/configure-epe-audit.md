@@ -46,13 +46,13 @@ spec:
         body:
           json:
             result: "{{ .Result }}"
+            reasons: '{{ join "," .Reasons }}'
             profile: "{{ .Profile.Name }}"
             namespace: "{{ .Profile.Namespace }}"
             rule: "{{ .Rule.Name }}"
             host: "{{ .Request.Host }}"
             path: "{{ .Request.Path }}"
             method: "{{ .Request.Method }}"
-            status: "{{ .Response.Status }}"
   rules:
   - name: deny-admin
     match:
@@ -72,7 +72,13 @@ EOF
 
 The webhook URL must render to an absolute `http` or `https` URL. Timeout defaults to `2s` (bounded to `500ms`–`30s`); the request method defaults to `POST` (`POST`, `PUT`, or `PATCH`).
 
-`when` is a CEL expression over the request, Pod, profile, rule, and result. It must compile to a boolean; a compile error prevents that profile version from loading, and a runtime error drops only that event. See [EPE audit delivery and evaluation](../design/epe-audit-delivery.md) for the full variable reference.
+`when` is a CEL expression over the request, Pod, profile, rule, inputs, final result, and reasons. It must compile to a boolean. A compile error prevents that profile version from loading, and a runtime error drops only that event.
+
+To select requests that passed through because a filter failed open, use `when: '"filter_failed_open" in reasons'`. This matches both `passthrough` and `bypassed` results. For example, a missing credential with Token Transform configured for `Allow` or `Ignore` produces `passthrough` if no other action runs. A mutation, local reply, or stream error takes precedence. The access log still lists the failed filter in `skipped`.
+
+The `blocked` result includes all local replies, including successful OAuth2 responses. To select only policy blocks like the example above, use `when: '"policy_blocked" in reasons'`.
+
+The example sends `reasons` as a comma-separated string because templates in JSON values render as text. The access log stores the same codes as an array. See [EPE audit delivery and evaluation](../design/epe-audit-delivery.md) for the complete list.
 
 ## Verify audit output
 

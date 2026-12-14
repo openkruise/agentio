@@ -367,9 +367,22 @@
                     }
                   }
                 },
+                "systemBundlePaths": {
+                  "type": "object",
+                  "description": "Allowed system CA file paths keyed by preset name. Pods opt in per container.",
+                  "propertyNames": {
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "pattern": "^/[^/]+(/[^/]+)*$",
+                    "not": { "pattern": "/\\.{1,2}(/|$)" }
+                  }
+                },
                 "env": {
                   "type": "array",
-                  "description": "Additional environment variable names receiving files.caBundle. AGENTIO_TRUST_BUNDLE is always injected, including with an empty list.",
+                  "description": "Additional environment variable names receiving the container's CA bundle path. AGENTIO_TRUST_BUNDLE is always injected, including with an empty list.",
                   "uniqueItems": true,
                   "items": {
                     "type": "string",

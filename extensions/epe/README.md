@@ -167,7 +167,7 @@ Tests are layered by the contract they guard; each behavior is asserted at exact
 | Policy scenario | `pkg/testing/securityprofile` | the only package combining CRD → store → resolver → engine → wire: CRD-to-payload translation, cross-filter composition (ordering, terminal actions), and the failure semantics (compile-time errors reject a version with last-known-good retention; runtime errors resolve through each action's failure policy) |
 | Repository E2E | `test/e2e` | Kubernetes framework and chart integration outside the EPE process |
 
-Ownership rule: a filter scenario owns behavior details; the policy layer proves the CRD reaches the same behavior with one golden path and does not restate it. Note the access-log vocabulary: `passthrough` means no policy matched; a matched request left unmodified logs as `bypassed`.
+Filter scenarios cover individual behaviors. The policy layer checks the CRD wiring with one representative case. Both `passthrough` and `bypassed` leave the message unchanged. Check [outcome reasons](../../docs/design/epe-audit-delivery.md#outcome-reasons) to distinguish unmatched requests, filter failures, and explicit bypasses.
 
 The `enginetest` harness drives the real `extproc.Server.Process` loop over a fake Envoy stream (`pkg/testing/enginetest/doc.go`). The boundaries it names as out-of-scope — Envoy-authenticated attributes, egress TLS termination, apiserver/CRD deployment consistency, krt watch propagation, cross-pod webhook delivery — have no KinD coverage today.
 

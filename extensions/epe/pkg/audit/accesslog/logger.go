@@ -41,8 +41,7 @@ const DefaultBufferSize = 4096
 //
 // Outcome takes one of: "passthrough", "mutated", "blocked", "bypassed",
 // "error", and is derived from what EPE actually sent Envoy — see
-// extproc/outcome.go. An explicit bypass is visible only in Actions, never in
-// Outcome.
+// extproc/outcome.go. Reasons explains the final Outcome.
 //
 // Actions and Skipped share the element format
 // "<filter>:<kind>:<ns>/<profile>/<rule>#<ordinal>", and the kind decides which
@@ -58,17 +57,19 @@ const DefaultBufferSize = 4096
 // A filter that ran and simply allowed the request records nothing in either.
 // Units counts matched policy units (rules), not profiles.
 type Entry struct {
-	RequestID     string
-	Workload      types.NamespacedName
-	Method        string
-	Host          string
-	Path          string
-	Units         int
-	Outcome       string
-	Actions       []string
-	Skipped       []string
-	Error         string
-	Authorization *filter.AuthorizationDecision
+	RequestID           string
+	Workload            types.NamespacedName
+	Method              string
+	Host                string
+	Path                string
+	Units               int
+	Outcome             string
+	Reasons             []string
+	ResponseCodeDetails string
+	Actions             []string
+	Skipped             []string
+	Error               string
+	Authorization       *filter.AuthorizationDecision
 }
 
 // Logger is the contract the request handler invokes once per request via
@@ -145,6 +146,12 @@ func (l *BufferedLogger) emit(e Entry) {
 	}
 	if e.Units > 0 {
 		kvs = append(kvs, "units", e.Units)
+	}
+	if len(e.Reasons) > 0 {
+		kvs = append(kvs, "reasons", e.Reasons)
+	}
+	if e.ResponseCodeDetails != "" {
+		kvs = append(kvs, "responseCodeDetails", e.ResponseCodeDetails)
 	}
 	if len(e.Actions) > 0 {
 		kvs = append(kvs, "actions", e.Actions)

@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -108,7 +109,12 @@ func TestScenario_OAuth2PublishedAPI(t *testing.T) {
 					if verdict.Err != nil {
 						t.Fatal(verdict.Err)
 					}
+					entry := accessLogEntry(t, verdict)
 					if tc.status == 0 {
+						if entry.Outcome != "mutated" ||
+							!slices.Equal(entry.Reasons, []string{"request_headers_modified"}) {
+							t.Fatalf("resource audit = %+v", entry)
+						}
 						verdict.RequireHeader(t, "Authorization", "Bearer private-access")
 						if verdict.Kind != enginetest.VerdictMutated || verdict.RequestBodyChanged ||
 							verdict.ModeOverride != nil {
@@ -116,6 +122,9 @@ func TestScenario_OAuth2PublishedAPI(t *testing.T) {
 						}
 					} else {
 						verdict.RequireBlockedBody(t, tc.status, "")
+						if entry.Outcome != "blocked" || !slices.Equal(entry.Reasons, []string{"oauth2_responded"}) {
+							t.Fatalf("OAuth2 local reply audit = %+v", entry)
+						}
 						if strings.Contains(verdict.ImmediateBody, "private-") {
 							t.Fatalf("private credential entered a local reply: %s", verdict.ImmediateBody)
 						}

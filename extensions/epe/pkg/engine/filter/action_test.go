@@ -76,13 +76,25 @@ func TestActionEqual(t *testing.T) {
 		want bool
 	}{
 		{"same continue", Continue(m), Continue(SetHeader("k", "v")), true},
+		{"handled failure differs from ordinary continue", ContinueOnError(), Continue(), false},
+		{"handled failure differs from policy block", StopOnError(Reply{Status: 403}), Stop(Reply{Status: 403}), false},
 		{"different mutation", Continue(m), Continue(SetHeader("k", "w")), false},
 		{"kind mismatch", Continue(), Stop(Reply{}), false},
 		{"same stop", Stop(Reply{Status: 403}), Stop(Reply{Status: 403}), true},
 		{"different status", Stop(Reply{Status: 403}), Stop(Reply{Status: 451}), false},
 		{"same need", NeedBody(), NeedBody(), true},
-		{"same mutation status", Continue(Mutation{StatusCode: &statusAccepted}), Continue(Mutation{StatusCode: &statusAcceptedAgain}), true},
-		{"different mutation status", Continue(Mutation{StatusCode: &statusAccepted}), Continue(Mutation{StatusCode: &statusCreated}), false},
+		{
+			"same mutation status",
+			Continue(Mutation{StatusCode: &statusAccepted}),
+			Continue(Mutation{StatusCode: &statusAcceptedAgain}),
+			true,
+		},
+		{
+			"different mutation status",
+			Continue(Mutation{StatusCode: &statusAccepted}),
+			Continue(Mutation{StatusCode: &statusCreated}),
+			false,
+		},
 		{"missing mutation status", Continue(Mutation{StatusCode: &statusAccepted}), Continue(Mutation{}), false},
 	}
 	for _, tc := range tests {
