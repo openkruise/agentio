@@ -145,6 +145,10 @@ message EgressGateway {
   // and DFP consumers in each gateway process. Omitted fields use Agentio defaults.
   // Changes require a rolling restart of gateway Pods.
   DnsCacheSettings dns_cache = 15;
+
+  // Reject application CONNECT requests with HTTP 403 on cleartext HTTP and
+  // terminated HTTPS. Defaults to false. Does not affect HBONE or opaque TCP.
+  bool disable_client_connect = 17;
 }
 
 // Configures the gateway's upstream CA union, independently of client trust.

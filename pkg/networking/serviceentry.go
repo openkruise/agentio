@@ -217,10 +217,12 @@ func (b *resourceBuilder) serviceEntryHCM(
 	for _, host := range hosts {
 		names = append(names, strconv.Quote(host), strconv.Quote(host+"."))
 	}
-	guard := buildHostMatchRBACFilter(mustParseCEL(fmt.Sprintf(
+	hostMismatch := fmt.Sprintf(
 		"request.method != 'CONNECT' && !(request.host.split(':')[0].lowerAscii() in [%s])", strings.Join(names, ","),
-	)), "deny-service-entry-host-mismatch")
-	guard.Name = "agentio.service_entry_host"
+	)
+	guard := buildHTTPDenyFilter(
+		"agentio.service_entry_host", "deny-service-entry-host-mismatch", mustParseCEL(hostMismatch),
+	)
 	target := httpFilter(
 		"agentio.endpoint_upstream",
 		b.pack(&httpstate.Config{OnRequestHeaders: []*common.FilterStateValue{b.serviceEntryTarget()}}),

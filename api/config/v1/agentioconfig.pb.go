@@ -386,9 +386,12 @@ type EgressGateway struct {
 	// Dynamic forward proxy DNS cache settings, shared by all Sandbox traffic
 	// and DFP consumers in each gateway process. Omitted fields use Agentio defaults.
 	// Changes require a rolling restart of gateway Pods.
-	DnsCache      *DnsCacheSettings `protobuf:"bytes,15,opt,name=dns_cache,json=dnsCache,proto3" json:"dns_cache,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	DnsCache *DnsCacheSettings `protobuf:"bytes,15,opt,name=dns_cache,json=dnsCache,proto3" json:"dns_cache,omitempty"`
+	// Reject application CONNECT requests with HTTP 403 on cleartext HTTP and
+	// terminated HTTPS. Defaults to false. Does not affect HBONE or opaque TCP.
+	DisableClientConnect bool `protobuf:"varint,17,opt,name=disable_client_connect,json=disableClientConnect,proto3" json:"disable_client_connect,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *EgressGateway) Reset() {
@@ -524,6 +527,13 @@ func (x *EgressGateway) GetDnsCache() *DnsCacheSettings {
 		return x.DnsCache
 	}
 	return nil
+}
+
+func (x *EgressGateway) GetDisableClientConnect() bool {
+	if x != nil {
+		return x.DisableClientConnect
+	}
+	return false
 }
 
 // Configures the gateway's upstream CA union, independently of client trust.
@@ -2955,7 +2965,7 @@ const file_api_config_v1_agentioconfig_proto_rawDesc = "" +
 	"\x16trusted_epe_identities\x18\x06 \x03(\tR\x14trustedEPEIdentities\x12Y\n" +
 	"\x14egress_authorization\x18\a \x01(\v2&.agentio.config.v1.EgressAuthorizationR\x13egressAuthorization\x12U\n" +
 	"\x13extension_providers\x18\b \x03(\v2$.agentio.config.v1.ExtensionProviderR\x12extensionProviders\x12Y\n" +
-	"\x11default_providers\x18\t \x01(\v2,.agentio.config.v1.DefaultExtensionProvidersR\x10defaultProviders\"\xa5\b\n" +
+	"\x11default_providers\x18\t \x01(\v2,.agentio.config.v1.DefaultExtensionProvidersR\x10defaultProviders\"\xdb\b\n" +
 	"\rEgressGateway\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1c\n" +
 	"\tnamespace\x18\x02 \x01(\tR\tnamespace\x12P\n" +
@@ -2972,7 +2982,8 @@ const file_api_config_v1_agentioconfig_proto_rawDesc = "" +
 	"\x03tls\x18\f \x01(\v2%.agentio.config.v1.GatewayTlsSettingsR\x03tls\x12Z\n" +
 	"\x15upstream_trust_bundle\x18\r \x01(\v2&.agentio.config.v1.UpstreamTrustBundleR\x13upstreamTrustBundle\x12O\n" +
 	"\x0ftcp_passthrough\x18\x0e \x03(\v2&.agentio.config.v1.TcpPassthroughMatchR\x0etcpPassthrough\x12@\n" +
-	"\tdns_cache\x18\x0f \x01(\v2#.agentio.config.v1.DnsCacheSettingsR\bdnsCache\"l\n" +
+	"\tdns_cache\x18\x0f \x01(\v2#.agentio.config.v1.DnsCacheSettingsR\bdnsCache\x124\n" +
+	"\x16disable_client_connect\x18\x11 \x01(\bR\x14disableClientConnect\"l\n" +
 	"\x13UpstreamTrustBundle\x12U\n" +
 	"\x12additional_sources\x18\x01 \x03(\v2&.agentio.config.v1.UpstreamTrustSourceR\x11additionalSources\"\xba\x01\n" +
 	"\x13UpstreamTrustSource\x12O\n" +

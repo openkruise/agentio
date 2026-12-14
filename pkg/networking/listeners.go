@@ -112,7 +112,12 @@ var (
 
 	sniHostMismatchExpr = mustParseCEL(sniHostMismatchExprText)
 
-	sniHostMatchRBACFilter = buildHostMatchRBACFilter(sniHostMismatchExpr, "deny-sni-host-mismatch")
+	sniHostMatchRBACFilter = buildHTTPDenyFilter(
+		"envoy.filters.http.rbac", "deny-sni-host-mismatch", sniHostMismatchExpr,
+	)
+	clientConnectDenyFilter = buildHTTPDenyFilter(
+		"agentio.deny_client_connect", "deny-client-connect", mustParseCEL("request.method == 'CONNECT'"),
+	)
 
 	connectProxyTLSIdentityHTTPFilter = buildConnectProxyTLSIdentityHTTPFilter(
 		outerSNIKey, "",
@@ -153,8 +158,8 @@ var (
 	inspectorsHTTPFirst = []*listenerv3.ListenerFilter{originalDstFilter, httpInspectorFilter, tlsInspectorFilter}
 )
 
-func buildHostMatchRBACFilter(expression *exprpb.Expr, policy string) *hcmv3.HttpFilter {
-	return httpFilter("envoy.filters.http.rbac", mustPack(&rbachttpv3.RBAC{Rules: &rbacv3.RBAC{
+func buildHTTPDenyFilter(name, policy string, expression *exprpb.Expr) *hcmv3.HttpFilter {
+	return httpFilter(name, mustPack(&rbachttpv3.RBAC{Rules: &rbacv3.RBAC{
 		Action: rbacv3.RBAC_DENY,
 		Policies: map[string]*rbacv3.Policy{
 			policy: {
@@ -472,6 +477,9 @@ func (b *resourceBuilder) buildForwardHCM(
 	if config.telemetry != nil && config.telemetry.HTTPMetrics != nil {
 		filters = append(filters, proto.Clone(config.telemetry.HTTPMetrics).(*hcmv3.HttpFilter))
 	}
+	if config.gateway.GetDisableClientConnect() {
+		filters = append(filters, clientConnectDenyFilter)
+	}
 	if terminatedTLS {
 		// Reject an inner authority that differs from the ClientHello SNI before
 		// ext_proc or DFP can observe or resolve the attacker-controlled host.
@@ -510,18 +518,16 @@ func (b *resourceBuilder) buildForwardHCM(
 			filters = append(filters, connectProxyTLSIdentityHTTPFilter)
 		}
 		filters = append(filters, b.egressAuthorizationFilter())
-	}
-	if b.legacyGateway {
+	} else {
 		filters = append(filters, httpFilter("envoy.filters.http.dynamic_forward_proxy", b.pack(&dfphttpv3.FilterConfig{
 			ImplementationSpecifier: &dfphttpv3.FilterConfig_DnsCacheConfig{
 				DnsCacheConfig: b.dnsCacheConfig(),
 			},
 			AllowDynamicHostFromFilterState: true,
 		})))
-	}
-
-	if terminatedTLS && b.legacyGateway {
-		filters = append(filters, legacyConnectProxyTLSIdentityHTTPFilter)
+		if terminatedTLS {
+			filters = append(filters, legacyConnectProxyTLSIdentityHTTPFilter)
+		}
 	}
 	filters = append(
 		filters,

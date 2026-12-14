@@ -15,6 +15,7 @@
 package networking
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -160,6 +161,51 @@ func TestConnectRateLimitPreservesDescriptorGroupsAndValues(t *testing.T) {
 
 // Application CONNECT is proxied to the original explicit proxy; it is not the
 // HBONE CONNECT terminator.
+func TestGatewayDisableClientConnect(t *testing.T) {
+	processor := &configv1.ExtProcProvider{Service: "ext-proc.agentio-system.svc.cluster.local", Port: 9002}
+	for _, tc := range []struct {
+		name    string
+		content string
+		extProc *configv1.ExtProcProvider
+		deny    bool
+	}{
+		{name: "default", content: "{}", extProc: processor},
+		{name: "explicit false", content: "disableClientConnect: false"},
+		{name: "without ext_proc", content: "disableClientConnect: true", deny: true},
+		{name: "with ext_proc", content: "disableClientConnect: true", extProc: processor, deny: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway, err := config.Apply(tc.content, &configv1.EgressGateway{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			resources, err := Build(Inputs{
+				DiscoveryAddress: "agentiod.agentio-system.svc:15012",
+				TrustDomain:      "cluster.local",
+				Gateway:          testGateway(gateway),
+				GlobalExtProc:    tc.extProc,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			listeners := messagesOf(t, resources, model.ListenerType, func() *listenerv3.Listener {
+				return &listenerv3.Listener{}
+			})
+			for _, name := range []string{MainInternal, MainForward, ConnectTerminate} {
+				filters := httpFilterNames(findHCM(t, listeners[name]))
+				deny := slices.Index(filters, "agentio.deny_client_connect")
+				want := tc.deny && name != ConnectTerminate
+				if (deny >= 0) != want {
+					t.Errorf("%s filters = %v, want CONNECT denial = %v", name, filters, want)
+				}
+				if want && tc.extProc != nil && deny >= slices.Index(filters, "envoy.filters.http.ext_proc") {
+					t.Errorf("%s must deny client CONNECT before ext_proc, got %v", name, filters)
+				}
+			}
+		})
+	}
+}
+
 func TestGatewayForwardProxyConnectSemantics(t *testing.T) {
 	resources, err := Build(Inputs{
 		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
