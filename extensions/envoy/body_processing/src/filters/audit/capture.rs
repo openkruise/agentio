@@ -232,15 +232,10 @@ impl BodyFilter for Capture {
                     let result = if request {
                         std::mem::take(&mut state.request).finish(view)
                     } else {
-                        let status = if view.document.get("outputMessages").is_some() {
-                            llm::stream::AnswerStatus::Visible
-                        } else {
-                            llm::stream::AnswerStatus::Unavailable
-                        };
                         let (clipped, mut result) = state.sse.finish(
                             view,
                             loss.document,
-                            status,
+                            llm::stream::AnswerStatus::for_document(view),
                             group.fields,
                             group.limit,
                         );

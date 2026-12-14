@@ -70,6 +70,20 @@ pub(crate) enum AnswerStatus {
     Unavailable,
 }
 
+impl AnswerStatus {
+    pub(crate) fn for_document(view: &LlmView) -> Self {
+        if response_failed(&view.document) || view.document.get("outputMessages").is_none() {
+            Self::Unavailable
+        } else {
+            Self::Visible
+        }
+    }
+}
+
+fn response_failed(view: &Value) -> bool {
+    view.get("error").is_some() || view["status"] == "failed"
+}
+
 enum Provider {
     Chat(chat::Stream),
     Anthropic(anthropic::Stream),
@@ -210,7 +224,7 @@ impl Stream {
             if let Some(id) = budget.response_id {
                 view["responseId"] = id.into();
             }
-            let answer = if budget.partial || view.get("error").is_some() {
+            let answer = if budget.partial || response_failed(&view) {
                 AnswerStatus::Unavailable
             } else if budget.chat_assistant {
                 AnswerStatus::Visible

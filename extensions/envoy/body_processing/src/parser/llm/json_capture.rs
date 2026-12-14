@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::tool_summary::ToolSummary;
-use crate::parser::llm::{self, Fields, LlmView};
+use crate::parser::llm::{self, Fields, LlmView, stream::AnswerStatus};
 use crate::parser::{
     BodyError,
     json::{Buffer, Scan, close_prefix, string_end},
@@ -887,7 +887,7 @@ fn project_document(
         }
         Err(status) => return Err(status),
     };
-    if response && view.document["outputMessages"].is_array() {
+    if response && matches!(AnswerStatus::for_document(&view), AnswerStatus::Visible) {
         view.document["answer"] = llm::answer_prefix(doc, format, cuts).into();
     }
     if format != "json" && fields.tool_call_refs {

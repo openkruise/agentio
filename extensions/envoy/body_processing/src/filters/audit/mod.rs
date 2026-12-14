@@ -1106,6 +1106,49 @@ mod tests {
     }
 
     #[test]
+    fn responses_failed_and_empty_answers_agree_for_json_and_sse() {
+        let fields: FormatFields = &[
+            ("answer", "%EVENT(llm.answer)%"),
+            ("error", "%EVENT(llm.errorCode)%"),
+            ("capture", "%CAPTURE_STATUS(response)%"),
+        ];
+        for (status, error, expected) in [
+            (
+                "failed",
+                json!({"code":"server_error"}),
+                json!({"error":"server_error","capture":"complete"}),
+            ),
+            ("failed", Value::Null, json!({"capture":"complete"})),
+            (
+                "completed",
+                Value::Null,
+                json!({"answer":"","capture":"complete"}),
+            ),
+        ] {
+            let body = json!({"model":"m","status":status,"error":error,"output":[]});
+            let kind = format!("response.{status}");
+            let frame = json!({"type":kind,"response":body});
+            for (media, wire) in [
+                ("application/json", body.to_string()),
+                (
+                    "text/event-stream",
+                    format!("event: {kind}\ndata: {frame}\n\n"),
+                ),
+            ] {
+                let rows = protocol_records(
+                    Format::Llm(Protocol::OpenaiResponses),
+                    media,
+                    &wire,
+                    ParserDirection::Response(Default::default()),
+                    &[fields],
+                    "",
+                );
+                assert_eq!(read(&rows[0]), expected, "{media} {body}");
+            }
+        }
+    }
+
+    #[test]
     fn responses_array_instructions_and_error_metadata_survive_document_limits() {
         let fields: FormatFields = &[
             ("m", "%EVENT(llm.response.model)%"),
