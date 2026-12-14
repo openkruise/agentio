@@ -130,6 +130,7 @@ func TestStreamLog_ResolvedNeedBodyIsNotAlsoReported(t *testing.T) {
 	}{
 		{"resolved by a verdict", filter.ActionBlock, filter.ActionBlock, true},
 		{"resolved by failing open", filter.ActionErrorOpen, filter.ActionErrorOpen, false},
+		{"filter continued on error", filter.ActionContinueOnError, filter.ActionErrorOpen, false},
 		{"resolved by failing closed", filter.ActionErrorClosed, filter.ActionErrorClosed, true},
 	}
 	for _, tc := range tests {

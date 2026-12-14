@@ -49,7 +49,6 @@ func newStreamLogger(sink audit.Sink, units []unit) *streamLogger {
 
 // Log implements filter.StreamLogger.
 func (l *streamLogger) Log(ctx context.Context, st *filter.Stream, info *filter.StreamInfo) {
-	result := info.Outcome.String()
 	for i := range l.units {
 		u := &l.units[i]
 		if !u.HasAudits {
@@ -59,7 +58,7 @@ func (l *streamLogger) Log(ctx context.Context, st *filter.Stream, info *filter.
 		if len(entries) == 0 {
 			continue
 		}
-		scope := buildScope(u, st, result)
+		scope := buildScope(u, st, info)
 		for _, ca := range entries {
 			fire, err := audit.EvalWhen(ca.When, &scope)
 			if err != nil {
@@ -111,10 +110,11 @@ func profileNN(p *Profile) types.NamespacedName {
 // cache is nil — inputs.Scope.Activation panics on exactly that (inputs/scope.go:90),
 // so the nil check would create the crash it looks like it prevents. The only
 // caller already guards on u.HasAudits, which implies a resolved unit.
-func buildScope(u *unit, st *filter.Stream, result string) audit.Scope {
+func buildScope(u *unit, st *filter.Stream, info *filter.StreamInfo) audit.Scope {
 	return audit.Scope{
 		Scope:   *u.Scope,
-		Result:  result,
+		Result:  info.Outcome.String(),
+		Reasons: info.OutcomeReasons,
 		Matched: buildMatch(u, &st.Request),
 	}
 }

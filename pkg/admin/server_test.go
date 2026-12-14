@@ -85,6 +85,16 @@ func TestReadOnlyPolicyAPI(t *testing.T) {
 			if _, err := fmt.Fprint(w, obj); err != nil {
 				t.Error(err)
 			}
+		case "/apis/agents.kruise.io/v1alpha1/namespaces/demo/sandboxes/app":
+			if _, err := fmt.Fprint(w, `{
+				"apiVersion":"agents.kruise.io/v1alpha1","kind":"Sandbox",
+				"metadata":{"annotations":{
+					"agents.kruise.io/security-profile":"rules:\n  - name: guard\n",
+					"agents.kruise.io/e2b-network":"{"
+				}}
+			}`); err != nil {
+				t.Error(err)
+			}
 		default:
 			t.Errorf("unexpected Kubernetes request %s", r.URL)
 			http.NotFound(w, r)
@@ -104,6 +114,9 @@ func TestReadOnlyPolicyAPI(t *testing.T) {
 	}{
 		{"GET", "/api/policies/securityprofiles/guard?namespace=demo", 200, `"priority":1`},
 		{"GET", "/api/schema/securityprofiles", 200, `"type":"integer"`},
+		{"GET", "/api/sandboxes/app?namespace=demo", 200, `"rules:\n  - name: guard\n"`},
+		{"GET", "/api/sandboxes/app?namespace=demo&decode=true", 200, `"rules":[{"name":"guard"}]`},
+		{"GET", "/api/sandboxes/app?namespace=demo&decode=true", 200, `"agents.kruise.io/e2b-network":"{"`},
 		{"POST", "/api/policies/securityprofiles/guard?namespace=demo", 405, ""},
 		{"PUT", "/api/policies/securityprofiles/guard?namespace=demo", 405, ""},
 		{"DELETE", "/api/policies/securityprofiles/guard?namespace=demo", 405, ""},
@@ -118,6 +131,7 @@ func TestReadOnlyPolicyAPI(t *testing.T) {
 		}
 	}
 }
+
 func TestPickerListsUseMetadataAndScope(t *testing.T) {
 	const group = "/apis/agents.kruise.io/v1alpha1"
 	paths := map[string]string{

@@ -61,12 +61,14 @@ func NewRequestEnv(extra ...cel.EnvOption) (*cel.Env, error) {
 }
 
 // WhenEnv returns the shared CEL environment for audit `when` expressions.
-// It adds audit-only result to the request-time variables shared with provider
+// It adds the final result and reasons to the request-time variables shared with provider
 // parameter values.
 func WhenEnv() (*cel.Env, error) {
 	whenEnvOnce.Do(func() {
-		options := append([]cel.EnvOption{cel.Variable("result", cel.StringType)}, commonEnvOptions()...)
-		whenEnv, whenEnvErr = cel.NewEnv(options...)
+		whenEnv, whenEnvErr = NewRequestEnv(
+			cel.Variable("result", cel.StringType),
+			cel.Variable("reasons", cel.ListType(cel.StringType)),
+		)
 	})
 	return whenEnv, whenEnvErr
 }

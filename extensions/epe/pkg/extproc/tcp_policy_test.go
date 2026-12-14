@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -143,17 +144,25 @@ func TestSecurityProfileTCPFallthroughAfterHTTPRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	setHeaderAction := agents.SecurityRuleActions{HeaderManipulation: &agents.HeaderManipulationAction{
+		Set: []agents.HeaderValue{{Name: "x-token", Value: "injected"}},
+	}}
 	for _, tc := range []struct {
 		name      string
 		action    agents.SecurityRuleActions
 		tcpAction agents.TCPActionType
+		unmatched bool
 		status    int
+		outcome   string
+		reason    string
 	}{
-		{name: "empty HTTP rules", tcpAction: agents.TCPActionDeny, status: 403},
-		{name: "mutation falls through", action: agents.SecurityRuleActions{HeaderManipulation: &agents.HeaderManipulationAction{Set: []agents.HeaderValue{{Name: "x-token", Value: "injected"}}}}, tcpAction: agents.TCPActionDeny, status: 403},
-		{name: "bypass skips TCP deny", action: agents.SecurityRuleActions{Bypass: true}, tcpAction: agents.TCPActionDeny},
-		{name: "block wins over TCP allow", action: agents.SecurityRuleActions{Block: &agents.BlockAction{StatusCode: 451}}, tcpAction: agents.TCPActionAllow, status: 451},
-		{name: "TCP allow pins address", tcpAction: agents.TCPActionAllow},
+		{name: "empty HTTP rules", tcpAction: agents.TCPActionDeny, status: 403, outcome: "blocked", reason: "egress_denied"},
+		{name: "mutation falls through", action: setHeaderAction, tcpAction: agents.TCPActionDeny, status: 403, outcome: "blocked", reason: "egress_denied"},
+		{name: "bypass skips TCP deny", action: agents.SecurityRuleActions{Bypass: true}, tcpAction: agents.TCPActionDeny, outcome: "bypassed", reason: "explicit_bypass"},
+		{name: "block wins over TCP allow", action: agents.SecurityRuleActions{Block: &agents.BlockAction{StatusCode: 451}}, tcpAction: agents.TCPActionAllow, status: 451, outcome: "blocked", reason: "policy_blocked"},
+		{name: "TCP allow pins address", tcpAction: agents.TCPActionAllow, outcome: "bypassed", reason: "destination_allowed"},
+		{name: "unmatched TCP rule", tcpAction: agents.TCPActionAllow, unmatched: true, outcome: "passthrough", reason: "no_rule_matched"},
+		{name: "header change before TCP allow", action: setHeaderAction, tcpAction: agents.TCPActionAllow, outcome: "mutated", reason: "request_headers_modified"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := profilestore.MakeFakeStore(regs...)
@@ -166,6 +175,9 @@ func TestSecurityProfileTCPFallthroughAfterHTTPRules(t *testing.T) {
 					},
 				},
 			}
+			if tc.unmatched {
+				spec.TCPRules[0].Match[0].Ports = []int32{8443}
+			}
 			if tc.action.Bypass || tc.action.Block != nil || tc.action.HeaderManipulation != nil {
 				spec.Rules = []agents.SecurityRule{
 					{Name: "http", Match: []agents.RuleMatch{{Domains: []string{"*"}}}, Actions: tc.action},
@@ -175,22 +187,30 @@ func TestSecurityProfileTCPFallthroughAfterHTTPRules(t *testing.T) {
 				&agents.SecurityProfile{ObjectMeta: metav1.ObjectMeta{Name: "profile", Namespace: "ns"}, Spec: spec},
 			)
 			targets := egressauthz.NewAggregate(dns.NewClient(nil, 0))
+			audit := &capturedAuditLogger{}
 			srv := NewServer(ServerDeps{
+				AuditLogger:      audit,
 				Registrations:    regs,
 				Resolve:          securityprofile.NewResolver(store, regs, nil, targets),
 				AuthorizeRequest: targets.Authorize,
 			})
-			state := newStreamState()
-			headers := makeRequestHeaders("10.1.2.3:443", "/", "GET")
-			responses, err := srv.HandleRequestHeaders(
-				t.Context(),
-				headers,
-				makeAttrsWithLabels("ns", "pod", ""),
-				state,
-			)
-			if err != nil {
+			stream := &collectingStream{
+				ctx: t.Context(),
+				msgs: []*extProcPb.ProcessingRequest{{
+					Request: &extProcPb.ProcessingRequest_RequestHeaders{
+						RequestHeaders: makeRequestHeaders("10.1.2.3:443", "/", "GET"),
+					},
+					Attributes: makeAttrsWithLabels("ns", "pod", ""),
+				}},
+			}
+			if err := srv.Process(stream); err != nil {
 				t.Fatal(err)
 			}
+			if len(audit.entries) != 1 || audit.entries[0].Outcome != tc.outcome ||
+				!slices.Equal(audit.entries[0].Reasons, []string{tc.reason}) {
+				t.Fatalf("audit = %+v, want %s [%s]", audit.entries, tc.outcome, tc.reason)
+			}
+			responses := stream.sent
 			if tc.status != 0 {
 				if got := int(responses[0].GetImmediateResponse().GetStatus().GetCode()); got != tc.status {
 					t.Fatalf("status=%d, want %d: %v", got, tc.status, responses)
@@ -346,6 +366,11 @@ func TestTCPCheckpointResolutionFailureReturnsLocalReply(t *testing.T) {
 					t.Fatalf("audit=%v", audit.entries)
 				}
 				entry := audit.entries[0]
+				if entry.Outcome != "blocked" ||
+					!slices.Equal(entry.Reasons, []string{"request_authorization_failed"}) ||
+					entry.ResponseCodeDetails != reply.GetDetails() {
+					t.Fatalf("authorization failure audit = %+v", entry)
+				}
 				if entry.Authorization == nil || entry.Authorization.Action != "error" ||
 					entry.Authorization.Reason != filter.AuthorizationReasonResolutionFailed ||
 					!strings.Contains(entry.Error, failure.Error()) {

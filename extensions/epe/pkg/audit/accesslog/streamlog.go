@@ -51,15 +51,17 @@ var committedKinds = map[filter.UnitActionKind]bool{
 func (s *StreamLog) Log(_ context.Context, st *filter.Stream, info *filter.StreamInfo) {
 	workload := st.Caller.Subject.Workload
 	entry := Entry{
-		Workload:      types.NamespacedName{Namespace: workload.Namespace, Name: workload.Name},
-		RequestID:     st.RequestID,
-		Method:        st.Request.Method,
-		Host:          st.Request.Host,
-		Path:          st.Request.Path,
-		Units:         len(info.Matched),
-		Outcome:       info.Outcome.String(),
-		Error:         info.Error,
-		Authorization: info.Authorization,
+		Workload:            types.NamespacedName{Namespace: workload.Namespace, Name: workload.Name},
+		RequestID:           st.RequestID,
+		Method:              st.Request.Method,
+		Host:                st.Request.Host,
+		Path:                st.Request.Path,
+		Units:               len(info.Matched),
+		Outcome:             info.Outcome.String(),
+		Reasons:             info.OutcomeReasons,
+		ResponseCodeDetails: info.ResponseCodeDetails,
+		Error:               info.Error,
+		Authorization:       info.Authorization,
 	}
 
 	// A filter that asked for the body is owed an entry until it resolves. Both
@@ -79,7 +81,8 @@ func (s *StreamLog) Log(_ context.Context, st *filter.Stream, info *filter.Strea
 			case committedKinds[a.Kind]:
 				entry.Actions = append(entry.Actions, unitAction(a, u.ID))
 				delete(pending, key)
-			case a.Kind == filter.ActionErrorOpen:
+			case a.Kind == filter.ActionErrorOpen || a.Kind == filter.ActionContinueOnError:
+				a.Kind = filter.ActionErrorOpen
 				entry.Skipped = append(entry.Skipped, unitAction(a, u.ID))
 				delete(pending, key)
 			case a.Kind == filter.ActionNeedBody:

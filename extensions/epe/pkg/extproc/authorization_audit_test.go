@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +74,9 @@ func TestAuthorizationDenialHasCorrelatedJSONResponse(t *testing.T) {
 	entry := audit.entries[0]
 	if entry.Outcome != "blocked" || entry.Units != 0 || len(entry.Actions) != 0 {
 		t.Fatalf("audit: %+v", entry)
+	}
+	if !slices.Equal(entry.Reasons, []string{"egress_denied"}) || entry.ResponseCodeDetails != "epe_egress_denied" {
+		t.Fatalf("denial audit: %+v", entry)
 	}
 	decision := entry.Authorization
 	if decision == nil || decision.Action != "deny" || decision.Reason != filter.AuthorizationReasonPolicyDenied ||
@@ -357,6 +361,10 @@ func TestAuthorizationOutcomeWithSendFailure(t *testing.T) {
 					)
 				}
 				if failSend {
+					if !slices.Equal(entry.Reasons, []string{"ext_proc_send_failed"}) ||
+						entry.ResponseCodeDetails != "" {
+						t.Fatalf("failed send audit: %+v", entry)
+					}
 					if len(stream.sent) != 0 || entry.Error == "" {
 						t.Fatalf("failed send recorded responses=%v error=%q", stream.sent, entry.Error)
 					}

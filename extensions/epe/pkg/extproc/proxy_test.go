@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -114,8 +115,9 @@ func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 				!response.GetRequestBody().GetResponse().GetClearRouteCache() {
 				t.Fatalf("invalid final proxy verdict: %v", fields)
 			}
-			if classifyResponse(response, false) != effectMutated {
-				t.Fatal("final proxy verdict must count as an audit mutation")
+			want := []string{"upstream_target_overridden"}
+			if got := classifyResponse(response, false).mutationReasons; !slices.Equal(got, want) {
+				t.Fatalf("proxy mutation reasons = %v, want %v", got, want)
 			}
 			if calls.Load() != before {
 				t.Fatal("EPE final verdict dialed the business proxy")

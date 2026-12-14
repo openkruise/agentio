@@ -119,8 +119,73 @@ func TestSandboxAnnotationComposition(t *testing.T) {
 	}
 }
 
+func TestSandboxAnnotationFormats(t *testing.T) {
+	for _, tc := range []struct {
+		key  string
+		json string
+		yaml string
+	}{
+		{
+			AnnotationSecurityProfile,
+			`{"tcpRules":[{"name":"db","match":[{"ports":[5432]}],"action":"Allow"}]}`,
+			`tcpRules:
+  - name: db
+    match:
+      - ports: [5432]
+    action: Allow
+`,
+		},
+		{
+			agents.AnnotationSecurityRules,
+			`[{"name":"legacy","match":[{"domains":["api.example"]}],"actions":{"block":{}}}]`,
+			`- name: legacy
+  match:
+    - domains: [api.example]
+  actions:
+    block: {}
+  futureField: ignored
+`,
+		},
+		{
+			AnnotationE2BNetwork,
+			`{"allowInternetAccess":false,"network":{"allowOut":["api.example"],"dnsServers":[]}}`,
+			`allowInternetAccess: false
+network:
+  allowOut: [api.example]
+  dnsServers: []
+  futureField: ignored
+`,
+		},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			sandbox := &agents.Sandbox{}
+			sandbox.Annotations = map[string]string{tc.key: tc.json}
+			want, err := SandboxSecurityProfile(sandbox)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sandbox.Annotations[tc.key] = tc.yaml
+			got, err := SandboxSecurityProfile(sandbox)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("YAML profile = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 func TestSandboxAnnotationErrors(t *testing.T) {
 	for _, annotations := range []map[string]string{
+		{AnnotationSecurityProfile: "rules: []\npriority: 1"},
+		{AnnotationSecurityProfile: "rules: []\nrules: []"},
+		{AnnotationSecurityProfile: "rules: []\n---\nrules: []"},
+		{AnnotationSecurityProfile: "rules: []", agents.AnnotationSecurityRules: "- name: legacy"},
+		{AnnotationE2BNetwork: "allowInternetAccess: 'false'"},
+		{AnnotationE2BNetwork: "network: {}\n---\nnetwork: {}"},
+		{agents.AnnotationSecurityRules: "rules: []"},
+		{agents.AnnotationSecurityRules: "- name: first\n---\n- name: second"},
 		{AnnotationSecurityProfile: `{}`, agents.AnnotationSecurityRules: `[{}]`},
 		{AnnotationSecurityProfile: `{}`, agents.AnnotationSecurityRules: ""},
 		{AnnotationSecurityProfile: `null`},

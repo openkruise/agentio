@@ -21,6 +21,7 @@ package securityprofile
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -99,17 +100,41 @@ func TestScenario_MissingSecretFailStrategy(t *testing.T) {
 
 		verdict := h.Run(t, injectionRequest())
 		verdict.RequireBlocked(t, 403)
+		entry := accessLogEntry(t, verdict)
+		if entry.Outcome != "blocked" || !slices.Equal(entry.Reasons, []string{"filter_failed_closed"}) ||
+			!slices.Equal(entry.Actions, []string{"tokentransform:error-closed:test-ns/token-injection/inject#0"}) {
+			t.Errorf("fail-closed audit = %+v", entry)
+		}
 		if !strings.Contains(verdict.ImmediateBody, "tokentransform:") {
 			t.Errorf("block body = %q, want tokentransform failure text", verdict.ImmediateBody)
 		}
 	})
 
-	t.Run("allow strategy passes through", func(t *testing.T) {
-		h := New(t, Options{Kube: kube.NewFakeClient()})
-		h.Fixture.ApplyYAML(secretInjectionProfileYAML("        failStrategy: Allow\n"))
-
-		h.Run(t, injectionRequest()).RequirePassthrough(t)
-	})
+	for _, strategy := range []string{"Allow", "Ignore"} {
+		t.Run(strategy, func(t *testing.T) {
+			receiver := enginetest.NewAuditReceiver(t)
+			wiring := enginetest.WireAudit(t, enginetest.AuditOptions{Mode: enginetest.AuditSync})
+			h := New(t, Options{AuditRouter: wiring.Router})
+			profile := secretInjectionProfileYAML("        failStrategy: " + strategy + "\n")
+			h.Fixture.ApplyYAML(profile + fmt.Sprintf(`
+  audit:
+  - name: fail-open
+    when: '"filter_failed_open" in reasons'
+    webhook:
+      url: '%s/{{ .Result }}/{{ join "," .Reasons }}'
+`, receiver.URL("")))
+			verdict := h.Run(t, injectionRequest())
+			verdict.RequirePassthrough(t)
+			entry := accessLogEntry(t, verdict)
+			if !slices.Equal(entry.Reasons, []string{"filter_failed_open"}) ||
+				!slices.Equal(entry.Skipped, []string{"tokentransform:error-open:test-ns/token-injection/inject#0"}) {
+				t.Errorf("fail-open audit = %+v", entry)
+			}
+			if hits := receiver.Requests(); len(hits) != 1 || hits[0].URL != "/passthrough/filter_failed_open" {
+				t.Errorf("fail-open webhooks = %+v", hits)
+			}
+		})
+	}
 }
 
 // TestScenario_NewAPIKeySelectorWithCredentialProvider proves the v0.6 ApiKey

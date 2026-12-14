@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="logo/agentio-icon-transparent.png" alt="Agentio logo" width="180">
+  <img src="logo/agentio-icon.svg" alt="Agentio logo" width="180">
 </p>
 
 <p align="center">
@@ -35,6 +35,10 @@ Install Agentio, enroll a workload, and apply your first traffic policy with the
 Inspect the policies published for a Pod and its bound Sandboxes and trace an HTTP request using the [read-only policy workbench](docs/design/policy-admin-workbench.md).
 
 Connect a gRPC external processor or an HTTP webhook to process outbound traffic. See [Egress gateway extensions](docs/concepts/egress-gateway-extensions.md).
+
+## Performance
+
+See the [performance reports](docs/performance/README.md) for measured results, test conditions, and guidance on publishing a benchmark.
 
 ## License & Attribution
 

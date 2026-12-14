@@ -290,7 +290,7 @@ func counterValue(t *testing.T, c prometheus.Collector) float64 {
 	return testutil.ToFloat64(c)
 }
 
-func TestAuthorizationJSONFields(t *testing.T) {
+func TestAuditJSONFields(t *testing.T) {
 	var output bytes.Buffer
 	logger := zapr.NewLogger(
 		zap.New(
@@ -303,7 +303,9 @@ func TestAuthorizationJSONFields(t *testing.T) {
 	)
 	rule := 0
 	entry := Entry{
-		Outcome: "blocked",
+		Outcome:             "blocked",
+		Reasons:             []string{"egress_denied"},
+		ResponseCodeDetails: "epe_egress_denied",
 		Authorization: &filter.AuthorizationDecision{
 			Action:      "deny",
 			Reason:      filter.AuthorizationReasonPolicyDenied,
@@ -317,6 +319,12 @@ func TestAuthorizationJSONFields(t *testing.T) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(output.Bytes(), &fields); err != nil {
 		t.Fatal(err)
+	}
+	if string(fields["responseCodeDetails"]) != `"epe_egress_denied"` {
+		t.Fatalf("details: %s", fields["responseCodeDetails"])
+	}
+	if string(fields["reasons"]) != `["egress_denied"]` {
+		t.Fatalf("reasons: %s", fields["reasons"])
 	}
 	for _, key := range []string{"units", "actions", "skipped", "error"} {
 		if _, found := fields[key]; found {
@@ -338,10 +346,16 @@ func TestAuthorizationJSONFields(t *testing.T) {
 
 	output.Reset()
 	entry.Outcome = "passthrough"
+	entry.Reasons = []string{"no_rule_matched"}
+	entry.ResponseCodeDetails = ""
+	fields = nil
 	entry.Authorization.Action, entry.Authorization.Reason = "allow", ""
 	auditLogger.emit(entry)
 	if err := json.Unmarshal(output.Bytes(), &fields); err != nil {
 		t.Fatal(err)
+	}
+	if _, found := fields["responseCodeDetails"]; found {
+		t.Fatalf("unexpected reply details: %s", output.String())
 	}
 	auth = nil
 	if err := json.Unmarshal(fields["authorization"], &auth); err != nil {
