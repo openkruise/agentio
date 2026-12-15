@@ -470,15 +470,21 @@ The JSON object replaces the complete default format; its fields are not merged 
 
 `scheme` distinguishes HTTP from terminated HTTPS; `protocol` is the HTTP version. The SNI expression preserves the original ClientHello name after TLS termination and falls back to the current connection's SNI for passthrough TLS. HTTP authority remains a separate field. TCP logs have no HTTP scheme or request headers.
 
+The default JSON format includes `route_name` and `upstream_protocol` when available. For example, a request on `proxy-https-via-http` can use HTTP/2 to the origin over an HTTP/1.1 CONNECT tunnel. The `connect_authority` field identifies the CONNECT target. For tunneled HTTPS, `proxy_address` identifies the proxy socket destination even when `upstream_address` names an internal listener.
+
+Use `log_type` to distinguish HTTP requests (`DownstreamEnd`) from TCP connections (`TcpConnectionEnd`). A pooled upstream CONNECT tunnel emits one TCP record when it closes, even if many HTTP requests shared it. Check its `transport_failure_reason` for tunnel errors such as `tunnel_response:502`. The outer HBONE CONNECT still logs only failures with status 400 or higher.
+
 The default format includes `denial_reason: "sni_policy_denied"` for connections rejected by SNI policy, `"tcp_policy_denied"` when TLS falls through to a rejecting TCP rule, and `"service_entry_denied"` for ServiceEntry TLS identity mismatches or unsupported opaque TCP. The native connection-policy module reports absent or malformed TLS SNI as `"sni_missing"` or `"sni_invalid"`, and missing, unavailable, or invalid policies as `"connection_policy_missing"`, `"connection_policy_unavailable"`, or `"connection_policy_invalid"`. These connections close directly without an upstream connection or application response. Listener access logs preserve the captured reason using the configured TCP log provider, format, and filter. HTTP errors and connection failures continue to use their existing response and transport fields. Custom formats can retain the reason with the `denial_reason` entry shown above.
 
 TCP denial logs report `response_code_details: "direct_response"` instead of an upstream failure and have no upstream cluster or address. The old deny TCP proxy counters and `BlackHoleCluster` are no longer generated; use `denial_reason` to identify policy rejections.
 
-Internal upstream cluster and filter-chain names are omitted from the default format. For debugging, add these entries to your custom `accessLogFormat.json` object:
+For connection and routing diagnostics, add the following optional entries to your custom `accessLogFormat.json` object. Connection IDs are local to each hop within one Envoy process.
 
 ```yaml
 upstream_cluster: "%UPSTREAM_CLUSTER%"
 filter_chain: "%FILTER_CHAIN_NAME%"
+upstream_connection_id: "%UPSTREAM_CONNECTION_ID%"
+upstream_local_address: "%UPSTREAM_LOCAL_ADDRESS%"
 ```
 
 To use text output instead, replace `accessLogFormat` with:
