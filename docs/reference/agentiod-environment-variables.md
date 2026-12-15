@@ -90,6 +90,7 @@ $ agentiod -print-env -print-env-format=markdown
 | <code>AGENTIO_ENABLE_SNI_TRAFFIC_POLICY</code> | Boolean | <code>false</code> | If enabled, enforce SNI traffic policies in egress gateways, using HBONE TLS action headers when present. |
 | <code>AGENTIO_GATEWAY_CONNECT_TIMEOUT</code> | Duration | <code>10s</code> | Connect timeout for passthrough, dynamic-forward-proxy, and request-level HTTPS proxy tunnels. |
 | <code>AGENTIO_GATEWAY_LEASE_NAME</code> | String | <code>agentiod-gateway-deployer-leader</code> | Lease electing the single replica running the gateway deployment controller. |
+| <code>AGENTIO_GATEWAY_PROXY_TCP_USER_TIMEOUT</code> | Duration | <code>1m0s</code> | Linux TCP user timeout for connections to HTTP and HTTPS forward proxies. Set to 0s to use the system default. |
 | <code>AGENTIO_GATEWAY_ROOT_CA_PATH</code> | String | empty | Legacy gateway-local CA bundle path. Unused by Agentiod, which distributes its public CA trust package through xDS. |
 | <code>AGENTIO_IGNORE_RESOURCES</code> | String | empty | Comma-separated CRD names excluded from the CRD watcher; a &#34;&#42;.&#34; prefix excludes a whole group by suffix (e.g. &#34;&#42;.istio.io&#34;). |
 | <code>AGENTIO_INCLUDE_RESOURCES</code> | String | empty | Comma-separated CRD names always admitted to the CRD watcher, overriding AGENTIO&#95;IGNORE&#95;RESOURCES; same &#34;&#42;.&#34; group-suffix syntax. |

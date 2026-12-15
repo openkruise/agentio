@@ -20,6 +20,7 @@ import (
 	"time"
 
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	httpupstreamv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
 	"google.golang.org/protobuf/proto"
@@ -64,6 +65,39 @@ func TestGatewayClustersUseConfiguredConnectTimeoutAndRootCA(t *testing.T) {
 	}
 	if got := tlsContext.GetCommonTlsContext().GetValidationContext().GetTrustedCa().GetFilename(); got != rootCAPath {
 		t.Fatalf("TLS origination root CA = %q, want %q", got, rootCAPath)
+	}
+}
+
+func TestGatewayProxyTCPUserTimeout(t *testing.T) {
+	for _, timeout := range []time.Duration{time.Minute, 1500 * time.Millisecond, 0} {
+		t.Run(timeout.String(), func(t *testing.T) {
+			test.SetForTest(t, &features.GatewayProxyTCPUserTimeout, timeout)
+			resources, err := Build(Inputs{
+				DiscoveryAddress: "agentiod.agentio-system.svc:15012",
+				TrustDomain:      "cluster.local",
+				Gateway:          testGateway(nil),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			clusters := messagesOf(t, resources, model.ClusterType, func() *clusterv3.Cluster {
+				return new(clusterv3.Cluster)
+			})
+			for _, name := range []string{UpstreamProxyHTTP, UpstreamProxyHTTPS, UpstreamProxyTunnel, PassthroughCluster} {
+				options := clusters[name].GetUpstreamBindConfig().GetSocketOptions()
+				if timeout == 0 || (name != UpstreamProxyHTTP && name != UpstreamProxyHTTPS) {
+					if len(options) != 0 {
+						t.Errorf("unexpected socket options on %s: %v", name, options)
+					}
+					continue
+				}
+				if len(options) != 1 || options[0].GetLevel() != 6 || options[0].GetName() != 18 ||
+					options[0].GetState() != corev3.SocketOption_STATE_PREBIND ||
+					options[0].GetIntValue() != timeout.Milliseconds() {
+					t.Errorf("%s TCP_USER_TIMEOUT = %v, want %dms", name, options, timeout.Milliseconds())
+				}
+			}
+		})
 	}
 }
 

@@ -676,6 +676,12 @@ All paths below are relative to an `egressGateways[]` entry. `http.routing.fallb
 | `http.routing.hostOverrides[].hosts` | Empty | Exact or wildcard destination host patterns, matched independently of the request port. `*` overrides the default route settings; duplicate patterns across or within overrides are rejected case-insensitively. |
 | `http.routing.hostOverrides[].settings` | Unset | `timeout` and `retries` applied to the matching hosts. |
 
+For connections to HTTP and HTTPS forward proxies, `agentiod` sets Linux `TCP_USER_TIMEOUT` to 60 seconds by default. This covers HTTP requests, tunneled HTTPS and TLS passthrough via a proxy. Direct connections retain their existing settings.
+
+The kernel can close the connection when sent data remains unacknowledged or the proxy's zero receive window prevents sending queued data for too long. A slow receiver can therefore interrupt an upload. This option sends no idle probes and imposes no response deadline on an acknowledged request.
+
+Set [`AGENTIO_GATEWAY_PROXY_TCP_USER_TIMEOUT`](agentiod-environment-variables.md#environment-variable-reference) on `agentiod` to change the timeout across gateways. Use a duration in whole milliseconds, such as `90s`, or `0s` to leave the socket option unset.
+
 ### CONNECT rate limiting
 
 Each accepted HTTP/2 CONNECT stream consumes one token.
