@@ -47,6 +47,20 @@ Replace `demo/egress` with the namespace/name of your Envoy egress gateway. Stat
 
 `agentiod` watches the ConfigMap and rebuilds the selected gateways' configuration. Updating the configuration does not require restarting `agentiod` or the gateway. A complete [example manifest](../../manifests/examples/gateway-patches.yaml) also demonstrates patching an HTTP connection manager's typed configuration.
 
+## Limit unacknowledged data on forward proxy connections
+
+The [TCP user timeout example](../../manifests/examples/gateway-proxy-tcp-user-timeout.yaml) sets Linux `TCP_USER_TIMEOUT` to 30 seconds on the `agentio.proxy.http` and `agentio.proxy.https` clusters. It covers HTTP, tunneled HTTPS, and TLS passthrough via a forward proxy. Direct connections retain their existing settings.
+
+Set `metadata.namespace` to the control plane's root namespace and adjust `targetGateways` before applying the example.
+
+```sh
+kubectl apply -f manifests/examples/gateway-proxy-tcp-user-timeout.yaml
+```
+
+The kernel can close a connection when sent data remains unacknowledged or a zero receive window prevents sending queued data for too long. Choose the timeout in milliseconds to accommodate expected network interruptions and slow receivers. Idle sockets send no extra probes. If the proxy acknowledges TCP data but stalls while forwarding a request, the request still needs its own deadline.
+
+Remove the patch with `kubectl delete -f manifests/examples/gateway-proxy-tcp-user-timeout.yaml`.
+
 ## Selecting a configuration
 
 The `manifests.agentio.kruise.io/type` label declares one configuration type per ConfigMap. The exact, case-sensitive value `gateway-patch` selects `data.patches`. A `patches` key alone does not select a ConfigMap.

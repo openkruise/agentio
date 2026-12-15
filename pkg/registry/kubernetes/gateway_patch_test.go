@@ -626,8 +626,9 @@ func patchGatewayTimeout(t *testing.T, c *compiler.Compiler, gateway string) tim
 	return 0
 }
 
-func TestPatchExampleBuildsTypedGatewayResources(t *testing.T) {
-	manifest, err := os.ReadFile("../../../manifests/examples/gateway-patches.yaml")
+func loadExamplePatches(t *testing.T, filename string) []model.GatewayPatch {
+	t.Helper()
+	manifest, err := os.ReadFile("../../../manifests/examples/" + filename)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -639,6 +640,11 @@ func TestPatchExampleBuildsTypedGatewayResources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return patches
+}
+
+func TestPatchExampleBuildsTypedGatewayResources(t *testing.T) {
+	patches := loadExamplePatches(t, "gateway-patches.yaml")
 	resources, err := networking.Build(networking.Inputs{
 		Gateway:        model.Gateway{Namespace: "demo", Name: "egress", Config: &configv1.EgressGateway{}},
 		GatewayPatches: patches, TrustDomain: "cluster.local", DiscoveryAddress: "agentiod.agentio-system.svc:15012",
@@ -681,5 +687,44 @@ func TestPatchExampleBuildsTypedGatewayResources(t *testing.T) {
 	}
 	if !foundCluster || !foundHCM {
 		t.Fatalf("example effects: cluster=%v hcm=%v", foundCluster, foundHCM)
+	}
+}
+
+func TestProxyTCPUserTimeoutPatch(t *testing.T) {
+	patches := loadExamplePatches(t, "gateway-proxy-tcp-user-timeout.yaml")
+	resources, err := networking.Build(networking.Inputs{
+		Gateway: model.Gateway{
+			Namespace: "agentio-system",
+			Name:      "egress-gateway",
+			Config:    &configv1.EgressGateway{},
+		},
+		GatewayPatches:   patches,
+		TrustDomain:      "cluster.local",
+		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clusters := map[string]*clusterv3.Cluster{}
+	for _, resource := range resources {
+		if resource.Key.TypeURL != model.ClusterType {
+			continue
+		}
+		c := &clusterv3.Cluster{}
+		if err := resource.Value.UnmarshalTo(c); err != nil {
+			t.Fatal(err)
+		}
+		clusters[c.Name] = c
+	}
+	for _, name := range []string{networking.UpstreamProxyHTTP, networking.UpstreamProxyHTTPS} {
+		opts := clusters[name].GetUpstreamBindConfig().GetSocketOptions()
+		if len(opts) != 1 || opts[0].GetLevel() != 6 || opts[0].GetName() != 18 || opts[0].GetIntValue() != 30000 {
+			t.Fatalf("%s socket options: %v", name, opts)
+		}
+	}
+	for _, name := range []string{networking.UpstreamProxyTunnel, networking.PassthroughCluster} {
+		if clusters[name].GetUpstreamBindConfig() != nil {
+			t.Errorf("unexpected bind options on %s", name)
+		}
 	}
 }

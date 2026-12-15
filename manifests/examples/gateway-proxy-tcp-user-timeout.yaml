@@ -1,0 +1,36 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gateway-proxy-tcp-user-timeout
+  namespace: agentio-system
+  labels:
+    manifests.agentio.kruise.io/type: gateway-patch
+data:
+  patches: |
+    targetGateways:
+      - agentio-system/egress-gateway
+    patches:
+      - target: cluster
+        operation: MERGE
+        match:
+          name: agentio.proxy.http
+        value:
+          upstream_bind_config:
+            socket_options:
+              - description: Linux TCP_USER_TIMEOUT in milliseconds
+                level: 6
+                name: 18
+                int_value: 30000
+                state: STATE_PREBIND
+      - target: cluster
+        operation: MERGE
+        match:
+          name: agentio.proxy.https
+        value:
+          upstream_bind_config:
+            socket_options:
+              - description: Linux TCP_USER_TIMEOUT in milliseconds
+                level: 6
+                name: 18
+                int_value: 30000
+                state: STATE_PREBIND
