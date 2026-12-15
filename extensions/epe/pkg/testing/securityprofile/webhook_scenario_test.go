@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +115,103 @@ func TestScenario_AuditBlockDeliversWebhookSynchronously(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("audit body = %s, want it to contain %s", body, want)
 		}
+	}
+}
+
+func TestScenario_AuditReasonsForMatchedAndUnmatchedRequests(t *testing.T) {
+	receiver := enginetest.NewAuditReceiver(t)
+	wiring := enginetest.WireAudit(t, enginetest.AuditOptions{Mode: enginetest.AuditSync})
+	h := New(t, Options{AuditRouter: wiring.Router})
+	h.Fixture.ApplyYAML(fmt.Sprintf(`
+apiVersion: agents.kruise.io/v1alpha1
+kind: SecurityProfile
+metadata: {name: observe, namespace: test-ns}
+spec:
+  selector: {}
+  audit:
+  - name: on-match
+    when: 'result == "passthrough" && "matched_without_mutation" in reasons'
+    webhook:
+      url: '%s/observe'
+      request:
+        method: POST
+        body:
+          json:
+            result: '{{ .Result }}'
+            reasons: '{{ join "," .Reasons }}'
+  rules:
+  - name: observe-only
+    match:
+    - domains: ["*"]
+      paths: [{type: Exact, value: /audited}]
+    actions: {}
+`, receiver.URL("")))
+	for _, tc := range []struct {
+		path   string
+		reason string
+	}{
+		{"/audited", "matched_without_mutation"},
+		{"/unmatched", "no_rule_matched"},
+	} {
+		entry := accessLogEntry(t, h.Run(t, auditedRequest(tc.path)))
+		if entry.Outcome != "passthrough" || !slices.Equal(entry.Reasons, []string{tc.reason}) {
+			t.Errorf("%s: audit = %+v", tc.path, entry)
+		}
+	}
+	hits := receiver.Matching("observe")
+	if len(hits) != 1 || string(hits[0].Body) != `{"reasons":"matched_without_mutation","result":"passthrough"}` {
+		t.Fatalf("webhooks = %+v", hits)
+	}
+}
+
+func TestScenario_AuditWebhookFiltersFailOpenBeforeBypass(t *testing.T) {
+	receiver := enginetest.NewAuditReceiver(t)
+	wiring := enginetest.WireAudit(t, enginetest.AuditOptions{Mode: enginetest.AuditSync})
+	h := New(t, Options{AuditRouter: wiring.Router})
+	h.Fixture.ApplyYAML(fmt.Sprintf(`
+apiVersion: agents.kruise.io/v1alpha1
+kind: SecurityProfile
+metadata: {name: scanner, namespace: test-ns}
+spec:
+  selector: {}
+  rules:
+  - name: check
+    match:
+    - domains: ["*"]
+      paths: [{type: Exact, value: /scan}]
+    actions:
+      httpCallout:
+        provider: {name: missing}
+        request: {}
+        failStrategy: Allow
+  - name: bypass
+    match:
+    - domains: ["*"]
+    actions:
+      bypass: true
+      audit:
+      - name: on-fail-open
+        when: '"filter_failed_open" in reasons'
+        webhook:
+          url: '%s/{{ .Result }}'
+          request:
+            method: POST
+            headers:
+            - name: X-Reasons
+              value: '{{ join "," .Reasons }}'
+`, receiver.URL("")))
+	h.Run(t, auditedRequest("/skip")).RequireBypassed(t)
+	if hits := receiver.Requests(); len(hits) != 0 {
+		t.Fatalf("ordinary bypass triggered fail-open webhook: %+v", hits)
+	}
+	entry := accessLogEntry(t, h.Run(t, auditedRequest("/scan")))
+	if entry.Outcome != "bypassed" || !slices.Equal(entry.Reasons, []string{"filter_failed_open", "explicit_bypass"}) {
+		t.Fatalf("audit = %+v", entry)
+	}
+	hits := receiver.Requests()
+	if len(hits) != 1 || hits[0].URL != "/bypassed" ||
+		hits[0].Header.Get("X-Reasons") != strings.Join(entry.Reasons, ",") {
+		t.Fatalf("fail-open webhook = %+v", hits)
 	}
 }
 

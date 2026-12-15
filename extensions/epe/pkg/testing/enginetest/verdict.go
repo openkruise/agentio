@@ -338,8 +338,7 @@ func (v *Verdict) outcome(t *testing.T) string {
 	return v.singleEntry(t).Outcome
 }
 
-// RequirePassthrough asserts the request passed through unmodified and that no
-// policy unit matched it — which is what passthrough now means.
+// RequirePassthrough checks the unchanged wire response and the passthrough audit result.
 func (v *Verdict) RequirePassthrough(t *testing.T) {
 	t.Helper()
 	v.requireNoErr(t)

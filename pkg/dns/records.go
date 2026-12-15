@@ -52,6 +52,12 @@ func (c *Client) DeleteRecord(host string) error {
 	return nil
 }
 
+// ValidateHost applies the resolver's hostname checks without issuing a query.
+func ValidateHost(host string) error {
+	_, err := normalizeHost(host)
+	return err
+}
+
 // normalizeHost accepts exact ASCII DNS names, without ports or wildcards.
 func normalizeHost(host string) (string, error) {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))

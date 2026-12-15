@@ -29,12 +29,7 @@ func securityProfilePayload(
 	payload *securityv1.SecurityProfile,
 	spec *agentsv1alpha1.SecurityProfileSpec,
 ) (*securityv1.SecurityProfile, error) {
-	config := model.HTTPPolicy{Inputs: spec.Inputs, Audit: spec.Audit}
-	for _, rule := range spec.Rules {
-		if rule.Actions.TLS == nil {
-			config.Rules = append(config.Rules, rule)
-		}
-	}
+	config := model.HTTPPolicyFor(spec)
 	data, err := json.Marshal(config)
 	if err != nil {
 		return nil, err
@@ -59,7 +54,7 @@ func newSecurityProfileResources(
 				Name:      profile.Attachment.SourceName,
 				Namespace: profile.Attachment.SourceNamespace,
 				Uid:       profile.Attachment.UID,
-				SniPolicy: policy.ProjectSNIPolicy(profile.SNIPolicy),
+				SniPolicy: profile.SNIPolicy,
 				TcpPolicy: profile.TCPPolicy,
 			}, &profile.Spec)
 			if err == nil {

@@ -17,6 +17,7 @@ package extproc
 import (
 	"context"
 	"net/netip"
+	"slices"
 	"testing"
 
 	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
@@ -46,13 +47,16 @@ func TestRouteTranslation(t *testing.T) {
 				filter.CallerContext{},
 			)
 			body := translateRequestBodyResult(
-				&engine.RequestBodyResult{Disposition: engine.DispositionMutated, Route: route},
+				&engine.RequestBodyResult{Disposition: engine.DispositionMutated, Route: route}, filter.CallerContext{},
 			)
 			for _, response := range []*extProcPb.ProcessingResponse{headers[0], body[0]} {
-				if classifyResponse(response, true) != effectMutated {
-					t.Fatal("upstream metadata was not recorded as a mutation")
+				if got := classifyResponse(response, true).mutationReasons; !slices.Equal(
+					got,
+					[]string{"upstream_target_overridden"},
+				) {
+					t.Fatalf("upstream mutation reasons = %v, want [upstream_target_overridden]", got)
 				}
-				if classifyResponse(response, false) != effectNone {
+				if len(classifyResponse(response, false).mutationReasons) != 0 {
 					t.Fatal("authorization-only target pinning was recorded as a mutation")
 				}
 				fields := responseUpstream(response).GetFields()
@@ -68,6 +72,9 @@ func TestRouteTranslation(t *testing.T) {
 				if common.GetClearRouteCache() != clear {
 					t.Fatal("cache flag lost")
 				}
+				if clear && common.GetHeaderMutation() == nil {
+					t.Fatal("Envoy ignores clear_route_cache without a header mutation message")
+				}
 				if len(common.GetHeaderMutation().GetSetHeaders()) != 0 {
 					t.Fatal("target translation changed HTTP headers")
 				}
@@ -76,6 +83,18 @@ func TestRouteTranslation(t *testing.T) {
 	}
 	if defaultPassThrough[0].GetDynamicMetadata() != nil || defaultPassThroughBody[0].GetDynamicMetadata() != nil {
 		t.Fatal("shared response modified")
+	}
+}
+
+func TestRouteMutationAndHeaderMutationBothContributeReasons(t *testing.T) {
+	responses := translateRequestHeadersResult(&engine.RequestHeadersResult{
+		Disposition: engine.DispositionMutated,
+		HeaderOps:   []filter.HeaderOp{{Kind: filter.HeaderSet, Name: "x-a", Value: "1"}},
+		Route:       upstreamRoute("192.0.2.10:443", true),
+	}, logr.Discard(), filter.CallerContext{})
+	want := []string{"request_headers_modified", "upstream_target_overridden"}
+	if got := classifyResponse(responses[0], true).mutationReasons; !slices.Equal(got, want) {
+		t.Errorf("mutation reasons = %v, want %v", got, want)
 	}
 }
 
@@ -90,7 +109,7 @@ func TestRouteTranslationMergesWithoutAliasing(t *testing.T) {
 	}
 	original.DynamicMetadata = metadata
 	before := proto.Clone(original)
-	result := applyRouteMutation(original, upstreamRoute("192.0.2.10:443", false))
+	result := applyRouteMutation(original, upstreamRoute("192.0.2.10:443", false), filter.CallerContext{})
 	if !proto.Equal(before, original) {
 		t.Fatal("input response modified")
 	}
@@ -99,15 +118,20 @@ func TestRouteTranslationMergesWithoutAliasing(t *testing.T) {
 		result.DynamicMetadata.Fields[routeMetadataNamespace].GetStructValue().Fields["trace"].GetStringValue() != "keep" {
 		t.Fatal("unrelated metadata lost")
 	}
-	if applyRouteMutation(result, upstreamRoute("192.0.2.11:443", false)).GetImmediateResponse() == nil {
+	if applyRouteMutation(
+		result,
+		upstreamRoute("192.0.2.11:443", false),
+		filter.CallerContext{},
+	).GetImmediateResponse() ==
+		nil {
 		t.Fatal("conflicting metadata target accepted")
 	}
 	invalid := &filter.RouteMutation{Upstream: &filter.UpstreamTarget{}}
-	if applyRouteMutation(original, invalid).GetImmediateResponse() == nil {
+	if applyRouteMutation(original, invalid, filter.CallerContext{}).GetImmediateResponse() == nil {
 		t.Fatal("invalid target accepted")
 	}
 	blocked := immediateFromReply(filter.Reply{Status: 403})
-	if applyRouteMutation(blocked, upstreamRoute("192.0.2.10:443", true)) != blocked {
+	if applyRouteMutation(blocked, upstreamRoute("192.0.2.10:443", true), filter.CallerContext{}) != blocked {
 		t.Fatal("blocked response modified")
 	}
 }

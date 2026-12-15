@@ -39,8 +39,9 @@ func TestSecurityProfileTLSActionsReachWorkloadAndSandbox(t *testing.T) {
 	fixture.workloads.ConditionalUpdateObject(workload)
 	profile := model.SecurityProfile{Name: "tls", Namespace: "demo"}
 	sandbox := model.Sandbox{UID: "inline-tls", Namespace: "demo"}
-	await := func(want *extensionsv1.SniTrafficPolicy) {
+	await := func(want *securityv1.SNIPolicy) {
 		t.Helper()
+		wantLegacy := policy.LegacySNIPolicy(want)
 		testutil.Eventually(t, func() bool {
 			resource, found := currentSnapshot(
 				t,
@@ -55,7 +56,7 @@ func TestSecurityProfileTLSActionsReachWorkloadAndSandbox(t *testing.T) {
 			}
 			got := new(extensionsv1.SniTrafficPolicy)
 			compatibilityExtension(t, address.GetWorkload(), "sni-traffic-policy", got)
-			if !proto.Equal(got, want) {
+			if !proto.Equal(got, wantLegacy) {
 				return false
 			}
 			body, found := currentSnapshot(
@@ -69,14 +70,14 @@ func TestSecurityProfileTLSActionsReachWorkloadAndSandbox(t *testing.T) {
 			if err := body.Value.UnmarshalTo(payload); err != nil {
 				t.Fatal(err)
 			}
-			if !proto.Equal(payload.SniPolicy, policy.ProjectSNIPolicy(want)) {
+			if !proto.Equal(payload.SniPolicy, want) {
 				return false
 			}
 			manifest := manifestAt(t, fixture.compiler, sandbox.UID)
 			if manifest == nil {
 				return false
 			}
-			if !proto.Equal(inlineProfileAt(t, manifest).GetSniPolicy(), policy.ProjectSNIPolicy(want)) {
+			if !proto.Equal(inlineProfileAt(t, manifest).GetSniPolicy(), want) {
 				return false
 			}
 			for _, extension := range manifest.Extensions {
@@ -84,7 +85,7 @@ func TestSecurityProfileTLSActionsReachWorkloadAndSandbox(t *testing.T) {
 					if err := extension.UnmarshalTo(got); err != nil {
 						t.Fatal(err)
 					}
-					return proto.Equal(got, want)
+					return proto.Equal(got, wantLegacy)
 				}
 			}
 			return false
@@ -92,10 +93,10 @@ func TestSecurityProfileTLSActionsReachWorkloadAndSandbox(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		action agentsv1alpha1.TLSActionType
-		want   extensionsv1.SniAction
+		want   securityv1.SniAction
 	}{
-		{agentsv1alpha1.TLSActionPassthrough, extensionsv1.SniAction_SNI_ACTION_PASSTHROUGH},
-		{agentsv1alpha1.TLSActionDeny, extensionsv1.SniAction_SNI_ACTION_DENY},
+		{agentsv1alpha1.TLSActionPassthrough, securityv1.SniAction_SNI_ACTION_PASSTHROUGH},
+		{agentsv1alpha1.TLSActionDeny, securityv1.SniAction_SNI_ACTION_DENY},
 	} {
 		profile.Spec.Rules = []agentsv1alpha1.SecurityRule{{
 			Name:    "tls",
@@ -107,8 +108,8 @@ func TestSecurityProfileTLSActionsReachWorkloadAndSandbox(t *testing.T) {
 		}
 		fixture.securityProfiles.ConditionalUpdateObject(profile)
 		fixture.sandboxes.ConditionalUpdateObject(sandbox)
-		await(&extensionsv1.SniTrafficPolicy{Rules: []*extensionsv1.SniRule{{
-			Match:  &extensionsv1.SniMatch{Sni: []string{"api.example.com"}, Ports: []uint32{8443}},
+		await(&securityv1.SNIPolicy{Rules: []*securityv1.SniRule{{
+			Match:  &securityv1.SniMatch{Sni: []string{"api.example.com"}, Ports: []uint32{8443}},
 			Action: tc.want,
 		}}})
 	}
@@ -124,9 +125,9 @@ func TestSecurityProfileTLSActionsReachWorkloadAndSandbox(t *testing.T) {
 		return failures["SecurityProfile/"+profile.ResourceName()] != "" &&
 			failures["SandboxPolicies/"+sandbox.UID] != ""
 	}, "invalid TLS updates are diagnosed")
-	await(&extensionsv1.SniTrafficPolicy{Rules: []*extensionsv1.SniRule{{
-		Match:  &extensionsv1.SniMatch{Sni: []string{"api.example.com"}, Ports: []uint32{8443}},
-		Action: extensionsv1.SniAction_SNI_ACTION_DENY,
+	await(&securityv1.SNIPolicy{Rules: []*securityv1.SniRule{{
+		Match:  &securityv1.SniMatch{Sni: []string{"api.example.com"}, Ports: []uint32{8443}},
+		Action: securityv1.SniAction_SNI_ACTION_DENY,
 	}}})
 }
 

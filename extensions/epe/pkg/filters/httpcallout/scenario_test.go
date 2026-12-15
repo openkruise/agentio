@@ -276,6 +276,11 @@ func TestScenario_RequestRespondBlocksOnExtProcWire(t *testing.T) {
 			if got := verdict.ImmediateDetails; got != "prompt-injection" {
 				t.Errorf("immediate details = %q, want the decision's reason", got)
 			}
+			entry := verdict.AccessLog[0]
+			if entry.Outcome != "blocked" || !slices.Equal(entry.Reasons, []string{"http_callout_responded"}) ||
+				entry.ResponseCodeDetails != verdict.ImmediateDetails {
+				t.Errorf("callout audit = %+v", entry)
+			}
 		},
 	)
 }
@@ -381,6 +386,11 @@ func TestScenario_ResponseRespondBlocksOnExtProcWire(t *testing.T) {
 	if got := verdict.ImmediateDetails; got != "leaked-secret" {
 		t.Errorf("immediate details = %q, want the decision's reason", got)
 	}
+	entry := verdict.AccessLog[0]
+	if entry.Outcome != "blocked" || !slices.Equal(entry.Reasons, []string{"http_callout_responded"}) ||
+		entry.ResponseCodeDetails != verdict.ImmediateDetails {
+		t.Errorf("callout audit = %+v", entry)
+	}
 	// Envoy is still holding the upstream response headers when this local reply
 	// arrives, so the reply replaces them (translate.go:88-92). A response header
 	// op alongside it would mean the extension emitted a mutation for a response
@@ -463,6 +473,11 @@ func TestScenario_BothPhasesInOneExchange(t *testing.T) {
 	// wrong direction cannot pass.
 	verdict.RequireHeader(t, "x-request-scan", "clean")
 	verdict.RequireResponseHeader(t, "x-response-scan", "clean")
+	entry := verdict.AccessLog[0]
+	want := []string{"request_headers_modified", "response_headers_modified"}
+	if entry.Outcome != "mutated" || !slices.Equal(entry.Reasons, want) {
+		t.Errorf("two-phase audit = %+v", entry)
+	}
 	if len(verdict.ResponseHeaderValues("x-request-scan")) != 0 {
 		t.Errorf("x-request-scan reached the response direction: ops=%+v", verdict.ResponseHeaderOps)
 	}

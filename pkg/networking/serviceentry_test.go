@@ -189,7 +189,7 @@ func TestServiceEntryEndpointBindings(t *testing.T) {
 		}
 		if !legacy {
 			for _, name := range []string{MainInternal, MainForward} {
-				baseChains := 5
+				baseChains := 6
 				if name == MainForward {
 					baseChains = 3
 				}

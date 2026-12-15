@@ -130,8 +130,9 @@ message EgressGateway {
   // TLS origination settings. TLS interception remains in tls_termination.
   GatewayTlsSettings tls = 12;
 
-  // Additional CA sources for destination and HTTPS proxy TLS verification.
-  // The built-in public CA package is always retained.
+  // Additional CA sources for destination TLS and application-supplied HTTPS
+  // CONNECT. Proxies selected by SecurityProfile actions.proxy.url use
+  // proxy_trust_bundle. The public CA package is always retained.
   UpstreamTrustBundle upstream_trust_bundle = 13;
 
   // Connections matching any entry are forwarded to the original CONNECT
@@ -146,6 +147,11 @@ message EgressGateway {
   // Changes require a rolling restart of gateway Pods.
   DnsCacheSettings dns_cache = 15;
 
+  // Additional CAs for verifying HTTPS forward proxies selected by
+  // SecurityProfile actions.proxy.url on this native gateway. The built-in
+  // public CA package is retained. Origin TLS and workload trust are independent.
+  UpstreamTrustBundle proxy_trust_bundle = 16;
+
   // Reject application CONNECT requests with HTTP 403 on cleartext HTTP and
   // terminated HTTPS. Defaults to false. Does not affect HBONE or opaque TCP.
   bool disable_client_connect = 17;
@@ -154,7 +160,7 @@ message EgressGateway {
 // Configures the gateway's upstream CA union, independently of client trust.
 message UpstreamTrustBundle {
   // Omitted or empty adds no extra CAs. Referenced ConfigMaps and Secrets are
-  // watched; invalid updates retain the last valid gateway output.
+  // watched. Invalid updates retain the last valid trust configuration.
   repeated UpstreamTrustSource additional_sources = 1;
 }
 

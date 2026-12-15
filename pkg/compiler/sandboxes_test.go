@@ -191,6 +191,33 @@ func TestSandboxInlineSecurityRulesLifecycle(t *testing.T) {
 	fixture.sandboxes.ConditionalUpdateObject(sandbox)
 	awaitHosts("inline", []string{"updated.example"})
 
+	// A proxy action in an inline update keeps the last accepted Sandbox.
+	manifest := manifestAt(t, fixture.compiler, "inline")
+	sandbox.Policies = &model.SandboxPolicies{
+		SecurityProfile: &agentsv1alpha1.SecurityProfileSpec{
+			Rules: []agentsv1alpha1.SecurityRule{
+				{
+					Name:  "proxy",
+					Match: []agentsv1alpha1.RuleMatch{{Domains: []string{"proxy.example"}, Schemes: []string{"http"}}},
+					Actions: agentsv1alpha1.SecurityRuleActions{
+						Proxy: &agentsv1alpha1.ProxyAction{URL: "http://proxy.example:80"},
+					},
+				},
+			},
+		},
+	}
+	fixture.sandboxes.ConditionalUpdateObject(sandbox)
+	testutil.Eventually(t, func() bool {
+		return strings.Contains(
+			fixture.compiler.Failures()["SandboxPolicies/"+sandbox.UID],
+			"proxy is not supported in Sandbox inline policies",
+		)
+	}, "inline proxy rejects before publication")
+	awaitHosts("inline", []string{"updated.example"})
+	if !proto.Equal(manifest, manifestAt(t, fixture.compiler, "inline")) {
+		t.Fatal("inline proxy update replaced the last accepted Sandbox")
+	}
+
 	// Reject the whole inline policy, including valid rules preceding the bad one.
 	rules = []agentsv1alpha1.SecurityRule{
 		{Name: "valid", Match: []agentsv1alpha1.RuleMatch{{Domains: []string{"updated.example"}}}},
