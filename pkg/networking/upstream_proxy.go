@@ -38,7 +38,10 @@ const (
 	ProxyTLSChain       = "proxy-tls"
 )
 
-const proxyUpstreamStateFilterName = "agentio.proxy.upstream_state"
+const (
+	proxyUpstreamStateFilterName = "agentio.proxy.upstream_state"
+	proxyConnectAuthorityKey     = "agentio.proxy.connect_authority"
+)
 
 var proxyUpstreamStateFilter = httpFilter(proxyUpstreamStateFilterName, mustPack(&state.Config{}))
 
@@ -54,7 +57,7 @@ var proxyTLSIdentity = []proxyStateField{
 }
 
 var proxyTunnelState = append([]proxyStateField{
-	{"envoy.string", "", "%DYNAMIC_METADATA(agentio.proxy:origin_authority)%"},
+	{proxyConnectAuthorityKey, "", "%DYNAMIC_METADATA(agentio.proxy:origin_authority)%"},
 	{
 		"agentio.proxy.dial_address",
 		"envoy.network.transport_socket.original_dst_address",
@@ -69,7 +72,7 @@ var proxyTunnelRequestState = func() *anypb.Any {
 	for _, field := range proxyTunnelState {
 		keyFields = append(keyFields, field.format)
 		factory := ""
-		if field.relayTo != "" {
+		if field.relayTo != "" || field.source == proxyConnectAuthorityKey {
 			factory = "envoy.string"
 		}
 		cfg.OnRequestHeaders = append(cfg.OnRequestHeaders, &common.FilterStateValue{
@@ -131,7 +134,9 @@ func (b *resourceBuilder) proxyTunnelCluster(originSocket *core.TransportSocket)
 }
 
 func (b *resourceBuilder) proxyTCPFilter(tcpProxy *tcp.TcpProxy) *listener.Filter {
-	tcpProxy.TunnelingConfig = &tcp.TcpProxy_TunnelingConfig{Hostname: "%FILTER_STATE(envoy.string:PLAIN)%"}
+	tcpProxy.TunnelingConfig = &tcp.TcpProxy_TunnelingConfig{
+		Hostname: "%FILTER_STATE(" + proxyConnectAuthorityKey + ":PLAIN)%",
+	}
 	return networkFilter("envoy.filters.network.tcp_proxy", b.pack(tcpProxy))
 }
 

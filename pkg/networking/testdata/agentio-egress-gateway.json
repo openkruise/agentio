@@ -671,7 +671,7 @@
                   "cluster": "agentio.proxy.http",
                   "idleTimeout": "0s",
                   "tunnelingConfig": {
-                    "hostname": "%FILTER_STATE(envoy.string:PLAIN)%"
+                    "hostname": "%FILTER_STATE(agentio.proxy.connect_authority:PLAIN)%"
                   }
                 }
               }
@@ -2476,7 +2476,7 @@
                   "cluster": "agentio.proxy.http",
                   "idleTimeout": "120s",
                   "tunnelingConfig": {
-                    "hostname": "%FILTER_STATE(envoy.string:PLAIN)%"
+                    "hostname": "%FILTER_STATE(agentio.proxy.connect_authority:PLAIN)%"
                   },
                   "maxDownstreamConnectionDuration": "600s"
                 }
@@ -3483,7 +3483,8 @@
                     "@type": "type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config",
                     "onRequestHeaders": [
                       {
-                        "objectKey": "envoy.string",
+                        "objectKey": "agentio.proxy.connect_authority",
+                        "factoryKey": "envoy.string",
                         "formatString": {
                           "textFormatSource": {
                             "inlineString": "%DYNAMIC_METADATA(agentio.proxy:origin_authority)%"
@@ -3634,7 +3635,8 @@
                     "@type": "type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config",
                     "onRequestHeaders": [
                       {
-                        "objectKey": "envoy.string",
+                        "objectKey": "agentio.proxy.connect_authority",
+                        "factoryKey": "envoy.string",
                         "formatString": {
                           "textFormatSource": {
                             "inlineString": "%DYNAMIC_METADATA(agentio.proxy:origin_authority)%"
@@ -3865,7 +3867,8 @@
                     "@type": "type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config",
                     "onRequestHeaders": [
                       {
-                        "objectKey": "envoy.string",
+                        "objectKey": "agentio.proxy.connect_authority",
+                        "factoryKey": "envoy.string",
                         "formatString": {
                           "textFormatSource": {
                             "inlineString": "%DYNAMIC_METADATA(agentio.proxy:origin_authority)%"
@@ -4016,7 +4019,8 @@
                     "@type": "type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config",
                     "onRequestHeaders": [
                       {
-                        "objectKey": "envoy.string",
+                        "objectKey": "agentio.proxy.connect_authority",
+                        "factoryKey": "envoy.string",
                         "formatString": {
                           "textFormatSource": {
                             "inlineString": "%DYNAMIC_METADATA(agentio.proxy:origin_authority)%"

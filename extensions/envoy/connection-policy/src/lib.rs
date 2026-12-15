@@ -113,6 +113,7 @@ fn decide(
 }
 
 const PROXY_ENDPOINT_KEY: &[u8] = b"agentio.proxy.endpoint";
+const PROXY_CONNECT_AUTHORITY_KEY: &[u8] = b"agentio.proxy.connect_authority";
 
 fn prepare_proxy(
     envoy: &mut impl EnvoyListenerFilter,
@@ -125,7 +126,7 @@ fn prepare_proxy(
         None => format!("{}:{}", proxy.host, proxy.port),
     };
     if !envoy.set_filter_state_bytes(PROXY_ENDPOINT_KEY, endpoint.as_bytes())
-        || !envoy.set_filter_state_typed(b"envoy.string", origin.as_bytes())
+        || !envoy.set_filter_state_bytes(PROXY_CONNECT_AUTHORITY_KEY, origin.as_bytes())
         || (proxy.require_tls
             && !envoy.set_filter_state_typed(b"envoy.tcp_proxy.cluster", b"agentio.proxy.https"))
     {
@@ -236,8 +237,12 @@ mod tests {
                 .withf(move |key, value| key == PROXY_ENDPOINT_KEY && value == endpoint.as_bytes())
                 .once()
                 .return_const(true);
+            envoy
+                .expect_set_filter_state_bytes()
+                .withf(|k, v| k == b"agentio.proxy.connect_authority" && v == b"origin.test:9443")
+                .once()
+                .return_const(true);
             for (key, value) in [
-                ("envoy.string", "origin.test:9443"),
                 ("envoy.tcp_proxy.cluster", "agentio.proxy.https"),
                 ("envoy.network.upstream_server_name", sni),
                 ("envoy.network.upstream_subject_alt_names", host),
@@ -286,8 +291,8 @@ mod tests {
             .once()
             .return_const(true);
         envoy
-            .expect_set_filter_state_typed()
-            .withf(|k, v| k == b"envoy.string" && v == b"origin.test:8443")
+            .expect_set_filter_state_bytes()
+            .withf(|k, v| k == PROXY_CONNECT_AUTHORITY_KEY && v == b"origin.test:8443")
             .once()
             .return_const(true);
         assert_eq!(decide(&mut envoy, true), Ok(Action::ProxyPassthrough));
