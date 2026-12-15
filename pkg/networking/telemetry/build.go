@@ -16,6 +16,7 @@ package telemetry
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 
 	accesslogv3 "github.com/envoyproxy/go-control-plane/envoy/config/accesslog/v3"
@@ -44,11 +45,12 @@ type Output struct {
 	ConnectHTTPAccessLogs []*accesslogv3.AccessLog
 	// ListenerAccessLogs cover filter-chain misses and direct TCP denials
 	// without duplicating application access logs.
-	ListenerAccessLogs []*accesslogv3.AccessLog
-	TCPAccessLogs      []*accesslogv3.AccessLog
-	Tracing            *hcmv3.HttpConnectionManager_Tracing
-	RequestIDExtension *hcmv3.RequestIDExtension
-	Clusters           []*clusterv3.Cluster
+	ListenerAccessLogs    []*accesslogv3.AccessLog
+	TCPAccessLogs         []*accesslogv3.AccessLog
+	ProxyTunnelAccessLogs []*accesslogv3.AccessLog
+	Tracing               *hcmv3.HttpConnectionManager_Tracing
+	RequestIDExtension    *hcmv3.RequestIDExtension
+	Clusters              []*clusterv3.Cluster
 }
 
 func Build(inputs Inputs) (*Output, error) {
@@ -124,6 +126,8 @@ func Build(inputs Inputs) (*Output, error) {
 		result.ConnectHTTPAccessLogs = append(result.ConnectHTTPAccessLogs, connectLog)
 		result.ListenerAccessLogs = append(result.ListenerAccessLogs, listenerLog)
 		result.TCPAccessLogs = append(result.TCPAccessLogs, tcpLog)
+		tunnelLog := buildProxyTunnelAccessLog(provider.TCPAccessLog, configuration.Filter)
+		result.ProxyTunnelAccessLogs = append(result.ProxyTunnelAccessLogs, tunnelLog)
 		usedProviders[name] = provider.Clone()
 	}
 
@@ -184,28 +188,18 @@ func sortedKeys[V any](values map[string]V) []string {
 }
 
 func validateTelemetryOutput(output *Output) error {
-	accessLogs := make(
-		[]*accesslogv3.AccessLog,
-		0,
-		len(
-			output.HTTPAccessLogs,
-		)+len(
-			output.ConnectHTTPAccessLogs,
-		)+len(
-			output.ListenerAccessLogs,
-		)+len(
-			output.TCPAccessLogs,
-		),
-	)
 	if output.HTTPMetrics != nil {
 		if err := output.HTTPMetrics.ValidateAll(); err != nil {
 			return fmt.Errorf("Telemetry metrics filter: %w", err)
 		}
 	}
-	accessLogs = append(accessLogs, output.HTTPAccessLogs...)
-	accessLogs = append(accessLogs, output.ConnectHTTPAccessLogs...)
-	accessLogs = append(accessLogs, output.ListenerAccessLogs...)
-	accessLogs = append(accessLogs, output.TCPAccessLogs...)
+	accessLogs := slices.Concat(
+		output.HTTPAccessLogs,
+		output.ConnectHTTPAccessLogs,
+		output.ListenerAccessLogs,
+		output.TCPAccessLogs,
+		output.ProxyTunnelAccessLogs,
+	)
 	for _, accessLog := range accessLogs {
 		if err := accessLog.ValidateAll(); err != nil {
 			return fmt.Errorf("Telemetry access log %q: %w", accessLog.Name, err)

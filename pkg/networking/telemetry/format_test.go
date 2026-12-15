@@ -67,6 +67,7 @@ func TestBuildGatewayAccessLogFormat(t *testing.T) {
 				for path, logs := range map[string][]*accesslogv3.AccessLog{
 					"HTTP": output.HTTPAccessLogs, "TCP": output.TCPAccessLogs,
 					"CONNECT": output.ConnectHTTPAccessLogs, "listener": output.ListenerAccessLogs,
+					"proxy tunnel": output.ProxyTunnelAccessLogs,
 				} {
 					if disabled {
 						if len(logs) != 0 {
@@ -110,6 +111,9 @@ func TestBuildGatewayAccessLogFormat(t *testing.T) {
 							t.Fatalf("%s: filters = %v", path, filters)
 						}
 						assertCELFilter(t, &accesslogv3.AccessLog{Filter: filters[1]}, expression)
+						if path == "proxy tunnel" && filters[0].GetResponseFlagFilter() == nil {
+							t.Fatal("proxy tunnel response flag filter was lost")
+						}
 						if path == "CONNECT" &&
 							filters[0].GetStatusCodeFilter().GetComparison().GetValue().GetDefaultValue() != 400 {
 							t.Fatal("CONNECT failure filter was lost")

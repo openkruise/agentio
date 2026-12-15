@@ -57,6 +57,16 @@ func buildConnectAccessLog(template *accesslogv3.AccessLog, filter *string) (*ac
 	return buildAccessLogWithBaseFilter(template, filter, status), nil
 }
 
+// HTTP already logs the requests sharing this tunnel. An empty flag list
+// matches any response flag, including failures to establish CONNECT.
+func buildProxyTunnelAccessLog(template *accesslogv3.AccessLog, filter *string) *accesslogv3.AccessLog {
+	return buildAccessLogWithBaseFilter(template, filter, &accesslogv3.AccessLogFilter{
+		FilterSpecifier: &accesslogv3.AccessLogFilter_ResponseFlagFilter{
+			ResponseFlagFilter: &accesslogv3.ResponseFlagFilter{},
+		},
+	})
+}
+
 // Listener logs cover filter-chain misses and direct TCP denials; forwarded
 // connections are logged by their HTTP manager or TCP proxy instead.
 func buildListenerAccessLog(template *accesslogv3.AccessLog, filter *string) (*accesslogv3.AccessLog, error) {

@@ -359,9 +359,10 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 	b.bindServiceEntryEndpoints(mainForward, config, httpForward, true)
 	listeners := []*listenerv3.Listener{connect, mainInternal, mainForward}
 	if !b.legacyGateway {
-		var accessLogs []*accesslogv3.AccessLog
+		var accessLogs, tunnelLogs []*accesslogv3.AccessLog
 		if config.telemetry != nil {
 			accessLogs = config.telemetry.TCPAccessLogs
+			tunnelLogs = config.telemetry.ProxyTunnelAccessLogs
 		}
 		proxyTCP := b.tcpProxy(UpstreamProxyHTTP, tcpSettings, accessLogs)
 		proxyTCP.StatPrefix = "agentio.proxy.tls_passthrough"
@@ -369,7 +370,7 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 			Name:    ProxyTLSChain,
 			Filters: []*listenerv3.Filter{b.tcpPolicyFilter(tcpProxyEndpoint), b.proxyTCPFilter(proxyTCP)},
 		})
-		listeners = append(listeners, b.proxyTunnelListener(accessLogs))
+		listeners = append(listeners, b.proxyTunnelListener(tunnelLogs))
 	}
 	if len(config.gateway.GetTcpPassthrough()) > 0 {
 		listeners = append(listeners, &listenerv3.Listener{
