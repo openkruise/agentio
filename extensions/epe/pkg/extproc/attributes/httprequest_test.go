@@ -274,7 +274,7 @@ func TestRequestAfterMutationsKeepsOriginalMatchingInput(t *testing.T) {
 			headers := httpreq.Headers{":authority": {"example.com"}, ":scheme": {"http"}, ":method": {"GET"}}
 			original := parseHTTPRequest(t.Context(), headers)
 			original.OriginalDestination = netip.MustParseAddrPort("192.0.2.1:80")
-			got := RequestAfterMutations(t.Context(), original, tc.ops)
+			got := filter.RequestAfterMutations(original, tc.ops)
 			if got.Host != tc.host || got.Port != tc.port || got.OriginalDestination.IsValid() != tc.keepOriginal {
 				t.Fatalf("effective request=%+v", got)
 			}

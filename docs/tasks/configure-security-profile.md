@@ -30,7 +30,7 @@ Each HTTP rule in `spec.rules` requires `domains`; add `paths`, `methods`, `port
 
 To allow or deny gateway destinations by IP address and port, use `spec.tcpRules`. See the [TCP destination rule examples](../reference/security-profile.md#tcp-destination-rules).
 
-A terminal action stops all later EPE processing and returns a response. A non-terminal action applies its mutation and lets the request continue.
+A terminal action ends rule evaluation. `block` returns a local response. `proxy` and `bypass` preserve earlier changes and pending body checks before forwarding. A non-terminal action applies its mutation and lets the request continue.
 
 ## Apply a non-terminal transformation
 

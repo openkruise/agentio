@@ -67,7 +67,8 @@ import (
 )
 
 const (
-	forwardHTTPChain              = "forward-http"
+	forwardHTTPChain = "forward-http"
+
 	forwardTCPChain               = "forward-tcp"
 	forwardTLSChain               = "forward-tls"
 	tlsTerminateChain             = "tls-terminate"
@@ -357,6 +358,19 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 	b.bindServiceEntryEndpoints(mainInternal, config, httpInternal, false)
 	b.bindServiceEntryEndpoints(mainForward, config, httpForward, true)
 	listeners := []*listenerv3.Listener{connect, mainInternal, mainForward}
+	if !b.legacyGateway {
+		var accessLogs []*accesslogv3.AccessLog
+		if config.telemetry != nil {
+			accessLogs = config.telemetry.TCPAccessLogs
+		}
+		proxyTCP := b.tcpProxy(UpstreamProxyHTTP, tcpSettings, accessLogs)
+		proxyTCP.StatPrefix = "agentio.proxy.tls_passthrough"
+		mainInternal.FilterChains = append(mainInternal.FilterChains, &listenerv3.FilterChain{
+			Name:    ProxyTLSChain,
+			Filters: []*listenerv3.Filter{b.tcpPolicyFilter(tcpProxyEndpoint), b.proxyTCPFilter(proxyTCP)},
+		})
+		listeners = append(listeners, b.proxyTunnelListener())
+	}
 	if len(config.gateway.GetTcpPassthrough()) > 0 {
 		listeners = append(listeners, &listenerv3.Listener{
 			Name: TCPPassthrough,
@@ -463,6 +477,59 @@ func (b *resourceBuilder) buildConnectHCM(config effectiveConfig) (*hcmv3.HttpCo
 	return hcm, nil
 }
 
+func (b *resourceBuilder) buildForwardExtProcFilters(config effectiveConfig) ([]*hcmv3.HttpFilter, error) {
+	var filters []*hcmv3.HttpFilter
+	if config.extProc != nil {
+		filter, err := b.extProcFilter(config, config.extProc, "envoy.filters.http.ext_proc", ExtProcCluster)
+		if err != nil {
+			return nil, err
+		}
+		filters = append(filters, filter)
+	}
+	for _, provider := range config.additionalExtProcs {
+		name := AdditionalExtProcName(provider)
+		filter, err := b.extProcFilter(config, provider, name, name)
+		if err != nil {
+			return nil, err
+		}
+		filters = append(filters, filter)
+	}
+	return filters, nil
+}
+
+func (b *resourceBuilder) buildForwardRoutingFilters(
+	config effectiveConfig,
+	terminatedTLS bool,
+) []*hcmv3.HttpFilter {
+	var filters []*hcmv3.HttpFilter
+	if terminatedTLS {
+		filters = append(filters, b.fqdnUpstreamFilter())
+	}
+	if b.legacyGateway && len(config.gateway.GetServiceEntries()) > 0 {
+		filters = append(filters, b.routeUpstreamFilter())
+	}
+	if !b.legacyGateway || config.extProc != nil {
+		filters = append(filters, b.egressTargetFilters()...)
+	}
+	if !b.legacyGateway {
+		if terminatedTLS {
+			filters = append(filters, connectProxyTLSIdentityHTTPFilter)
+		}
+		filters = append(filters, b.egressAuthorizationFilter(), proxyUpstreamStateFilter)
+		return filters
+	}
+	filters = append(filters, httpFilter("envoy.filters.http.dynamic_forward_proxy", b.pack(&dfphttpv3.FilterConfig{
+		ImplementationSpecifier: &dfphttpv3.FilterConfig_DnsCacheConfig{
+			DnsCacheConfig: b.dnsCacheConfig(),
+		},
+		AllowDynamicHostFromFilterState: true,
+	})))
+	if terminatedTLS {
+		filters = append(filters, legacyConnectProxyTLSIdentityHTTPFilter)
+	}
+	return filters
+}
+
 func (b *resourceBuilder) buildForwardHCM(
 	routeName string,
 	config effectiveConfig,
@@ -481,48 +548,12 @@ func (b *resourceBuilder) buildForwardHCM(
 		}
 		filters = append(filters, guard)
 	}
-	if config.extProc != nil {
-		filter, err := b.extProcFilter(config, config.extProc, "envoy.filters.http.ext_proc", ExtProcCluster)
-		if err != nil {
-			return nil, err
-		}
-		filters = append(filters, filter)
+	extProcFilters, err := b.buildForwardExtProcFilters(config)
+	if err != nil {
+		return nil, err
 	}
-	for _, provider := range config.additionalExtProcs {
-		name := AdditionalExtProcName(provider)
-		filter, err := b.extProcFilter(config, provider, name, name)
-		if err != nil {
-			return nil, err
-		}
-		filters = append(filters, filter)
-	}
-	if terminatedTLS {
-		filters = append(filters, b.fqdnUpstreamFilter())
-	}
-	if b.legacyGateway && len(config.gateway.GetServiceEntries()) > 0 {
-		filters = append(filters, b.routeUpstreamFilter())
-	}
-	if config.extProc != nil {
-		filters = append(filters, b.egressTargetFilters()...)
-	}
-	if !b.legacyGateway {
-		if terminatedTLS {
-			filters = append(filters, connectProxyTLSIdentityHTTPFilter)
-		}
-		filters = append(filters, b.egressAuthorizationFilter())
-	}
-	if b.legacyGateway {
-		filters = append(filters, httpFilter("envoy.filters.http.dynamic_forward_proxy", b.pack(&dfphttpv3.FilterConfig{
-			ImplementationSpecifier: &dfphttpv3.FilterConfig_DnsCacheConfig{
-				DnsCacheConfig: b.dnsCacheConfig(),
-			},
-			AllowDynamicHostFromFilterState: true,
-		})))
-	}
-
-	if terminatedTLS && b.legacyGateway {
-		filters = append(filters, legacyConnectProxyTLSIdentityHTTPFilter)
-	}
+	filters = append(filters, extProcFilters...)
+	filters = append(filters, b.buildForwardRoutingFilters(config, terminatedTLS)...)
 	filters = append(
 		filters,
 		httpFilter("envoy.filters.http.router", b.pack(&routerv3.Router{SuppressEnvoyHeaders: true})),
@@ -544,9 +575,12 @@ func (b *resourceBuilder) buildForwardHCM(
 		PathWithEscapedSlashesAction: hcmv3.HttpConnectionManager_KEEP_UNCHANGED,
 		UseRemoteAddress:             wrapperspb.Bool(false),
 		StreamIdleTimeout:            streamIdle,
-		HttpProtocolOptions:          &corev3.Http1ProtocolOptions{AcceptHttp_10: acceptHTTP10},
-		HttpFilters:                  filters,
-		UpgradeConfigs:               []*hcmv3.HttpConnectionManager_UpgradeConfig{{UpgradeType: "websocket"}},
+		HttpProtocolOptions: &corev3.Http1ProtocolOptions{
+			AcceptHttp_10:  acceptHTTP10,
+			EnableTrailers: !b.legacyGateway,
+		},
+		HttpFilters:    filters,
+		UpgradeConfigs: []*hcmv3.HttpConnectionManager_UpgradeConfig{{UpgradeType: "websocket"}},
 		Http2ProtocolOptions: &corev3.Http2ProtocolOptions{
 			AllowConnect: true,
 		},
@@ -716,10 +750,21 @@ func (b *resourceBuilder) extProcFilter(
 		metadataOptions = &extprocv3.MetadataOptions{
 			ReceivingNamespaces: &extprocv3.MetadataOptions_MetadataNamespaces{Untyped: []string{"agentio.route"}},
 		}
+		if !b.legacyGateway {
+			metadataOptions.ReceivingNamespaces.Untyped = append(
+				metadataOptions.ReceivingNamespaces.Untyped,
+				"agentio.proxy",
+			)
+		}
 	} else {
 		statPrefix = name
 	}
 	attributes := append([]string(nil), provider.GetRequest().GetAttributes()...)
+	if !b.legacyGateway && name == "envoy.filters.http.ext_proc" {
+		if !slices.Contains(attributes, model.AttributeSandboxID) {
+			attributes = append(attributes, model.AttributeSandboxID)
+		}
+	}
 	for _, attribute := range []string{model.AttributeWorkloadName, model.AttributeWorkloadNamespace, model.AttributeWorkloadUID, "filter_state['sandbox.labels']", "source.address", "destination.address", "destination.port"} {
 		if b.legacyGateway &&
 			(attribute == model.AttributeWorkloadUID || attribute == "filter_state['sandbox.labels']") {
@@ -938,7 +983,10 @@ func (b *resourceBuilder) buildTLSTerminateChain(tcpSettings *configv1.TcpSettin
 	}
 }
 
-func buildConnectAuthorityFilter(factory, peerPrincipal, localPrincipal string, legacyAction bool) *hcmv3.HttpFilter {
+func buildConnectAuthorityFilter(
+	factory, peerPrincipal, localPrincipal string,
+	legacyAction bool,
+) *hcmv3.HttpFilter {
 	authorityKey := connectAuthorityKey
 	if factory == "envoy.hashable_string" {
 		authorityKey = model.FilterStateConnectAuthority
@@ -1016,32 +1064,7 @@ func buildConnectAuthorityFilter(factory, peerPrincipal, localPrincipal string, 
 		),
 	}
 	if factory == "envoy.hashable_string" {
-		// Native gateways resolve workload identity and labels through Porter.
-		filtered := values[:0]
-		for _, state := range values {
-			switch state.GetObjectKey() {
-			case "sandbox.labels", model.FilterStateWorkloadName, model.FilterStateWorkloadNamespace:
-				continue
-			case model.FilterStateSandboxID, "sandbox.token":
-				// Share identity only across internal hops, not with the external pool.
-				state.FactoryKey = factory
-				state.SharedWithUpstream = setstatecommonv3.FilterStateValue_ONCE
-			}
-			filtered = append(filtered, state)
-		}
-		values = filtered
-		// Keep legacy token capture for old ztunnels during rolling upgrades.
-		metadata := value("agentio.sandbox.metadata", "%REQ(X-AGENTIO-SANDBOX-METADATA)%",
-			factory, setstatecommonv3.FilterStateValue_ONCE)
-		metadata.SkipIfEmpty = true
-		values = append(values, metadata)
-		// Read the TLS-verified peer certificate, never a CONNECT header.
-		// Only Porter needs the certificate; do not propagate it to inner streams.
-		values = append(values, value(model.FilterStatePeerCertificate, "%DOWNSTREAM_PEER_CERT%",
-			"envoy.string", setstatecommonv3.FilterStateValue_NONE))
-		// Use the physical HBONE peer, never an application-supplied forwarding header.
-		values = append(values, value(model.FilterStatePeerIP, "%DOWNSTREAM_DIRECT_REMOTE_ADDRESS_WITHOUT_PORT%",
-			"envoy.string", setstatecommonv3.FilterStateValue_NONE))
+		values = nativeConnectAuthorityValues(values, factory, value)
 	}
 	if legacyAction {
 		// Hashable so internal upstream pools never reuse another CONNECT
@@ -1063,6 +1086,53 @@ func buildConnectAuthorityFilter(factory, peerPrincipal, localPrincipal string, 
 		name = "agentio.connect_authority"
 	}
 	return httpFilter(name, mustPack(&setstatehttpv3.Config{OnRequestHeaders: values}))
+}
+
+func nativeConnectAuthorityValues(
+	values []*setstatecommonv3.FilterStateValue,
+	factory string,
+	value func(string, string, string, setstatecommonv3.FilterStateValue_SharedWithUpstream) *setstatecommonv3.FilterStateValue,
+) []*setstatecommonv3.FilterStateValue {
+	// Native gateways resolve workload identity and labels through Porter.
+	filtered := values[:0]
+	for _, state := range values {
+		switch state.GetObjectKey() {
+		case "sandbox.labels", model.FilterStateWorkloadName, model.FilterStateWorkloadNamespace:
+			continue
+		case model.FilterStateSandboxID, "sandbox.token":
+			// Share identity only across internal hops, not with the external pool.
+			state.FactoryKey = factory
+			state.SharedWithUpstream = setstatecommonv3.FilterStateValue_ONCE
+		}
+		filtered = append(filtered, state)
+	}
+	values = filtered
+	// Keep legacy token capture for old ztunnels during rolling upgrades.
+	metadata := value("agentio.sandbox.metadata", "%REQ(X-AGENTIO-SANDBOX-METADATA)%",
+		factory, setstatecommonv3.FilterStateValue_ONCE)
+	metadata.SkipIfEmpty = true
+	values = append(values, metadata)
+	// Read the TLS-verified peer certificate, never a CONNECT header.
+	// Only Porter needs the certificate; do not propagate it to inner streams.
+	values = append(
+		values,
+		value(
+			model.FilterStatePeerCertificate,
+			"%DOWNSTREAM_PEER_CERT%",
+			"envoy.string",
+			setstatecommonv3.FilterStateValue_NONE,
+		),
+	)
+	// Use the physical HBONE peer, never an application-supplied forwarding header.
+	return append(
+		values,
+		value(
+			model.FilterStatePeerIP,
+			"%DOWNSTREAM_DIRECT_REMOTE_ADDRESS_WITHOUT_PORT%",
+			"envoy.string",
+			setstatecommonv3.FilterStateValue_NONE,
+		),
+	)
 }
 
 func buildRelayDownstreamFilter(factory, peerPrincipal, localPrincipal string) *listenerv3.Filter {
@@ -1360,11 +1430,12 @@ func (b *resourceBuilder) protocolMatcher(tls *xdsmatcherv3.Matcher_OnMatch) *xd
 }
 
 func (b *resourceBuilder) applicationMatcher() *xdsmatcherv3.Matcher {
+	http := b.toChain(forwardHTTPChain)
 	return exactMatcher(applicationProtocolInput, map[string]*xdsmatcherv3.Matcher_OnMatch{
-		"'h2c'": b.toChain(forwardHTTPChain),
+		"'h2c'": http,
 		// Disabled HTTP/1.0 must be rejected by the HCM, not bypass it as TCP.
-		"'http/1.0'": b.toChain(forwardHTTPChain),
-		"'http/1.1'": b.toChain(forwardHTTPChain),
+		"'http/1.0'": http,
+		"'http/1.1'": http,
 	}, b.toChain(forwardTCPChain))
 }
 
@@ -1379,6 +1450,7 @@ func (b *resourceBuilder) tlsActionMatcher(
 	}
 	if !b.legacyGateway {
 		values["fallthrough"] = b.toChain(forwardTCPChain)
+		values["proxy"] = b.toChain(ProxyTLSChain)
 	}
 	return exactMatcher(
 		typedExtension("tls-action", b.pack(&matchinginputv3.FilterStateInput{Key: tlsActionKey})),

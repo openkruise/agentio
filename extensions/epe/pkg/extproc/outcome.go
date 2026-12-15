@@ -81,7 +81,7 @@ func (e *messageEffect) observe(other messageEffect) {
 //
 // ModeOverride is deliberately not consulted: asking for a body changes no
 // message. ClearRouteCache alone is also not a message modification. An
-// explicit policy upstream in request metadata counts as a target change;
+// explicit policy upstream or forward proxy counts as a target change;
 // authorization-only target pinning does not.
 func classifyResponse(resp *extProcPb.ProcessingResponse, upstreamMutation bool) messageEffect {
 	var common *extProcPb.CommonResponse
@@ -101,10 +101,16 @@ func classifyResponse(resp *extProcPb.ProcessingResponse, upstreamMutation bool)
 		return messageEffect{} // Acknowledgements such as trailer replies carry no mutations.
 	}
 	reasons := commonMutationReasons(common, request)
-	if request && upstreamMutation && responseUpstream(resp) != nil {
+	if request && requestTargetChanged(resp, upstreamMutation) {
 		reasons = append(reasons, reasonUpstreamTargetOverridden)
 	}
 	return messageEffect{mutationReasons: reasons}
+}
+
+func requestTargetChanged(resp *extProcPb.ProcessingResponse, upstreamMutation bool) bool {
+	proxy := resp.GetDynamicMetadata().GetFields()[proxyMetadataNamespace].GetStructValue()
+	return upstreamMutation && responseUpstream(resp) != nil ||
+		proxy.GetFields()[proxyAddressField].GetStringValue() != ""
 }
 
 func commonMutationReasons(common *extProcPb.CommonResponse, request bool) []string {

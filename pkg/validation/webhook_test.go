@@ -29,11 +29,16 @@ import (
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/pkg/config"
+	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
 func TestAdmission(t *testing.T) {
+	oldSNI := features.EnableSNITrafficPolicy
+	features.EnableSNITrafficPolicy = false
+	t.Cleanup(func() { features.EnableSNITrafficPolicy = oldSNI })
+
 	mux := http.NewServeMux()
 	Register(mux, nil)
 	for _, tc := range []struct {
@@ -44,6 +49,11 @@ func TestAdmission(t *testing.T) {
 	}{
 		{"empty profile", "SecurityProfile", `{}`, ""},
 		{"global profile", "GlobalSecurityProfile", `{}`, ""},
+		{"TLS passthrough proxy with SNI policy disabled", "SecurityProfile",
+			`{"rules":[{"name":"proxy","match":[{"domains":["origin.test"]}],
+				"actions":{"tls":{"action":"Passthrough"},"proxy":{"url":"http://proxy.test:80"}}}]}`, ""},
+		{"request-level proxy with SNI policy disabled", "SecurityProfile",
+			`{"rules":[{"name":"proxy","match":[{"domains":["origin.test"]}],"actions":{"proxy":{"url":"http://proxy.test:80"}}}]}`, ""},
 		{"negative priority", "SecurityProfile", `{"priority":-1}`, "negative"},
 		{"bad selector", "SecurityProfile", `{"selector":{"matchExpressions":[{"key":"app","operator":"Bad"}]}}`, "operator"},
 		{"regex", "SecurityProfile", `{"rules":[{"name":"r","match":[{"paths":[{"type":"Regex","value":"["}]}]}]}`, "error"},
@@ -103,6 +113,55 @@ func TestAdmission(t *testing.T) {
 	} {
 		if got := admit(t, mux, req); !got.Allowed {
 			t.Fatalf("excluded request denied: %+v", got)
+		}
+	}
+}
+
+func TestAdmissionRejectsInvalidProxyRules(t *testing.T) {
+	mux := http.NewServeMux()
+	Register(mux, nil)
+	const domains = `"match":[{"domains":["origin.test"]}],`
+	const proxy = `"proxy":{"url":"http://proxy.test:80"}`
+	longHost := strings.Repeat(strings.Repeat("a", 63)+".", 4) + "test"
+	for _, tc := range []struct {
+		name string
+		rule string
+		want string
+	}{
+		{"long proxy hostname", domains + `"actions":{"proxy":{"url":"http://` + longHost + `:80"}}`, "proxy host is too long"},
+		{"unsupported proxy scheme", domains + `"actions":{"proxy":{"url":"socks5://proxy.test:80"}}`, "unsupported upstream proxy scheme"},
+		{"userinfo", domains + `"actions":{"proxy":{"url":"http://user@proxy.test:80"}}`, "cannot contain userinfo"},
+		{"path", domains + `"actions":{"proxy":{"url":"http://proxy.test:80/path"}}`, "cannot contain userinfo, path"},
+		{"missing port", domains + `"actions":{"proxy":{"url":"http://proxy.test"}}`, "requires a host and explicit port"},
+		{"proxy with block", domains + `"actions":{"block":{"statusCode":403},` + proxy + `}`, "proxy cannot be combined with block"},
+		{"missing match", `"actions":{` + proxy + `}`, "proxy rule requires a match"},
+		{"missing domains", `"match":[{"domains":["origin.test"]},{"ports":[80]}],"actions":{` + proxy + `}`, "match[1] requires domains"},
+		{"invalid TLS passthrough proxy", domains +
+			`"actions":{"tls":{"action":"Passthrough"},"proxy":{"url":"http://proxy.test"}}`, "requires a host and explicit port"},
+	} {
+		for _, kind := range []string{"SecurityProfile", "GlobalSecurityProfile"} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				req := &admissionv1.AdmissionRequest{
+					UID:       "proxy-rule",
+					Operation: admissionv1.Create,
+					Kind:      metav1.GroupVersionKind{Group: "agents.kruise.io", Version: "v1alpha1", Kind: kind},
+					Object: runtime.RawExtension{Raw: []byte(
+						`{"metadata":{"name":"test"},"spec":{"rules":[{"name":"proxy",` + tc.rule + `}]}}`,
+					)},
+				}
+				if kind == "SecurityProfile" {
+					req.Namespace = "demo"
+				}
+				got := admit(t, mux, req)
+				if got.Allowed || got.Result == nil || got.Result.Reason != metav1.StatusReasonInvalid {
+					t.Fatalf("expected invalid configuration, got %+v", got)
+				}
+				details := got.Result.Details
+				if details == nil || len(details.Causes) != 1 || details.Causes[0].Field != "spec.rules[0]" ||
+					!strings.Contains(details.Causes[0].Message, tc.want) {
+					t.Fatalf("expected spec.rules[0] error containing %q, got %+v", tc.want, details)
+				}
+			})
 		}
 	}
 }

@@ -61,7 +61,6 @@ fn processor() -> Processor {
         ),
         cluster_id: "Kubernetes".into(),
         timeout: Duration::from_millis(100),
-        enable_sni_traffic_policy: true,
         gateway: Gateway::AgentioEgress,
     }
 }
@@ -218,18 +217,15 @@ fn assert_policies(response: extproc::ProcessingResponse, actions: &[Option<TcpA
 
 #[tokio::test]
 async fn policies_are_forwarded_without_legacy_decisions_and_missing_policy_fails_closed() {
-    for enable_sni in [true, false] {
-        for action in [Some(TcpAction::Allow), Some(TcpAction::Deny), None] {
-            let mut p = workload_processor();
-            p.enable_sni_traffic_policy = enable_sni;
-            seed_workload(&p.client, action.map(|a| policy(Some(a))));
-            let result = p.handle(request("")).await;
-            if action.is_none() {
-                assert_eq!(result.unwrap_err().code(), tonic::Code::Unavailable);
-                continue;
-            }
-            assert_policies(result.unwrap(), &[action]);
+    for action in [Some(TcpAction::Allow), Some(TcpAction::Deny), None] {
+        let p = workload_processor();
+        seed_workload(&p.client, action.map(|a| policy(Some(a))));
+        let result = p.handle(request("")).await;
+        if action.is_none() {
+            assert_eq!(result.unwrap_err().code(), tonic::Code::Unavailable);
+            continue;
         }
+        assert_policies(result.unwrap(), &[action]);
     }
     assert!(
         ResourceKind::from_type_url("type.googleapis.com/agentio.security.TrafficPolicy").is_none()
@@ -425,6 +421,7 @@ async fn shared_profiles_update_without_workload_and_preserve_binding_order() {
     second.sni_policy = Some(SniTrafficPolicy {
         rules: vec![SniRule {
             action: SniAction::Deny as i32,
+            proxy: None,
             r#match: Some(SniMatch {
                 sni: vec!["blocked.example".into()],
                 ports: vec![443],
@@ -672,73 +669,66 @@ async fn omitted_hbone_id_preserves_inline_tcp_and_sni_profiles() {
     use crate::wire::agentio::security::{SniAction, SniMatch, SniPolicy, SniRule};
 
     for id in [SANDBOX, ""] {
-        for enable_sni in [true, false] {
-            let mut p = processor();
-            p.enable_sni_traffic_policy = enable_sni;
-            seed_workload(&p.client, Some(policy(None)));
-            let mut sandbox = inline_sandbox(UID);
-            let mut profile =
-                SecurityProfile::decode(sandbox.extensions[0].value.as_slice()).unwrap();
-            profile.sni_policy = Some(SniPolicy {
-                rules: vec![SniRule {
-                    action: SniAction::Deny as i32,
-                    r#match: Some(SniMatch {
-                        sni: vec!["blocked.example".into()],
-                        ports: vec![443],
-                    }),
-                }],
-            });
-            sandbox.extensions[0].value = profile.encode_to_vec();
-            seed(
-                &p.client,
-                ResourceKind::Sandbox,
-                SANDBOX,
-                &["ns/pod"],
-                sandbox,
+        let p = processor();
+        seed_workload(&p.client, Some(policy(None)));
+        let mut sandbox = inline_sandbox(UID);
+        let mut profile = SecurityProfile::decode(sandbox.extensions[0].value.as_slice()).unwrap();
+        profile.sni_policy = Some(SniPolicy {
+            rules: vec![SniRule {
+                action: SniAction::Deny as i32,
+                proxy: None,
+                r#match: Some(SniMatch {
+                    sni: vec!["blocked.example".into()],
+                    ports: vec![443],
+                }),
+            }],
+        });
+        sandbox.extensions[0].value = profile.encode_to_vec();
+        seed(
+            &p.client,
+            ResourceKind::Sandbox,
+            SANDBOX,
+            &["ns/pod"],
+            sandbox,
+        );
+        let mut req = request(id);
+        if id.is_empty() {
+            let fields = &mut req
+                .attributes
+                .get_mut("envoy.filters.http.ext_proc")
+                .unwrap()
+                .fields;
+            fields.remove("filter_state['agentio.sandbox.id']");
+            fields.insert(
+                "filter_state['agentio.workload.name']".into(),
+                view::string("forged"),
             );
-            let mut req = request(id);
-            if id.is_empty() {
-                let fields = &mut req
-                    .attributes
-                    .get_mut("envoy.filters.http.ext_proc")
-                    .unwrap()
-                    .fields;
-                fields.remove("filter_state['agentio.sandbox.id']");
-                fields.insert(
-                    "filter_state['agentio.workload.name']".into(),
-                    view::string("forged"),
-                );
-            }
-            let response = p.handle(req).await.unwrap();
-            assert_eq!(
-                metadata(response.clone()).fields["sandbox"],
-                view::object([("id".into(), view::string(SANDBOX))])
-            );
-            assert_policies(response.clone(), &[None, Some(TcpAction::Deny)]);
-            let profiles = connection_profiles(response);
-            let Some(Kind::StructValue(inline)) = &profiles[1].kind else {
-                panic!("missing inline Sandbox profile");
-            };
-            assert_eq!(
-                inline.fields["sniPolicy"],
-                view::object([(
-                    "rules".into(),
-                    view::list(if enable_sni {
-                        view::project_rules(&profile.sni_policy.unwrap().rules).collect()
-                    } else {
-                        Vec::new()
-                    }),
-                )])
-            );
-            seed(
-                &p.client,
-                ResourceKind::Sandbox,
-                SANDBOX,
-                &["ns/pod"],
-                inline_sandbox("other-workload"),
-            );
-            assert!(!is_allowed(p.handle(request(id)).await.unwrap()));
         }
+        let response = p.handle(req).await.unwrap();
+        assert_eq!(
+            metadata(response.clone()).fields["sandbox"],
+            view::object([("id".into(), view::string(SANDBOX))])
+        );
+        assert_policies(response.clone(), &[None, Some(TcpAction::Deny)]);
+        let profiles = connection_profiles(response);
+        let Some(Kind::StructValue(inline)) = &profiles[1].kind else {
+            panic!("missing inline Sandbox profile");
+        };
+        assert_eq!(
+            inline.fields["sniPolicy"],
+            view::object([(
+                "rules".into(),
+                view::list(view::project_rules(&profile.sni_policy.unwrap().rules).collect()),
+            )])
+        );
+        seed(
+            &p.client,
+            ResourceKind::Sandbox,
+            SANDBOX,
+            &["ns/pod"],
+            inline_sandbox("other-workload"),
+        );
+        assert!(!is_allowed(p.handle(request(id)).await.unwrap()));
     }
 }
 

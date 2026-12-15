@@ -167,7 +167,10 @@ func compileWorkloadPolicies(
 		result.SecurityProfileReferences = append(result.SecurityProfileReferences, reference)
 		compiled := krt.PartialFetch(ctx, policies.securityProfiles,
 			func(p policy.CompiledSecurityProfile) securityWorkloadBinding {
-				return securityWorkloadBinding{UID: p.Attachment.UID, SNIPolicy: p.SNIPolicy}
+				return securityWorkloadBinding{
+					UID:       p.Attachment.UID,
+					SNIPolicy: policy.LegacySNIPolicy(p.SNIPolicy),
+				}
 			}, securityWorkloadBinding.Equals, krt.FilterKey(name))
 		if len(compiled) == 0 {
 			policyErr = errors.Join(policyErr, fmt.Errorf("SecurityProfile %q is unavailable", name))

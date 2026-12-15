@@ -38,6 +38,7 @@ const (
 func applyRouteMutation(
 	response *extProcPb.ProcessingResponse,
 	route *filter.RouteMutation,
+	caller filter.CallerContext,
 ) *extProcPb.ProcessingResponse {
 	if route == nil || response.GetImmediateResponse() != nil {
 		return response
@@ -45,7 +46,7 @@ func applyRouteMutation(
 	if err := route.Validate(); err != nil {
 		return invalidRouteMutationDeny
 	}
-	if route.Upstream == nil && !route.ClearCache {
+	if route.Upstream == nil && route.Proxy == nil && !route.ClearCache {
 		return response
 	}
 
@@ -65,18 +66,31 @@ func applyRouteMutation(
 	default:
 		return invalidRouteMutationDeny
 	}
-	common.ClearRouteCache = common.ClearRouteCache || route.ClearCache
-	if route.Upstream == nil {
+	if route.ClearCache {
+		common.ClearRouteCache = true
+		// Envoy honors clear_route_cache only when header_mutation is present.
+		if common.HeaderMutation == nil {
+			common.HeaderMutation = &extProcPb.HeaderMutation{}
+		}
+	}
+	if route.Upstream == nil && route.Proxy == nil {
 		return out
 	}
-
-	address := *route.Upstream.Address
 	if out.DynamicMetadata == nil {
 		out.DynamicMetadata = &structpb.Struct{}
 	}
 	if out.DynamicMetadata.Fields == nil {
 		out.DynamicMetadata.Fields = map[string]*structpb.Value{}
 	}
+	if route.Proxy != nil {
+		if caller.Subject.Workload.UID == "" || route.Proxy.OriginAuthority == "" {
+			return immediateFromReply(filter.Reply{Status: 503, Details: "agentio_proxy_decision_invalid"})
+		}
+		out.DynamicMetadata.Fields[proxyMetadataNamespace] = proxyMetadata(route.Proxy)
+		return out
+	}
+
+	address := *route.Upstream.Address
 	namespace := metadataObject(out.DynamicMetadata, routeMetadataNamespace)
 	if namespace == nil {
 		return invalidRouteMutationDeny
