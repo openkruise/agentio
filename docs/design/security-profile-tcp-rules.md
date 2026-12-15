@@ -30,11 +30,11 @@ HTTP evaluates each complete profile before moving to the next one:
 
 ```text
 SP A: HTTP rules → TCP rules → SP B: HTTP rules → TCP rules → Sandbox SP → allow
-       bypass/block ── stop          bypass/block ── stop
+       proxy/bypass/block ── stop    proxy/bypass/block ── stop
                    allow/deny ── stop           allow/deny ── stop
 ```
 
-Only nonterminal HTTP actions and unmatched TCP rules continue. For example, SP A's TCP deny cannot be overridden by SP B's HTTP bypass; SP A's TCP allow also skips SP B's HTTP block. Each TCP checkpoint resolves the effective HTTP target, applies independent platform restrictions, and evaluates the TCP rules through the current profile once. Final authorization resolves the final target, applies platform restrictions, rechecks the visited TCP prefix, and pins the selected address. Candidate resolution does not invoke the request-bound TCP authorizer. Resolution or authorization errors at either a checkpoint or final authorization produce a local error response, so ext_proc transport fail-open cannot skip a failed authorization.
+Only nonterminal HTTP actions and unmatched TCP rules continue. For example, SP A's TCP deny cannot be overridden by SP B's HTTP bypass; SP A's TCP allow also skips SP B's HTTP block. Each TCP checkpoint resolves the effective HTTP target, applies independent platform restrictions, and evaluates the TCP rules through the current profile once. For direct forwarding, final authorization resolves the final target, applies platform restrictions, rechecks the visited TCP prefix, and pins the selected address. Candidate resolution does not invoke the request-bound TCP authorizer. Resolution or authorization errors at either a checkpoint or final authorization produce a local error response, so ext_proc transport fail-open cannot skip a failed authorization.
 
 After TLS termination, HTTP requests evaluate the complete profile chain from the highest priority. EPE does not consume a TLS selection cursor. Explicit SNI passthrough supplies a TCP view ending before the matched profile; post-termination processing uses the full snapshot.
 
@@ -43,6 +43,7 @@ TLS evaluates each profile’s SNI rules followed by its TCP rules against the o
 | Path | Destination authorization | Forwarding target |
 | --- | --- | --- |
 | HTTP block | Reject immediately | None |
+| HTTP proxy | Skip remaining HTTP and TCP rules across profiles. Envoy checks the proxy address against mandatory gateway restrictions. | Configured forward proxy |
 | HTTP bypass | Skip current/lower SP TCP rules; retain earlier restrictions and platform checks | Authorized, pinned Host/route target |
 | HTTP mutation only / no match | SP TCP rules and platform checks | Authorized, pinned Host/route target |
 | Explicit TLS deny | Reject immediately | None |

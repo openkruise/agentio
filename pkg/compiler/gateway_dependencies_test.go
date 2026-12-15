@@ -21,6 +21,7 @@ import (
 	udpatypev1 "github.com/cncf/xds/go/udpa/type/v1"
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
+	agents "github.com/openkruise/agents-api/agents/v1alpha1"
 	"google.golang.org/protobuf/proto"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
@@ -181,4 +182,57 @@ func TestGatewayExtProcDependenciesFollowOverrides(t *testing.T) {
 			return true
 		}, "egress authorization add/update/clear reached every gateway, including ext_proc disabled")
 	}
+}
+
+func TestHTTPSProxyPolicyKeepsGatewayVariantsPublished(t *testing.T) {
+	fixture := newIncrementalFixture(t, func(inputs *Inputs) { inputs.SandboxMode = true })
+	before := &configv1.EgressGateway{
+		Namespace: "demo",
+		Name:      "before",
+		TlsTermination: &configv1.TlsTerminationConfig{
+			ExcludeHosts: []string{"api.origin.test"},
+		},
+	}
+	assertGateway := func(name string) {
+		t.Helper()
+		testutil.Eventually(t, func() bool {
+			snapshot := currentSnapshot(t, fixture.compiler)
+			_, native := snapshot.Get(model.ResourceKey{
+				TypeURL: model.ClusterType,
+				Name:    "demo/" + name + "|agentio-egress|" + networking.UpstreamProxyHTTP,
+			})
+			_, legacy := snapshot.Get(model.ResourceKey{
+				TypeURL: model.ClusterType,
+				Name:    "demo/" + name + "|" + networking.HTTPDynamicForwardProxy,
+			})
+			return native && legacy
+		}, "both gateway variants published for "+name)
+	}
+
+	fixture.agentioConfig.UpdateObject(model.AgentioConfiguration{Value: &configv1.AgentioConfig{
+		EgressGateways: []*configv1.EgressGateway{before},
+	}})
+	assertGateway(before.Name)
+
+	profile := model.SecurityProfile{
+		UID:       "proxy",
+		Name:      "proxy",
+		Namespace: "demo",
+		Spec: agents.SecurityProfileSpec{Rules: []agents.SecurityRule{{
+			Match: []agents.RuleMatch{{Domains: []string{"*.origin.test"}, Schemes: []string{"https"}}},
+			Actions: agents.SecurityRuleActions{
+				Proxy: &agents.ProxyAction{URL: "http://proxy.test:3128"},
+			},
+		}}},
+	}
+	fixture.securityProfiles.UpdateObject(profile)
+	awaitSteadyState(t, fixture.compiler, model.SecurityProfileType+"|"+profile.ResourceName())
+	assertGateway(before.Name)
+
+	after := proto.Clone(before).(*configv1.EgressGateway)
+	after.Name = "after"
+	fixture.agentioConfig.UpdateObject(model.AgentioConfiguration{Value: &configv1.AgentioConfig{
+		EgressGateways: []*configv1.EgressGateway{before, after},
+	}})
+	assertGateway(after.Name)
 }

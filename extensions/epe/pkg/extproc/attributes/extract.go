@@ -144,7 +144,6 @@ func Extract(
 			req.Port = int32(req.OriginalDestination.Port())
 		}
 	}
-
 	return caller, req
 }
 

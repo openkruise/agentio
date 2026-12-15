@@ -81,8 +81,8 @@ func TestGatewayHTTP10(t *testing.T) {
 					if name == MainInternal {
 						matcher = matcher.GetOnNoMatch().GetMatcher()
 					}
-					if chain := matcher.GetMatcherTree().GetExactMatchMap().GetMap()["'http/1.0'"].
-						GetAction().GetName(); chain != forwardHTTPChain {
+					http10 := matcher.GetMatcherTree().GetExactMatchMap().GetMap()["'http/1.0'"]
+					if chain := http10.GetAction().GetName(); chain != forwardHTTPChain {
 						t.Errorf(
 							"legacy=%v listener=%s: HTTP/1.0 routes to %q, want HTTP enforcement",
 							legacy,
@@ -214,7 +214,7 @@ func TestGatewayForwardProxyConnectSemantics(t *testing.T) {
 		TLSConnectOriginate: "tls_proxy_originate",
 	} {
 		for _, virtualHost := range routes[routeName].GetVirtualHosts() {
-			got := virtualHost.GetRoutes()
+			got := ordinaryRoutes(virtualHost)
 			if len(got) != 2 || got[0].GetName() != "sandbox-connect" || got[1].GetName() != "default" {
 				t.Fatalf("route %s virtual host %s routes = %+v", routeName, virtualHost.GetName(), got)
 			}
@@ -355,6 +355,7 @@ func TestBuildWithoutSNITrafficPolicyUsesProtocolMatcher(t *testing.T) {
 		forwardTCPChain,
 		forwardTLSChain,
 		sniDenyChain,
+		ProxyTLSChain,
 	}; !equalStrings(
 		gotChains,
 		want,

@@ -37,7 +37,7 @@ The ordered `AgentioConfig.egressPolicies` list independently decides whether ma
 - A namespaced `SecurityProfile` applies only to Pods in its namespace that match its selector.
 - A cluster-scoped `GlobalSecurityProfile` can select Pods in every namespace. Use it for centrally owned, cluster-wide policy; set priorities deliberately because it shares one evaluation order with namespaced profiles.
 - A rule contains one or more HTTP match clauses. The `domains` field is required; paths, methods, ports, schemes, headers, and query parameters further restrict a match.
-- `block` returns an HTTP response without forwarding upstream. `bypass` forwards the request but skips every remaining EPE action and rule. `headerManipulation` is non-terminal and can set or remove plaintext request headers. `tokenTransformation` is non-terminal and can rewrite a request credential. `mcpToolPolicy` can inspect a buffered MCP request and deny it. `audit` sends an asynchronous event and never changes the request decision.
+- `block` returns an HTTP response without forwarding upstream. `proxy` and `bypass` skip the remaining HTTP rules and TCP checks across profiles. `proxy` also selects a forward proxy. `headerManipulation` is non-terminal and can set or remove plaintext request headers. `tokenTransformation` is non-terminal and can rewrite a request credential. `mcpToolPolicy` can inspect a buffered MCP request and deny it. `audit` sends an asynchronous event and never changes the request decision.
 
 ## Operational boundaries
 

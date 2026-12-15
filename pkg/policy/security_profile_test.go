@@ -23,7 +23,7 @@ import (
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	extensionsv1 "github.com/openkruise/agentio/api/extensions/v1"
+	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
@@ -164,12 +164,12 @@ func TestCompiledSecurityProfileEquality(t *testing.T) {
 		t.Fatal("resource identity must participate in equality")
 	}
 	changed = bound
-	changed.SNIPolicy = &extensionsv1.SniTrafficPolicy{}
+	changed.SNIPolicy = &securityv1.SNIPolicy{}
 	if bound.Equals(changed) || changed.Equals(bound) {
 		t.Fatal("adding or removing an SNI projection must change the profile")
 	}
 	clone = changed
-	clone.SNIPolicy = &extensionsv1.SniTrafficPolicy{}
+	clone.SNIPolicy = &securityv1.SNIPolicy{}
 	if !changed.Equals(clone) {
 		t.Fatal("equivalent SNI projections must compare equal")
 	}

@@ -48,16 +48,51 @@ const httpProtocolOptionsType = "envoy.extensions.upstreams.http.v3.HttpProtocol
 // upstreamHTTPIdleTimeout applies to both HTTP/1 and HTTP/2 gateway upstreams.
 const upstreamHTTPIdleTimeout = 5 * time.Minute
 
+var proxyHTTPProtocolOptions = mustPack(&httpupstreamv3.HttpProtocolOptions{
+	CommonHttpProtocolOptions: &corev3.HttpProtocolOptions{
+		IdleTimeout: durationpb.New(upstreamHTTPIdleTimeout),
+	},
+	UpstreamProtocolOptions: &httpupstreamv3.HttpProtocolOptions_ExplicitHttpConfig_{
+		ExplicitHttpConfig: &httpupstreamv3.HttpProtocolOptions_ExplicitHttpConfig{
+			ProtocolConfig: &httpupstreamv3.HttpProtocolOptions_ExplicitHttpConfig_HttpProtocolOptions{
+				HttpProtocolOptions: &corev3.Http1ProtocolOptions{
+					SendFullyQualifiedUrl: true,
+					EnableTrailers:        true,
+				},
+			},
+		},
+	},
+})
+
 func (b *resourceBuilder) buildClusters(config effectiveConfig) ([]*clusterv3.Cluster, error) {
+	tlsSettings := config.gateway.GetTls().GetOrigination()
+	originSocket := b.tlsOriginateSocket(tlsSettings, b.upstreamTrustBundle)
 	result := []*clusterv3.Cluster{
 		b.buildInternalCluster(MainInternal),
 		b.buildInternalCluster(MainForward),
 		b.buildPassthroughCluster(),
-		b.buildForwardCluster(TLSConnectOriginate, false, true, config.gateway.GetTls().GetOrigination()),
-		b.buildTLSOriginateCluster(TLSProxyOriginate, config.gateway.GetTls().GetOrigination()),
+		b.buildForwardCluster(TLSConnectOriginate, false, true, tlsSettings),
+		b.buildTLSOriginateCluster(TLSProxyOriginate, originSocket),
 	}
 	if b.legacyGateway {
 		result = append(result, b.buildForwardCluster(HTTPDynamicForwardProxy, true, false, nil))
+	} else {
+		for _, secure := range []bool{false, true} {
+			name := UpstreamProxyHTTP
+			if secure {
+				name = UpstreamProxyHTTPS
+			}
+			cluster := b.buildPassthroughCluster()
+			cluster.Name, cluster.AltStatName = name, delimitedStatsPrefix(name)
+			cluster.TypedExtensionProtocolOptions = map[string]*anypb.Any{
+				httpProtocolOptionsType: proxyHTTPProtocolOptions,
+			}
+			if secure {
+				cluster.TransportSocket = b.tlsOriginateSocket(tlsSettings, b.proxyTrustBundle)
+			}
+			result = append(result, cluster)
+		}
+		result = append(result, b.proxyTunnelCluster(originSocket))
 	}
 	if len(config.gateway.GetTcpPassthrough()) > 0 {
 		result = append(result, b.buildInternalCluster(TCPPassthrough))
@@ -67,10 +102,7 @@ func (b *resourceBuilder) buildClusters(config effectiveConfig) ([]*clusterv3.Cl
 		passthrough.TypedExtensionProtocolOptions = nil
 		result = append(result, passthrough)
 		if len(config.gateway.GetServiceEntries()) > 0 {
-			result = append(
-				result,
-				b.buildTLSOriginateCluster(TLSEndpointOriginate, config.gateway.GetTls().GetOrigination()),
-			)
+			result = append(result, b.buildTLSOriginateCluster(TLSEndpointOriginate, originSocket))
 		}
 		cluster := b.buildExtProcCluster(&configv1.ExtProcProvider{Service: "127.0.0.1", Port: 9002}, PorterCluster)
 		cluster.ClusterDiscoveryType = &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC}
@@ -129,7 +161,7 @@ func (b *resourceBuilder) buildInternalCluster(name string) *clusterv3.Cluster {
 			Name:       "internal_upstream",
 			ConfigType: &corev3.TransportSocket_TypedConfig{TypedConfig: internal},
 		},
-		TypedExtensionProtocolOptions: map[string]*anypb.Any{httpProtocolOptionsType: b.downstreamHTTPOptions()},
+		TypedExtensionProtocolOptions: map[string]*anypb.Any{httpProtocolOptionsType: b.downstreamHTTPOptions(false)},
 	}
 }
 
@@ -142,7 +174,7 @@ func (b *resourceBuilder) buildPassthroughCluster() *clusterv3.Cluster {
 		LbPolicy:             clusterv3.Cluster_CLUSTER_PROVIDED,
 		CircuitBreakers:      defaultCircuitBreakers(),
 		TypedExtensionProtocolOptions: map[string]*anypb.Any{
-			httpProtocolOptionsType: b.downstreamHTTPOptions(),
+			httpProtocolOptionsType: b.downstreamHTTPOptions(!b.legacyGateway),
 		},
 	}
 }
@@ -151,7 +183,7 @@ func (b *resourceBuilder) buildPassthroughCluster() *clusterv3.Cluster {
 // application CONNECT and non-HTTP payloads.
 func (b *resourceBuilder) buildTLSOriginateCluster(
 	name string,
-	settings *configv1.UpstreamTlsSettings,
+	socket *corev3.TransportSocket,
 ) *clusterv3.Cluster {
 	cluster := b.buildPassthroughCluster()
 
@@ -170,23 +202,29 @@ func (b *resourceBuilder) buildTLSOriginateCluster(
 	if name == TLSEndpointOriginate {
 		cluster.TypedExtensionProtocolOptions = nil
 	}
+	cluster.TransportSocket = socket
+	return cluster
+}
+
+func (b *resourceBuilder) tlsOriginateSocket(
+	settings *configv1.UpstreamTlsSettings, trustBundle string,
+) *corev3.TransportSocket {
 	// Envoy 1.40+ scopes the default upstream session cache by effective SNI.
 	tlsConfig := b.pack(&tlsv3.UpstreamTlsContext{
 		CommonTlsContext: &tlsv3.CommonTlsContext{
 			TlsParams: upstreamTLSParameters(settings),
 			ValidationContextType: &tlsv3.CommonTlsContext_ValidationContext{
 				ValidationContext: &tlsv3.CertificateValidationContext{
-					TrustedCa: b.upstreamTrustedCA(),
+					TrustedCa: upstreamTrustedCA(trustBundle),
 				},
 			},
 			// HTTP pools supply ALPN; TCP must not advertise HTTP protocols.
 		},
 	})
-	cluster.TransportSocket = &corev3.TransportSocket{
+	return &corev3.TransportSocket{
 		Name:       "envoy.transport_sockets.tls",
 		ConfigType: &corev3.TransportSocket_TypedConfig{TypedConfig: tlsConfig},
 	}
-	return cluster
 }
 
 func (b *resourceBuilder) buildForwardCluster(
@@ -211,9 +249,6 @@ func (b *resourceBuilder) buildForwardCluster(
 	}
 
 	if !originateTLS {
-		cluster.TypedExtensionProtocolOptions = map[string]*anypb.Any{
-			httpProtocolOptionsType: b.downstreamHTTPOptions(),
-		}
 		return cluster
 	}
 	opts := b.pack(&httpupstreamv3.HttpProtocolOptions{
@@ -224,7 +259,7 @@ func (b *resourceBuilder) buildForwardCluster(
 		},
 		UpstreamProtocolOptions: &httpupstreamv3.HttpProtocolOptions_AutoConfig{
 			AutoConfig: &httpupstreamv3.HttpProtocolOptions_AutoHttpConfig{
-				HttpProtocolOptions:  &corev3.Http1ProtocolOptions{},
+				HttpProtocolOptions:  &corev3.Http1ProtocolOptions{EnableTrailers: !b.legacyGateway},
 				Http2ProtocolOptions: &corev3.Http2ProtocolOptions{},
 			},
 		},
@@ -236,7 +271,7 @@ func (b *resourceBuilder) buildForwardCluster(
 			TlsParams: upstreamTLSParameters(settings),
 			ValidationContextType: &tlsv3.CommonTlsContext_ValidationContext{
 				ValidationContext: &tlsv3.CertificateValidationContext{
-					TrustedCa: b.upstreamTrustedCA(),
+					TrustedCa: upstreamTrustedCA(b.upstreamTrustBundle),
 				},
 			},
 			AlpnProtocols: []string{"h2", "http/1.1"},
@@ -249,9 +284,9 @@ func (b *resourceBuilder) buildForwardCluster(
 	return cluster
 }
 
-func (b *resourceBuilder) upstreamTrustedCA() *corev3.DataSource {
-	if b.upstreamTrustBundle != "" {
-		return &corev3.DataSource{Specifier: &corev3.DataSource_InlineString{InlineString: b.upstreamTrustBundle}}
+func upstreamTrustedCA(trustBundle string) *corev3.DataSource {
+	if trustBundle != "" {
+		return &corev3.DataSource{Specifier: &corev3.DataSource_InlineString{InlineString: trustBundle}}
 	}
 	return &corev3.DataSource{Specifier: &corev3.DataSource_Filename{Filename: features.ResolveGatewayRootCAPath()}}
 }
@@ -415,12 +450,12 @@ func defaultCircuitBreakers() *clusterv3.CircuitBreakers {
 	}}}
 }
 
-func (b *resourceBuilder) downstreamHTTPOptions() *anypb.Any {
+func (b *resourceBuilder) downstreamHTTPOptions(enableTrailers bool) *anypb.Any {
 	value := b.pack(&httpupstreamv3.HttpProtocolOptions{
 		CommonHttpProtocolOptions: &corev3.HttpProtocolOptions{IdleTimeout: durationpb.New(upstreamHTTPIdleTimeout)},
 		UpstreamProtocolOptions: &httpupstreamv3.HttpProtocolOptions_UseDownstreamProtocolConfig{
 			UseDownstreamProtocolConfig: &httpupstreamv3.HttpProtocolOptions_UseDownstreamHttpConfig{
-				HttpProtocolOptions:  &corev3.Http1ProtocolOptions{},
+				HttpProtocolOptions:  &corev3.Http1ProtocolOptions{EnableTrailers: enableTrailers},
 				Http2ProtocolOptions: &corev3.Http2ProtocolOptions{},
 			},
 		},
@@ -456,7 +491,10 @@ func upstreamTLSParameters(settings *configv1.UpstreamTlsSettings) *tlsv3.TlsPar
 	params := &tlsv3.TlsParameters{
 		TlsMinimumProtocolVersion: tlsv3.TlsParameters_TLSv1_2,
 		TlsMaximumProtocolVersion: tlsv3.TlsParameters_TLSv1_3,
-		CipherSuites: []string{
+		CipherSuites:              slices.Clone(settings.GetCipherSuites()),
+	}
+	if len(params.CipherSuites) == 0 {
+		params.CipherSuites = []string{
 			"ECDHE-ECDSA-AES128-GCM-SHA256",
 			"ECDHE-RSA-AES128-GCM-SHA256",
 			"ECDHE-ECDSA-AES256-GCM-SHA384",
@@ -465,7 +503,7 @@ func upstreamTLSParameters(settings *configv1.UpstreamTlsSettings) *tlsv3.TlsPar
 			"ECDHE-RSA-CHACHA20-POLY1305",
 			"AES128-GCM-SHA256",
 			"AES256-GCM-SHA384",
-		},
+		}
 	}
 	switch settings.GetMinProtocolVersion() {
 	case configv1.UpstreamTlsSettings_TLSV1_2:
@@ -478,9 +516,6 @@ func upstreamTLSParameters(settings *configv1.UpstreamTlsSettings) *tlsv3.TlsPar
 		params.TlsMaximumProtocolVersion = tlsv3.TlsParameters_TLSv1_2
 	case configv1.UpstreamTlsSettings_TLSV1_3:
 		params.TlsMaximumProtocolVersion = tlsv3.TlsParameters_TLSv1_3
-	}
-	if len(settings.GetCipherSuites()) > 0 {
-		params.CipherSuites = slices.Clone(settings.GetCipherSuites())
 	}
 	return params
 }

@@ -204,11 +204,11 @@ func TestNativeSNIActionSelectsFinalChain(t *testing.T) {
 		"deny":        sniDenyChain,
 		"passthrough": forwardTLSChain,
 		"fallthrough": forwardTCPChain,
+		"proxy":       ProxyTLSChain,
 		"terminate":   tlsTerminateChain,
 	} {
 		if actions[action].GetAction().GetName() != chain {
 			t.Fatalf("%s must select %s without consulting exclusions", action, chain)
 		}
 	}
-
 }

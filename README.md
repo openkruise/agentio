@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="logo/concepts/shared-chart.svg" alt="Agentio logo" width="180">
+  <img src="logo/agentio-icon.svg" alt="Agentio logo" width="180">
 </p>
 
 <p align="center">

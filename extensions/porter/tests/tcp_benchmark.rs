@@ -150,6 +150,7 @@ fn inventory(
                     SniTrafficPolicy {
                         rules: (0..8)
                             .map(|j| SniRule {
+                                proxy: None,
                                 r#match: Some(SniMatch {
                                     sni: vec![format!("host-{j}.example.com")],
                                     ..Default::default()
@@ -399,7 +400,6 @@ async fn run_cases(gateway: Gateway, sandbox_mode: bool, cases: &[(usize, usize)
             client,
             cluster_id: "Kubernetes".into(),
             timeout: Duration::from_secs(4),
-            enable_sni_traffic_policy: true,
         };
 
         // Distinct profiles miss with each Workload; shared profiles warm after the first sample.

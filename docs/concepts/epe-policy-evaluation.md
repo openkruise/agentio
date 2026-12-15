@@ -6,7 +6,7 @@ The Egress Policy Enforcer (EPE) evaluates a request only after Agentio has rout
 
 A `SecurityProfile` can match only Workloads in its own namespace. A `GlobalSecurityProfile` is cluster-scoped and is considered for Workloads in every namespace. Both kinds use the same Workload label selector and share one ordering: lower `spec.priority` runs first; ties resolve by earlier creation timestamp, then name, then namespace. The default priority is `1000`.
 
-For each selected profile, EPE visits rules in the order they appear in `spec.rules`. A rule is added to the chain when any entry in `match` matches the request. Within one match entry, `domains` and every supplied restriction are ANDed; separate match entries are ORed. A broad matching rule does not prevent later, more-specific rules from running.
+For each selected profile, EPE visits rules in the order they appear in `spec.rules`. A rule is added to the chain when any entry in `match` matches the request. Within one match entry, `domains` and every supplied restriction are ANDed; separate match entries are ORed. A broad rule with a terminal action can prevent a later, more specific rule from running.
 
 For gateway-routed HTTP, EPE finishes each profile's HTTP rules and TCP destination checks before moving to the next profile. A header change alone leaves the destination subject to that profile's `tcpRules`.
 
@@ -15,7 +15,7 @@ flowchart TD
     accTitle: HTTP and TCP evaluation across SecurityProfiles
     next{"Another selected profile?"} -->|Yes| http["Run matching HTTP rules"]
     http -->|"Block or other immediate response"| reply["Return local response"]
-    http -->|Bypass| auth["Final destination authorization"]
+    http -->|"Proxy or bypass"| auth["Final destination authorization"]
     http -->|"No terminal action"| tcp{"First matching TCP rule?"}
     tcp -->|Deny| reject["Reject request"]
     tcp -->|Allow| auth
@@ -31,6 +31,7 @@ Suppose two shared profiles select the same workload. A has priority `10` and B 
 | --- | --- | --- |
 | TCP `Deny` matches the forwarding IP | HTTP `bypass` would match the host | A rejects the request before B runs. |
 | TCP `Allow` matches the forwarding IP | HTTP `block` would match the path | A ends profile evaluation. The request proceeds to final destination authorization. |
+| HTTP `proxy` selects an outlet | HTTP `block` would match the path | A skips its own `tcpRules` and all of B. The gateway still checks the proxy address. |
 | No HTTP or TCP rule matches | HTTP `block` matches the path | Evaluation reaches B, which returns its configured response. |
 
 For the order of native and E2B rules within a **single** Sandbox profile, see [Sandbox policy annotations](../reference/security-profile.md#sandbox-policy-annotations).
@@ -39,15 +40,17 @@ For the order of native and E2B rules within a **single** Sandbox profile, see [
 
 EPE executes the matched rule chain in profile and rule order. Within every rule, actions run in a fixed order:
 
-1. `bypass`
-2. `block`
-3. `mcpToolPolicy`
-4. `headerManipulation`
+1. `block`
+2. `mcpToolPolicy`
+3. `headerManipulation`
+4. `httpCallout`
 5. `tokenTransformation`
+6. `proxy`
+7. `bypass`
 
-An action that returns a normal continuation lets evaluation proceed and can contribute a mutation. A request-body action pauses the header walk, asks Envoy for the complete buffered body, completes that action, and resumes at the exact next action and rule. This means an earlier body-dependent rule completes before a later `bypass` or `block` decision is considered.
+`block` returns a local response and discards pending mutations. Both `proxy` and `bypass` preserve earlier changes and skip the remaining HTTP rules and TCP checks across matching profiles. `proxy` selects a forward proxy and ends evaluation before a same-rule `bypass` can run.
 
-`block` is terminal: EPE returns the configured response and discards every pending mutation. `bypass` is also terminal for EPE evaluation, but it forwards the request and preserves mutations already made by earlier actions; all later actions and rules across all matching profiles are skipped. A successful non-terminal transformation produces a mutated request.
+Earlier actions can register checks that need the buffered request body. EPE still runs those checks before forwarding. An MCP denial discards the proxy selection and pending changes. When EPE sends the proxy selection to Envoy, the audit outcome is `mutated` even if no headers changed.
 
 EPE folds mutations in execution order before returning them to Envoy. Later header operations take precedence, with HTTP header names compared case-insensitively; the last body replacement wins. A route-affecting header mutation causes Envoy to clear its route cache before forwarding.
 

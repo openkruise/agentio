@@ -138,10 +138,23 @@ func TestEgressAuthorizationPinsOriginalDstTarget(t *testing.T) {
 				if err := wrapped.GetExtensionConfig().GetTypedConfig().UnmarshalTo(cfg); err != nil {
 					t.Fatal(err)
 				}
+				wantTargets := map[string]string{
+					model.FilterStateRouteUpstream: "%DYNAMIC_METADATA(agentio.route:upstream:address)%",
+					model.FilterStateProxyEndpoint: "%DYNAMIC_METADATA(agentio.proxy:address)%",
+				}
 				for _, value := range cfg.OnRequestHeaders {
-					if !value.SkipIfEmpty || !value.GetFormatString().GetOmitEmptyValues() {
-						t.Error("missing target must leave DFP filter state unchanged")
+					key := value.GetObjectKey()
+					format := value.GetFormatString()
+					if want := wantTargets[key]; want == "" || format.GetTextFormatSource().GetInlineString() != want {
+						t.Fatalf("unexpected target mapping for %s: %v", key, format)
 					}
+					if !value.GetSkipIfEmpty() || !format.GetOmitEmptyValues() {
+						t.Fatalf("empty metadata must preserve filter state %s", key)
+					}
+					delete(wantTargets, key)
+				}
+				if len(wantTargets) != 0 {
+					t.Fatalf("missing target mappings: %v", wantTargets)
 				}
 			}
 			if f.Name == "envoy.filters.http.ext_proc" {
@@ -160,6 +173,9 @@ func TestEgressAuthorizationPinsOriginalDstTarget(t *testing.T) {
 					t.Fatal("route metadata discarded")
 				}
 			}
+		}
+		if !slices.Contains(names, proxyUpstreamStateFilterName) {
+			t.Errorf("%s missing proxy upstream state filter: %v", name, names)
 		}
 		if slices.Index(names, "agentio.endpoint_upstream") < 0 ||
 			slices.Index(names, "agentio.endpoint_upstream") >= slices.Index(names, "envoy.filters.http.ext_proc") {
@@ -185,13 +201,14 @@ func TestNativeForwardingWithoutEPEOrServiceEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := httpFilterNames(
-		h,
-	); !slices.Equal(
-		got,
-		[]string{"agentio.egress_authorization", "envoy.filters.http.router"},
-	) {
-		t.Fatalf("unexpected filters: %v", got)
+	want := []string{
+		"agentio.egress_target",
+		"agentio.egress_authorization",
+		proxyUpstreamStateFilterName,
+		"envoy.filters.http.router",
+	}
+	if got := httpFilterNames(h); !slices.Equal(got, want) {
+		t.Fatalf("filters = %v, want %v", got, want)
 	}
 }
 
@@ -231,6 +248,14 @@ func TestHTTPAuthorizationUsesRouteSnapshots(t *testing.T) {
 			!slices.Contains(settings["denied_cidrs"].([]any), any("192.0.2.0/24")) {
 			t.Fatalf("route policy = %v", settings)
 		}
+		for _, config := range []*anypb.Any{oldRoute.TypedPerFilterConfig["agentio.egress_authorization"], policy} {
+			settings := decode(config)
+			for _, cidr := range configv1.MandatoryEgressDeniedCIDRs() {
+				if !slices.Contains(settings["denied_cidrs"].([]any), any(cidr)) {
+					t.Fatalf("route lacks mandatory CIDR %s: %v", cidr, settings)
+				}
+			}
+		}
 		port := float64(80)
 		if name == TLSConnectOriginate {
 			port = 443
@@ -239,7 +264,8 @@ func TestHTTPAuthorizationUsesRouteSnapshots(t *testing.T) {
 			t.Fatalf("default port = %v", settings)
 		}
 		for _, host := range route.VirtualHosts {
-			override := host.Routes[0].TypedPerFilterConfig["agentio.egress_authorization"]
+			connect := ordinaryRoutes(host)[0]
+			override := connect.TypedPerFilterConfig["agentio.egress_authorization"]
 			if name == TLSConnectOriginate {
 				if override != nil {
 					t.Fatal("HTTPS proxy CONNECT must inherit dynamic forwarding")

@@ -153,6 +153,7 @@ fn compile_json(input: Profile) -> Result<Compiled> {
             }
             if !domains.is_empty() {
                 sni.push(SniRule {
+                    proxy: None,
                     r#match: Some(SniMatch {
                         sni: domains,
                         ports: matched.ports,
