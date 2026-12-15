@@ -35,9 +35,10 @@ const (
 // Action is opaque: fields are private and only the constructors below can
 // produce one, so the invariants each kind documents hold by construction.
 type Action struct {
-	kind      ActionKind
-	mutations []Mutation
-	reply     Reply
+	kind           ActionKind
+	handledFailure bool
+	mutations      []Mutation
+	reply          Reply
 }
 
 // Continue proceeds, accumulating the given mutations in execution order.
@@ -50,6 +51,19 @@ func Continue(m ...Mutation) Action {
 func Stop(r Reply) Action {
 	return Action{kind: KindStop, reply: r}
 }
+
+// ContinueOnError records a failure the filter handled by forwarding unchanged.
+func ContinueOnError() Action {
+	return Action{kind: KindContinue, handledFailure: true}
+}
+
+// StopOnError records a failure the filter handled with its own local response.
+func StopOnError(r Reply) Action {
+	return Action{kind: KindStop, reply: r, handledFailure: true}
+}
+
+// HandledFailure reports whether the filter applied its own failure policy.
+func (a Action) HandledFailure() bool { return a.handledFailure }
 
 // Bypass skips all following actions and rules, preserving earlier work and
 // applying the supplied mutations.
@@ -70,7 +84,7 @@ func (a Action) Reply() (Reply, bool) { return a.reply, a.kind == KindStop }
 
 // Equal reports semantic equality, for test assertions.
 func (a Action) Equal(b Action) bool {
-	if a.kind != b.kind {
+	if a.kind != b.kind || a.handledFailure != b.handledFailure {
 		return false
 	}
 	if a.kind == KindStop && !a.reply.equal(b.reply) {

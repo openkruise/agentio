@@ -21,36 +21,14 @@
 //
 // # Phase subscription and body continuation
 //
-// A filter can need a phase delivered in two ways, and the split between them
-// is deliberate, not historical. It falls out of two facts about Envoy:
+// Envoy accepts mode_override on header replies. Filters declare response
+// subscriptions through filter.Registration.Subscribes so the request-headers
+// reply can enable response headers before any request body arrives.
 //
-//  1. Envoy honours mode_override only on a header-phase reply, and
-//     response_header_mode is only useful on the request-headers reply. The
-//     request-headers reply is therefore the response-headers phase's single
-//     opportunity to be opened. The response-headers reply can in turn open
-//     response_body_mode, because that future phase has not begun yet.
-//  2. Either direction's ordered walk may suspend mid-sequence waiting for its
-//     complete buffered body.
-//
-// Together these mean a phase-want discovered by *executing* a filter arrives
-// after the request-headers reply was already sent whenever an earlier rule
-// paused — reachable in the production order (bypass, block, mcpacl,
-// headermutation, tokentransform), since mcpacl pauses for the body and
-// headermutation follows it. The response-headers want therefore cannot be an
-// action; it is declared from the projected config up front
-// (filter.Registration.Subscribes), before the walk runs.
-//
-// Request and response bodies stay runtime NeedBody actions. Once a direction
-// has its body, every later NeedBody is satisfied inline with that same original
-// Body. If headers are end-of-stream, the adapter supplies an empty complete
-// Body inline and no continuation is created. This avoids speculative buffering
-// for filters whose header decision does not need the body.
-//
-// A suspended continuation owns all pending mutations. The headers reply emits
-// none of them; after the body callback and all later pairs finish, the engine
-// folds the complete direction result once. Pending mutations are never applied
-// back to Stream or to the Body passed to a later filter, so every filter sees
-// the original phase headers and bytes.
+// Request headers register body callbacks in order. A terminal proxy or bypass
+// keeps callbacks already registered and bounds response processing to the
+// filters reached during the header walk. Proxy selection stays pending until
+// the callbacks finish. A body denial discards all pending mutations.
 //
 // Invocation errors are resolved through the registration's FailurePolicy.
 // FailOpen records and skips the failed invocation. FailClosed returns a local

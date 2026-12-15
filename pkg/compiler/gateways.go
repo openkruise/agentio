@@ -20,13 +20,11 @@ import (
 	"sort"
 	"time"
 
-	configv1 "github.com/openkruise/agentio/api/config/v1"
-
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
-
 	"istio.io/istio/pkg/util/sets"
 
+	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/pkg/clienttrust"
 	"github.com/openkruise/agentio/pkg/config"
 	"github.com/openkruise/agentio/pkg/krt"
@@ -46,6 +44,18 @@ func (g compiledGateway) Equals(other compiledGateway) bool {
 		slices.EqualFunc(g.StaticResources, other.StaticResources, model.Resource.Equals) &&
 		slices.Equal(g.EndpointBindings, other.EndpointBindings)
 }
+
+const (
+	gatewayUpstreamTrustKind = "GatewayUpstreamTrust"
+	gatewayProxyTrustKind    = "GatewayProxyTrust"
+)
+
+type gatewayTrust struct {
+	Gateway string
+	PEM     string
+}
+
+func (t gatewayTrust) ResourceName() string { return t.Gateway }
 
 type gatewayGlobalExtProc struct {
 	Provider   *configv1.ExtProcProvider
@@ -126,6 +136,14 @@ func newGatewayResources(
 		func(_ krt.HandlerContext, current configuration) *config.Config[*structpb.Struct] {
 			return &config.Config[*structpb.Struct]{Value: current.Config.GetBodyProcessing()}
 		}, options("gateway-body-processing")...)
+	upstreamTrust := newGatewayTrust(
+		inputs, gateways, failures, gatewayUpstreamTrustKind, "upstreamTrustBundle",
+		(*configv1.EgressGateway).GetUpstreamTrustBundle, options("gateway-upstream-trust")...,
+	)
+	proxyTrust := newGatewayTrust(
+		inputs, gateways, failures, gatewayProxyTrustKind, "proxyTrustBundle",
+		(*configv1.EgressGateway).GetProxyTrustBundle, options("gateway-proxy-trust")...,
+	)
 	extProcs := globalExtProc.AsCollection()
 	// Overrides retain additional processors without depending on the global primary.
 	additionalExtProcs := krt.NewCollection(extProcs,
@@ -145,11 +163,11 @@ func newGatewayResources(
 	})
 	compiled := krt.NewCollection(gateways,
 		func(ctx krt.HandlerContext, item model.Gateway) *compiledGateway {
-			trustBundle, err := gatewayUpstreamTrustBundle(ctx, inputs, item)
-			if err != nil {
-				recordGatewayFailureIfCurrent(gateways, failures, item, err)
-				ctx.DiscardResult()
-				return nil
+			trustBundle := func(trust krt.Collection[gatewayTrust]) string {
+				if current := krt.FetchOne(ctx, trust, krt.FilterKey(item.ResourceName())); current != nil {
+					return current.PEM
+				}
+				return inputs.GatewayTrustBundle
 			}
 			gatewayPatches := krt.Fetch(ctx, inputs.GatewayPatches,
 				krt.FilterIndex(base.gatewayPatchesByGateway, item.ResourceName()))
@@ -204,7 +222,8 @@ func newGatewayResources(
 				BodyProcessing:             audit,
 				DiscoveryAddress:           inputs.DiscoveryAddress,
 				TrustDomain:                inputs.TrustDomain,
-				UpstreamTrustBundle:        trustBundle,
+				UpstreamTrustBundle:        trustBundle(upstreamTrust),
+				ProxyTrustBundle:           trustBundle(proxyTrust),
 				GatewayPatches:             gatewayPatches,
 				TelemetryClusterID:         inputs.ClusterID,
 				TelemetryRootNamespace:     inputs.RootNamespace,
@@ -273,9 +292,36 @@ func gatewayEndpointResources(
 	return resources, nil
 }
 
-func gatewayUpstreamTrustBundle(ctx krt.HandlerContext, inputs Inputs, gateway model.Gateway) (string, error) {
-	bundle := gateway.Config.GetUpstreamTrustBundle()
-	if err := model.ValidateUpstreamTrustBundle(bundle); err != nil {
+func newGatewayTrust(
+	inputs Inputs,
+	gateways krt.Collection[model.Gateway],
+	failures *failureRecorder,
+	kind, field string,
+	getBundle func(*configv1.EgressGateway) *configv1.UpstreamTrustBundle,
+	options ...krt.CollectionOption,
+) krt.Collection[gatewayTrust] {
+	clearFailureOnSourceDelete(gateways, failures, kind)
+	return krt.NewCollection(gateways, func(ctx krt.HandlerContext, item model.Gateway) *gatewayTrust {
+		name := item.ResourceName()
+		isCurrent := func() bool {
+			current := gateways.GetKey(name)
+			return current != nil && current.Equals(item)
+		}
+		bundle, err := gatewayTrustBundle(ctx, inputs, name, field, getBundle(item.Config))
+		if err != nil {
+			failures.recordIf(kind, name, err, isCurrent)
+			ctx.DiscardResult()
+			return nil
+		}
+		failures.clearIf(kind, name, isCurrent)
+		return &gatewayTrust{Gateway: name, PEM: bundle}
+	}, options...)
+}
+
+func gatewayTrustBundle(
+	ctx krt.HandlerContext, inputs Inputs, gateway, field string, bundle *configv1.UpstreamTrustBundle,
+) (string, error) {
+	if err := model.ValidateTrustBundle(field, bundle); err != nil {
 		return "", err
 	}
 	if len(bundle.GetAdditionalSources()) == 0 {
@@ -284,7 +330,7 @@ func gatewayUpstreamTrustBundle(ctx krt.HandlerContext, inputs Inputs, gateway m
 	// Additional sources must preserve the public CA baseline.
 	if inputs.GatewayTrustBundle == "" {
 		return "", fmt.Errorf(
-			"upstreamTrustBundle requires the built-in public CA package (AGENTIO_CLIENT_TRUST_PACKAGE_PATH)",
+			"%s requires the built-in public CA package (AGENTIO_CLIENT_TRUST_PACKAGE_PATH)", field,
 		)
 	}
 	sources := [][]byte{[]byte(inputs.GatewayTrustBundle)}
@@ -296,38 +342,38 @@ func gatewayUpstreamTrustBundle(ctx krt.HandlerContext, inputs Inputs, gateway m
 			kind = "Secret"
 		}
 		name := inputs.RootNamespace + "/" + ref.GetName()
-		field := fmt.Sprintf("upstreamTrustBundle.additionalSources[%d]: %s %s key %q", i, kind, name, ref.GetKey())
+		sourcePath := fmt.Sprintf("%s.additionalSources[%d]: %s %s key %q", field, i, kind, name, ref.GetKey())
 		var data []byte
 		var found bool
 		if kind == "ConfigMap" {
 			cm := krt.FetchOne(ctx, inputs.ConfigMaps, krt.FilterKey(name))
 			if cm == nil {
-				return "", fmt.Errorf("%s: not found", field)
+				return "", fmt.Errorf("%s: not found", sourcePath)
 			}
 			value, exists := (*cm).Data[ref.GetKey()]
 			data, found = []byte(value), exists
 		} else {
 			secret := krt.FetchOne(ctx, inputs.Secrets, krt.FilterKey(name))
 			if secret == nil {
-				return "", fmt.Errorf("%s: not found", field)
+				return "", fmt.Errorf("%s: not found", sourcePath)
 			}
 			data, found = (*secret).Data[ref.GetKey()]
 		}
 		if !found {
-			return "", fmt.Errorf("%s: data key not found", field)
+			return "", fmt.Errorf("%s: data key not found", sourcePath)
 		}
 		validated, warnings, err := clienttrust.Merge([][]byte{data}, time.Now())
 		if err != nil {
-			return "", fmt.Errorf("%s: %w", field, err)
+			return "", fmt.Errorf("%s: %w", sourcePath, err)
 		}
 		for _, warning := range warnings {
-			log.Warn("upstream CA warning", "gateway", gateway.ResourceName(), "source", field, "warning", warning)
+			log.Warn("upstream CA warning", "gateway", gateway, "source", sourcePath, "warning", warning)
 		}
 		sources = append(sources, validated)
 	}
 	merged, _, err := clienttrust.Merge(sources, time.Now())
 	if err != nil {
-		return "", fmt.Errorf("upstreamTrustBundle: %w", err)
+		return "", fmt.Errorf("%s: %w", field, err)
 	}
 	return string(merged), nil
 }

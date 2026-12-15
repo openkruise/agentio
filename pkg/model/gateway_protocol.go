@@ -37,6 +37,8 @@ const (
 	FilterStateConnectionPolicyHash = "agentio.connection.policy_hash"
 	// FilterStateRouteUpstream carries the selected numeric IP:port between routing modules.
 	FilterStateRouteUpstream = "agentio.route.upstream"
+	// FilterStateProxyEndpoint carries the selected proxy host and port before address authorization.
+	FilterStateProxyEndpoint = "agentio.proxy.endpoint"
 )
 
 // ExtProc attributes requested by Envoy and consumed by Porter and EPE.

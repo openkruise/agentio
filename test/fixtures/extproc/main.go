@@ -152,8 +152,12 @@ func main() {
 		"serve the credential-provider HTTP fixture instead of ext-proc",
 	)
 	calloutPort := flag.Int("http-callout-port", 0, "serve the HTTPCallout fixture instead of ext-proc")
+	proxyOrigin := flag.String("forward-proxy-origin", "", "serve the forward proxy fixture for this origin host")
 	calloutTransport := httpcallout.RegisterTransportFlags(flag.CommandLine)
 	flag.Parse()
+	if *proxyOrigin != "" {
+		log.Fatalf("serve forward proxy: %v", serveForwardProxy(*proxyOrigin))
+	}
 	if *calloutPort != 0 {
 		fixture := newCalloutFixture()
 		server := &http.Server{
