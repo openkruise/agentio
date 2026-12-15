@@ -260,7 +260,7 @@ func TestBuildGatewayFormatWithoutTelemetryInputs(t *testing.T) {
 	)
 	logs := findHCM(t, listeners[MainForward]).GetAccessLog()
 	if len(logs) != 1 {
-		t.Fatalf("HTTP logs = %d, want 1", len(logs))
+		t.Fatalf("HTTP logs = %d, want one telemetry logger", len(logs))
 	}
 	fileLog := &fileaccesslogv3.FileAccessLog{}
 	if err := logs[0].GetTypedConfig().UnmarshalTo(fileLog); err != nil {

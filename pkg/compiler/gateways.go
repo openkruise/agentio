@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 	"istio.io/istio/pkg/util/sets"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
@@ -131,6 +132,10 @@ func newGatewayResources(
 		func(_ krt.HandlerContext, current configuration) *config.Config[*configv1.EgressAuthorization] {
 			return &config.Config[*configv1.EgressAuthorization]{Value: current.Config.GetEgressAuthorization()}
 		}, options("gateway-egress-authorization")...)
+	bodyProcessing := krt.NewCollection(configurations.AsCollection(),
+		func(_ krt.HandlerContext, current configuration) *config.Config[*structpb.Struct] {
+			return &config.Config[*structpb.Struct]{Value: current.Config.GetBodyProcessing()}
+		}, options("gateway-body-processing")...)
 	upstreamTrust := newGatewayTrust(
 		inputs, gateways, failures, gatewayUpstreamTrustKind, "upstreamTrustBundle",
 		(*configv1.EgressGateway).GetUpstreamTrustBundle, options("gateway-upstream-trust")...,
@@ -185,6 +190,10 @@ func newGatewayResources(
 					krt.FilterIndex(base.telemetryDefaultsByNamespace, inputs.RootNamespace))...)
 			}
 			providerOverride := krt.FetchOne(ctx, providerOverrides)
+			var audit *structpb.Struct
+			if current := krt.FetchOne(ctx, bodyProcessing); current != nil {
+				audit = current.Value
+			}
 			var egressAuthorization *configv1.EgressAuthorization
 			if current := krt.FetchOne(ctx, authorization); current != nil {
 				egressAuthorization = current.Value
@@ -210,6 +219,7 @@ func newGatewayResources(
 				AdditionalExtProcs:         additional,
 				ExtProcTLSSecrets:          tlsRefs,
 				EgressAuthorization:        egressAuthorization,
+				BodyProcessing:             audit,
 				DiscoveryAddress:           inputs.DiscoveryAddress,
 				TrustDomain:                inputs.TrustDomain,
 				UpstreamTrustBundle:        trustBundle(upstreamTrust),

@@ -554,6 +554,11 @@ func (b *resourceBuilder) buildForwardHCM(
 	}
 	filters = append(filters, extProcFilters...)
 	filters = append(filters, b.buildForwardRoutingFilters(config, terminatedTLS)...)
+	var auditLogs []*accesslogv3.AccessLog
+	if !b.legacyGateway && config.bodyProcessingEnabled {
+		filters = append(filters, b.bodyProcessingFilter())
+		auditLogs = append(auditLogs, b.bodyProcessingLogger())
+	}
 	filters = append(
 		filters,
 		httpFilter("envoy.filters.http.router", b.pack(&routerv3.Router{SuppressEnvoyHeaders: true})),
@@ -568,6 +573,7 @@ func (b *resourceBuilder) buildForwardHCM(
 	}
 	hcm := &hcmv3.HttpConnectionManager{
 		StatPrefix:                   forwardHCMStatPrefix,
+		AccessLog:                    auditLogs,
 		RouteSpecifier:               &hcmv3.HttpConnectionManager_Rds{Rds: rds(routeName)},
 		ServerHeaderTransformation:   hcmv3.HttpConnectionManager_PASS_THROUGH,
 		Proxy_100Continue:            true,
