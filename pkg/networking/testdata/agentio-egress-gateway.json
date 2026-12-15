@@ -128,6 +128,16 @@
               }
             }
           }
+        },
+        "upstreamBindConfig": {
+          "socketOptions": [
+            {
+              "description": "TCP_USER_TIMEOUT",
+              "level": "6",
+              "name": "18",
+              "intValue": "60000"
+            }
+          ]
         }
       }
     },
@@ -163,6 +173,16 @@
               }
             }
           }
+        },
+        "upstreamBindConfig": {
+          "socketOptions": [
+            {
+              "description": "TCP_USER_TIMEOUT",
+              "level": "6",
+              "name": "18",
+              "intValue": "60000"
+            }
+          ]
         },
         "transportSocket": {
           "name": "envoy.transport_sockets.tls",

@@ -17,6 +17,7 @@ package networking
 import (
 	"strings"
 
+	accesslog "github.com/envoyproxy/go-control-plane/envoy/config/accesslog/v3"
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	listener "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
@@ -30,6 +31,7 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/openkruise/agentio/pkg/features"
+	"github.com/openkruise/agentio/pkg/model"
 )
 
 // Upstream proxy listener, cluster, and filter-chain names.
@@ -38,10 +40,7 @@ const (
 	ProxyTLSChain       = "proxy-tls"
 )
 
-const (
-	proxyUpstreamStateFilterName = "agentio.proxy.upstream_state"
-	proxyConnectAuthorityKey     = "agentio.proxy.connect_authority"
-)
+const proxyUpstreamStateFilterName = "agentio.proxy.upstream_state"
 
 var proxyUpstreamStateFilter = httpFilter(proxyUpstreamStateFilterName, mustPack(&state.Config{}))
 
@@ -57,9 +56,9 @@ var proxyTLSIdentity = []proxyStateField{
 }
 
 var proxyTunnelState = append([]proxyStateField{
-	{proxyConnectAuthorityKey, "", "%DYNAMIC_METADATA(agentio.proxy:origin_authority)%"},
+	{model.FilterStateProxyConnectAuthority, "", "%DYNAMIC_METADATA(agentio.proxy:origin_authority)%"},
 	{
-		"agentio.proxy.dial_address",
+		model.FilterStateProxyDialAddress,
 		"envoy.network.transport_socket.original_dst_address",
 		"%FILTER_STATE(envoy.network.transport_socket.original_dst_address:PLAIN)%",
 	},
@@ -72,7 +71,7 @@ var proxyTunnelRequestState = func() *anypb.Any {
 	for _, field := range proxyTunnelState {
 		keyFields = append(keyFields, field.format)
 		factory := ""
-		if field.relayTo != "" || field.source == proxyConnectAuthorityKey {
+		if field.relayTo != "" || field.source == model.FilterStateProxyConnectAuthority {
 			factory = "envoy.string"
 		}
 		cfg.OnRequestHeaders = append(cfg.OnRequestHeaders, &common.FilterStateValue{
@@ -135,12 +134,12 @@ func (b *resourceBuilder) proxyTunnelCluster(originSocket *core.TransportSocket)
 
 func (b *resourceBuilder) proxyTCPFilter(tcpProxy *tcp.TcpProxy) *listener.Filter {
 	tcpProxy.TunnelingConfig = &tcp.TcpProxy_TunnelingConfig{
-		Hostname: "%FILTER_STATE(" + proxyConnectAuthorityKey + ":PLAIN)%",
+		Hostname: "%FILTER_STATE(" + model.FilterStateProxyConnectAuthority + ":PLAIN)%",
 	}
 	return networkFilter("envoy.filters.network.tcp_proxy", b.pack(tcpProxy))
 }
 
-func (b *resourceBuilder) proxyTunnelListener() *listener.Listener {
+func (b *resourceBuilder) proxyTunnelListener(accessLogs []*accesslog.AccessLog) *listener.Listener {
 	values := make([]*common.FilterStateValue, 0, len(proxyTunnelState))
 	for _, field := range proxyTunnelState {
 		if field.relayTo == "" {
@@ -168,6 +167,8 @@ func (b *resourceBuilder) proxyTunnelListener() *listener.Listener {
 				StatPrefix:       UpstreamProxyTunnel,
 				ClusterSpecifier: &tcp.TcpProxy_Cluster{Cluster: UpstreamProxyHTTP},
 				IdleTimeout:      durationpb.New(0), // The HTTP stream owns the idle timeout.
+				// A pooled tunnel has one TCP lifetime across all HTTP requests that use it.
+				AccessLog: accessLogs,
 			}),
 		}}},
 	}

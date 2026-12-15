@@ -16,6 +16,7 @@ package features
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -30,6 +31,11 @@ var (
 		"AGENTIO_GATEWAY_CONNECT_TIMEOUT",
 		10*time.Second,
 		"Connect timeout for passthrough, dynamic-forward-proxy, and request-level HTTPS proxy tunnels.",
+	).Get()
+	GatewayProxyTCPUserTimeout = env.Register(
+		"AGENTIO_GATEWAY_PROXY_TCP_USER_TIMEOUT",
+		60*time.Second,
+		"Linux TCP user timeout for connections to HTTP and HTTPS forward proxies. Set to 0s to use the system default.",
 	).Get()
 	GatewayRootCAPath = env.Register(
 		"AGENTIO_GATEWAY_ROOT_CA_PATH",
@@ -85,6 +91,10 @@ func getOSRootCAFilePath() string {
 func validateNetworking() error {
 	if GatewayConnectTimeout <= 0 {
 		return fmt.Errorf("gateway connect timeout must be positive")
+	}
+	// Envoy passes TCP_USER_TIMEOUT to Linux as a signed integer in milliseconds.
+	if d := GatewayProxyTCPUserTimeout; d < 0 || d > math.MaxInt32*time.Millisecond || d%time.Millisecond != 0 {
+		return fmt.Errorf("AGENTIO_GATEWAY_PROXY_TCP_USER_TIMEOUT must be an integer from 0 to %d ms", math.MaxInt32)
 	}
 	if strings.TrimSpace(ClientTrustPackagePath) == "" {
 		return fmt.Errorf("public CA trust package path is required (AGENTIO_CLIENT_TRUST_PACKAGE_PATH)")

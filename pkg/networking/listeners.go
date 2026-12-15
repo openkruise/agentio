@@ -369,7 +369,7 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 			Name:    ProxyTLSChain,
 			Filters: []*listenerv3.Filter{b.tcpPolicyFilter(tcpProxyEndpoint), b.proxyTCPFilter(proxyTCP)},
 		})
-		listeners = append(listeners, b.proxyTunnelListener())
+		listeners = append(listeners, b.proxyTunnelListener(accessLogs))
 	}
 	if len(config.gateway.GetTcpPassthrough()) > 0 {
 		listeners = append(listeners, &listenerv3.Listener{

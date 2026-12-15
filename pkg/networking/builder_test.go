@@ -330,8 +330,12 @@ func TestBuildInstallsTelemetryOnForwardAndConnectTerminationPaths(t *testing.T)
 		}
 	}
 
-	for _, listenerName := range []string{MainInternal, MainForward} {
-		chain := findFilterChain(t, listeners[listenerName], forwardTCPChain)
+	for listenerName, chainName := range map[string]string{
+		MainInternal:        forwardTCPChain,
+		MainForward:         forwardTCPChain,
+		UpstreamProxyTunnel: "", // Single, unnamed CONNECT chain.
+	} {
+		chain := findFilterChain(t, listeners[listenerName], chainName)
 		filters := networkFilterNames(chain)
 		statsIndex := slices.Index(filters, "istio.stats")
 		proxyIndex := slices.Index(filters, "envoy.filters.network.tcp_proxy")
