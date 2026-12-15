@@ -58,7 +58,7 @@ func NewSandboxProfile(sandbox metav1.Object) (*Profile, error) {
 	if err != nil {
 		return nil, err
 	}
-	profile.SNIPolicy = policy.ProjectSNIPolicy(sni)
+	profile.SNIPolicy = sni
 	profile.Selector = labels.Nothing()
 	return profile, nil
 }

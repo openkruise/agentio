@@ -326,7 +326,8 @@ Each entry in `egressGateways` matches a running gateway by verified workload id
 | `tlsTermination.excludeHosts` | `string[]` | Empty | SNI host patterns forwarded without TLS termination. With native SNI policy enabled, exclusions cannot override a policy denial; an excluded termination checks the complete TCP policy chain. Wildcards are supported. In static SNI matching, an identical pattern in both lists belongs to `excludeHosts` (case-insensitive); repeated patterns are registered once. Different overlapping patterns retain Envoy's most-specific-match precedence. |
 | `extProc` | `ExtProcProvider` | Inherit global | Per-gateway external-processing override. An explicitly empty provider disables it for this gateway. |
 | `tls.origination` | `UpstreamTlsSettings` | TLS 1.2–1.3 and eight cipher suites | Per-gateway upstream TLS defaults and overrides; see below. |
-| `upstreamTrustBundle` | `UpstreamTrustBundle` | Built-in public CA package | Additional CA sources for destination and HTTPS proxy TLS verification. |
+| `upstreamTrustBundle` | `UpstreamTrustBundle` | Built-in public CA package | Additional CA sources for destination TLS and application-level HTTPS CONNECT. |
+| `proxyTrustBundle` | `UpstreamTrustBundle` | Built-in public CA package | Additional CA sources for HTTPS forward proxies selected by SecurityProfile `actions.proxy.url` on this gateway. See [HTTPS proxy CA trust](#https-proxy-ca-trust). |
 | `dnsCache` | `DnsCacheSettings` | `16384` hosts / `4096` pending requests | Shared DNS cache budgets per gateway process. |
 | `http.acceptHttp10` | Boolean | `true` | Accept HTTP/1.0 on business HTTP listeners; explicitly `false` rejects it. |
 | `http` | `GatewayHttpSettings` | See below | Business HTTP protocol, stream timeout, and routing settings. |
@@ -574,15 +575,44 @@ egressGateways:
             key: ca.crt
 ```
 
-Each selected key must contain one or more PEM CA certificates; private keys, non-CA service certificates, empty sources, and malformed PEM are rejected. ConfigMaps use `data`; Secrets use `data` (or `stringData` when creating them). The controller merges and deduplicates these certificates with the built-in public CA package and sends the complete bundle to both destination and HTTPS proxy TLS origination clusters. Hostname verification remains enabled. This does not change the workload `clientTrustBundle` or the MITM signing CA.
+Each selected key must contain one or more PEM CA certificates. The controller rejects private keys, non-CA service certificates, empty sources, and malformed PEM. Use `data` for ConfigMaps and `data` or `stringData` for Secrets. The controller merges and deduplicates these certificates with the built-in public CA package for destination TLS and application-level HTTPS CONNECT. Hostname verification remains enabled. The workload `clientTrustBundle` and the MITM signing CA are configured separately.
 
-Source updates apply without restarting `agentiod` or the gateway. If a source is missing, its selected key is absent, or its contents are invalid, compilation reports the gateway, source, key, and reason and retains the previous valid gateway output. An initially invalid configuration produces no gateway resources. Check compiler failures before relying on a trust change having taken effect.
+Agentiod watches both `upstreamTrustBundle` and `proxyTrustBundle` sources and applies valid updates without a gateway restart. For Envoy gateways, an invalid reference, a missing source or data key, or invalid certificates cause Agentiod to report a trust error for the affected gateway and field. Each bundle keeps its own last valid CA set, or uses the public CA package until its first successful load. Other valid gateway settings can still be published.
 
 Remove entries, or set `additionalSources: []`, to remove their contribution. A CA remains trusted if it is still present in another source or the public package. Existing TLS connections can remain active until they close.
 
 `agentiod` always loads the public CA package at startup. Standard images provide it at `/usr/local/share/agentio/trust-package/cert-manager-package-debian.json`; set `AGENTIO_CLIENT_TRUST_PACKAGE_PATH` only to override this path. An empty path or an unreadable or invalid package prevents startup.
 
 Gateway API `parametersRef` ConfigMaps accept the same `upstreamTrustBundle` block in `data.config`, without the `egressGateways` wrapper. Trust sources still resolve in the mesh root namespace, independently of the parameters ConfigMap namespace.
+
+### HTTPS proxy CA trust
+
+Set `proxyTrustBundle` on an `egressGateways` entry to trust private CAs for
+all HTTPS forward proxies selected by SecurityProfile `actions.proxy.url` on
+that native gateway. Put this fragment in ConfigMap `data.config` or under Helm
+`agentiod.config.values`.
+
+```yaml
+egressGateways:
+  - name: egress-gateway
+    namespace: sandbox-traffic-system
+    proxyTrustBundle:
+      additionalSources:
+        - configMapRef:
+            name: forward-proxy-ca
+            key: ca.crt
+```
+
+For Gateway API `parametersRef`, put the `proxyTrustBundle` block directly in
+the referenced ConfigMap's `data.config`.
+
+The ConfigMap or Secret must be in the mesh root namespace and contain PEM
+CA certificates. Agentiod merges the configured CAs with its built-in public
+CA package. The gateway verifies the proxy's certificate chain with this bundle
+and checks its name against the host in the HTTPS URL. Origin TLS uses the
+gateway's `upstreamTrustBundle`, including TLS inside a CONNECT tunnel.
+
+Updates and fallback follow the same rules as [upstream CA trust](#upstream-ca-trust).
 
 ### Upstream TLS defaults
 

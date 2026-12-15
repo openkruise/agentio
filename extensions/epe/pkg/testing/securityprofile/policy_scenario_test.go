@@ -75,6 +75,12 @@ func guardedMCPRequest() *enginetest.RequestBuilder {
 		Body([]byte(`{"jsonrpc":"2.0","id":"1","method":"tools/call","params":{"name":"unlisted-tool"}}`))
 }
 
+func TestScenario_SameRuleBypassPreservesMCPCheck(t *testing.T) {
+	h := New(t, Options{})
+	h.Fixture.ApplyYAML(fmt.Sprintf(bypassDropsBodyProfile, "      bypass: true\n"))
+	h.Run(t, guardedMCPRequest()).RequireBlockedBody(t, 452, "denied-guarded")
+}
+
 // TestScenario_LaterBypassCannotSkipEarlierBodyRule proves that bypass only
 // skips following rules; it cannot discard an earlier deferred ACL decision.
 func TestScenario_LaterBypassCannotSkipEarlierBodyRule(t *testing.T) {

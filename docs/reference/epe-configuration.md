@@ -86,9 +86,35 @@ Unavailable policies and missing or incomplete workload identity fail closed. `-
 
 Helm registers the managed EPE identity automatically; external deployments must register their identities explicitly in `AgentioConfig.trustedEPEIdentities`. See [Trusted EPE identities](agentio-configuration.md#trusted-epe-identities). Set `--domain` to the Kubernetes cluster DNS suffix used in the default node ID; `--xds-node-id` overrides the full ID.
 
-EPE no longer accepts `--enable-egressauthz` or `--enable-xds-egressauthz`; remove these arguments when upgrading. EPE destination resolution and selection always apply; mandatory destination restrictions run in the gateway. EPE must be able to resolve the destination names previously resolved by the gateway; DNS failure rejects the request.
+EPE no longer accepts `--enable-egressauthz` or `--enable-xds-egressauthz`. Remove these arguments when upgrading. EPE resolves direct destinations and rejects requests when required DNS lookups fail. The gateway enforces mandatory destination restrictions.
 
 Keep gateway request header processing at `SEND` and `failureModeAllow: false`, and upgrade gateway and EPE together so the gateway consumes the pinned IP. EPE evaluates HTTP and terminated HTTPS requests. Gateway destination restrictions also apply to TCP/TLS forwarding and requests that bypass EPE.
+
+On community gateways, primary EPE resolves HTTP policy for each request and
+holds that policy through request processing. For allowed requests that select
+a proxy, EPE preserves the origin authority for the proxy to resolve.
+Once a rule selects a configured proxy, EPE skips `tcpRules` and sends
+the configured proxy host and port in `agentio.proxy.address`. Envoy resolves
+the proxy and enforces gateway CIDR restrictions before dialing.
+For HTTPS proxies the configured hostname still
+provides the verification name and SNI. The ext_proc provider's
+failure mode governs what happens when an EPE call fails.
+
+EPE validates the shape of TLS passthrough rules. The gateway evaluates those
+rules when SNI traffic policy is enabled.
+
+Additional `ext_proc` providers run after the primary EPE for proxied requests.
+Preserve the request fields used in EPE's verdict when configuring these
+providers. See [Upstream proxy rules](security-profile.md#upstream-proxy-rules).
+
+Proxy routes remove `Proxy-Authorization` and `Proxy-Connection` from forwarded
+HTTP requests. Business headers, including application-supplied `x-agentio-sandbox-id`,
+pass through.
+Envoy can reuse HTTP/1.1 connections to the selected proxy. For a terminated
+HTTPS origin, requests to the same origin through the same proxy endpoint and
+TLS identity can reuse a CONNECT tunnel. Proxy routes have no configured retry
+policy. Proxy TLS uses Agentiod's public CA package and the gateway's
+`proxyTrustBundle`. Additional origin CAs apply to origin TLS.
 
 ## Helm values
 
@@ -173,7 +199,7 @@ The service name uses the chart namespace, so `agentio-system` above is only the
 
 When upgrading a custom provider or overriding `request.attributes`, include `filter_state['agentio.workload.name']` and `filter_state['agentio.workload.namespace']` to forward the source Pod headers captured by the gateway. Keep the two `downstream_peer` attributes for fallback when the headers are missing or empty.
 
-The generated provider leaves `failureModeAllow` unset, so its effective default is `false`. An unavailable EPE service, gRPC processing error, or external-processing message timeout therefore fails the gateway request closed. Setting `agentiod.config.values.sandboxExtProc.failureModeAllow: true` keeps traffic moving but bypasses all EPE enforcement during those failures. A per-gateway override can choose differently through `egressGateways[].extProc.failureModeAllow`, but it must also repeat the complete provider service, port, modes, attributes, and timeout because the gateway provider replaces the global one. This provider outage setting is separate from a matched token transformation's `failStrategy`, which handles request-time transformation failures after EPE has received and projected the policy.
+The generated provider leaves `failureModeAllow` unset, so its effective default is `false`. An unavailable EPE service, gRPC processing error, or external-processing message timeout therefore fails the gateway request closed. Setting `agentiod.config.values.sandboxExtProc.failureModeAllow: true` allows the gateway to continue during those failures. A per-gateway override can choose differently through `egressGateways[].extProc.failureModeAllow`, but it must also repeat the complete provider service, port, modes, attributes, and timeout because the gateway provider replaces the global one. This provider outage setting is separate from a matched token transformation's `failStrategy`, which handles request-time transformation failures after EPE has received and projected the policy.
 
 The generated `5s` message timeout must remain above EPE's default `--plugin-budget=4.5s`. An EPE action that exceeds its plugin budget follows that action's failure policy. If Envoy itself reaches the external-processing message timeout, the provider-level `failureModeAllow` behavior above applies. A response header mode of `SKIP` means EPE does not receive upstream response headers by default.
 

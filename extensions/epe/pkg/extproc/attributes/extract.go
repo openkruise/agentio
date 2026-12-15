@@ -151,7 +151,6 @@ func Extract(
 			Destination: destination,
 		}
 	}
-
 	return caller, req
 }
 

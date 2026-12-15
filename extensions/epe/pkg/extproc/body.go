@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc/status"
 	log "sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/logging"
 )
@@ -64,6 +65,10 @@ func (s *Server) HandleRequestBody(
 	// can only narrow dispatch through ResponseScope.
 	state.responseScope = reqBodyRes.ResponseScope
 
+	responses := translateRequestBodyResult(reqBodyRes, state.stream.Caller)
+	if len(responses) == 1 && responses[0].GetImmediateResponse() != nil {
+		reqBodyRes.Disposition = engine.DispositionBlocked
+	}
 	state.armFinalization(reqBodyRes.Disposition)
-	return translateRequestBodyResult(reqBodyRes), nil
+	return responses, nil
 }

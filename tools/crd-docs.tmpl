@@ -54,7 +54,7 @@ Resource types in `{{ .Group }}/{{ .Version }}`:
 <td>{{ .Type }}</td>
 <td>
 
-{{ .Description }}
+{{ regexReplaceAll "(^|[[:space:]])(https?://[^[:space:]<>`]+)" .Description "${1}<${2}>" }}
 
 {{ if .Schema.XValidations -}}
 <i>Validations</i>:

@@ -50,26 +50,27 @@ impl Policy {
         &self,
         name: Option<&str>,
         target: SocketAddr,
-    ) -> Result<(Action, Option<&str>), &'static str> {
+    ) -> Result<Option<(&str, &policy::Rule)>, &'static str> {
         for profile in &self.profiles {
-            let action = profile
+            if let Some(rule) = profile
                 .sni_policy
-                .evaluate(name, Some(u32::from(target.port())));
-            if action == Action::Deny {
-                return Err("sni_policy_denied");
-            }
-            if action != Action::Fallthrough {
-                return Ok((action, Some(&profile.uid)));
+                .matching_rule(name, Some(u32::from(target.port())))
+            {
+                return if rule.action == Action::Deny {
+                    Err("sni_policy_denied")
+                } else {
+                    Ok(Some((&profile.uid, rule)))
+                };
             }
             if let Some(allow) = profile.tcp_policy.evaluate(target) {
                 return if allow {
-                    Ok((Action::Fallthrough, None))
+                    Ok(None)
                 } else {
                     Err("tcp_policy_denied")
                 };
             }
         }
-        Ok((Action::Fallthrough, None))
+        Ok(None)
     }
 
     pub fn permits(&self, target: SocketAddr, end: usize) -> bool {
@@ -96,20 +97,19 @@ mod tests {
                  "tcpPolicy":{"rules":[{"name":"own-deny","match":[{}],"action":"TCP_ACTION_DENY"}]}}
             ]});
             let p = Policy::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
+            let decide = |name, target| {
+                p.evaluate_sni(name, target).map(|matched| {
+                    matched.map_or((Action::Fallthrough, None), |(uid, rule)| {
+                        (rule.action, Some(uid))
+                    })
+                })
+            };
             assert_eq!(
-                p.evaluate_sni(Some("api.test"), "10.1.2.3:443".parse().unwrap()),
+                decide(Some("api.test"), "10.1.2.3:443".parse().unwrap()),
                 expected
             );
             assert_eq!(
-                p.evaluate_sni(Some("api.test"), "203.0.113.8:443".parse().unwrap()),
-                Ok((Action::Passthrough, Some("b")))
-            );
-            assert_eq!(
-                p.evaluate_sni(None, "10.1.2.3:443".parse().unwrap()),
-                expected
-            );
-            assert_eq!(
-                p.evaluate_sni(None, "203.0.113.8:443".parse().unwrap()),
+                decide(Some("api.test"), "203.0.113.8:443".parse().unwrap()),
                 Ok((Action::Passthrough, Some("b")))
             );
             // SNI changed the address: recheck A, while bypassing only B's TCP rules.

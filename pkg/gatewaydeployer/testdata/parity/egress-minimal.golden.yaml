@@ -180,8 +180,6 @@ spec:
         env:
           - name: AGENTIO_SANDBOX_MODE
             value: "false"
-          - name: AGENTIO_ENABLE_SNI_TRAFFIC_POLICY
-            value: "false"
           - name: POD_NAME
             valueFrom: {fieldRef: {fieldPath: metadata.name}}
           - name: POD_NAMESPACE

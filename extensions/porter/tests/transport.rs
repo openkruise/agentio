@@ -508,9 +508,11 @@ async fn reconnect_keeps_grace_cache_during_rpc_handshake_without_replaying_it()
         c.demand(ResourceKind::Workload, "warm", None)
             .await
             .unwrap();
-        tokio::fs::write(&token, "token").await.unwrap();
         let mut pending = Box::pin(c.demand(ResourceKind::Workload, "pending", None));
         assert!(futures_util::poll!(&mut pending).is_pending());
+        // Register the demand before a valid RPC can take its initial snapshot.
+        // Restoring credentials first races the transport's reconnect task.
+        tokio::fs::write(&token, "token").await.unwrap();
         // The server reads initial requests but deliberately does not establish
         // the RPC. TLS/TCP are connected; ADS has not yet succeeded.
         let mut initial = Vec::new();
