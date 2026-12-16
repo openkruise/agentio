@@ -339,6 +339,7 @@ Each entry in `egressGateways` matches a running gateway by verified workload id
 | `http` | `GatewayHttpSettings` | See below | Business HTTP protocol, stream timeout, and routing settings. |
 | `tcp` | `TcpSettings` | See below | TCP forwarding connection timeouts, including the TLS termination relay. |
 | `tcpPassthrough` | `TcpPassthroughMatch[]` | Empty | Forward matching original destination CIDRs/ports as TCP without HTTP/TLS inspection. |
+| `disableClientConnect` | Boolean | `false` | Reject [client CONNECT requests](#client-configured-forward-proxies) with HTTP 403 on cleartext HTTP and terminated HTTPS. |
 | `connectRateLimit` | `LocalRateLimitSettings` | Unset | Local token-bucket limit for new HTTP/2 CONNECT streams. |
 | `connectConcurrencyLimit` | `ConnectConcurrencyLimitSettings` | Unset | Shared limits on active TCP CONNECT streams, grouped by trusted filter state. |
 | `bandwidthLimit` | `BandwidthLimitSettings` | Unset | Per-filter-state TCP byte shaping on CONNECT, shared across connections and workers in one gateway process. |
@@ -508,6 +509,21 @@ Agentio appends a trailing newline if it is missing. Unavailable values in text 
 ConfigMap updates take effect without restarting `agentiod` or the gateway. Formatting is scoped to the configured gateway. Telemetry still controls whether the logs are enabled and which requests are logged, including the existing CONNECT and listener failure filters. Gateway API `parametersRef` ConfigMaps accept the same `accessLogFormat` field.
 
 Agentio validates the configuration structure; Envoy validates substitution operators and CEL expressions when it receives the configuration. An unsupported operator or malformed expression can cause Envoy to reject the listener update.
+
+### Client-configured forward proxies
+
+By default, a workload can use an HTTP or HTTPS proxy, for example through `HTTPS_PROXY`, to request a CONNECT tunnel. The workload chooses the proxy, which may be on a private network. Allowing the requested tunnel destination does not establish trust in that proxy. The proxy decides where to connect and can reach destinations outside the gateway's control. On native gateways, `egressAuthorization.deniedCIDRs` restricts the proxy address the gateway dials. It cannot restrict the proxy's own outbound connections.
+
+If workloads do not need CONNECT tunnels, set `disableClientConnect` on the corresponding Envoy gateway in `egressGateways`. Keep any existing settings on that entry.
+
+```yaml
+egressGateways:
+  - name: egress-gateway
+    namespace: agentio-system
+    disableClientConnect: true
+```
+
+The gateway returns HTTP 403 before external processing for CONNECT requests over cleartext HTTP or HTTPS it terminates. For an HTTPS proxy, the gateway must terminate TLS for the **proxy hostname** to inspect CONNECT. The setting leaves the outer HBONE CONNECT transport and established tunnels intact. It does not block ordinary HTTP proxy requests such as an absolute-form GET, TLS passthrough, or opaque TCP traffic.
 
 ### TLS termination for HTTPS inspection
 

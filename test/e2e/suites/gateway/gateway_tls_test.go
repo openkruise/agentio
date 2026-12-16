@@ -618,9 +618,12 @@ stringData:
 		t.Fatalf("forward proxy deployment not ready: %v", err)
 	}
 
-	rig.ApplyConfig(t, scope, map[string]any{
-		"Namespace": systemNamespace,
-	}, `
+	applyConfig := func(t *testing.T, disableClientConnect bool) {
+		t.Helper()
+		rig.ApplyConfig(t, scope, map[string]any{
+			"Namespace":            systemNamespace,
+			"DisableClientConnect": disableClientConnect,
+		}, `
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -644,6 +647,9 @@ data:
     egressGateways:
     - name: egress-gateway
       namespace: {{ .Namespace }}
+      {{ if .DisableClientConnect }}
+      disableClientConnect: true
+      {{ end }}
       upstreamTrustBundle:
         additionalSources:
         - secretRef: {name: forward-http-connect-proxy-ca, key: ca.crt}
@@ -652,6 +658,8 @@ data:
         - "`+connectProxyHost+`"
         - "`+invalidConnectProxyHost+`"
 `)
+	}
+	applyConfig(t, false)
 
 	nodeIP := firstNodeInternalIP(t, environment)
 	// The pinned suite targets another ambient echo instance. The Agentio
@@ -672,14 +680,15 @@ data:
 			"--resolve", resolve, "--proxy", proxyURL, "https://"+target+"/")
 	}
 
-	for _, tc := range []struct {
+	proxies := []struct {
 		name      string
 		scheme    string
 		proxyPort int
 	}{
 		{name: "HTTP proxy", scheme: "http", proxyPort: connectProxyHTTPNodePort},
 		{name: "HTTPS proxy", scheme: "https", proxyPort: connectProxyHTTPSNodePort},
-	} {
+	}
+	for _, tc := range proxies {
 		t.Run(tc.name, func(t *testing.T) {
 			harness.RetryAssertion(t, 2*time.Minute, 5*time.Second, func() error {
 				stdout, stderr, err := curlThroughProxy(connectProxyHost, tc.scheme, tc.proxyPort)
@@ -762,6 +771,24 @@ data:
 					return errors.Join(fmt.Errorf("restored HTTPS proxy CA: codes=%q stderr=%q", stdout, stderr), err)
 				}
 				return nil
+			})
+		}
+	})
+	t.Run("disableClientConnect", func(t *testing.T) {
+		applyConfig(t, true)
+		for _, tc := range proxies {
+			t.Run(tc.name, func(t *testing.T) {
+				harness.RetryAssertion(t, 2*time.Minute, 5*time.Second, func() error {
+					stdout, stderr, err := curlThroughProxy(connectProxyHost, tc.scheme, tc.proxyPort)
+					// curl reports the proxy response separately from the target's HTTP status.
+					if err == nil || strings.TrimSpace(stdout) != "000:403" {
+						return errors.Join(
+							fmt.Errorf("want target:CONNECT 000:403, got %q, stderr=%q", stdout, stderr),
+							err,
+						)
+					}
+					return nil
+				})
 			})
 		}
 	})
