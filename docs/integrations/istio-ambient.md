@@ -141,12 +141,10 @@ kubectl exec deployment/curl -n agentio-istio-demo -c curl -- \
   curl --silent --show-error --include "$ORIGIN_URL/deny"
 ```
 
-Expected response:
+Expect a `403` response with an empty body.
 
 ```http
 HTTP/1.1 403 Forbidden
-
-blocked by Agentio EPE
 ```
 
 Policy discovery is asynchronous. If an initial request arrives before policy convergence, retry after checking component readiness. Verify gateway traversal and source selection in its access log:
@@ -205,7 +203,7 @@ kubectl exec deployment/curl -n agentio-istio-demo -c curl -- \
   curl --silent --show-error --include https://httpbin.org/deny
 ```
 
-The first request returns the HTTPS origin's JSON. The second returns `403` with `blocked by Agentio EPE`, proving that EPE sees the decrypted HTTP path. Keep certificate verification enabled; do not add `-k`. Check the gateway access log if requests do not match those results.
+The first request returns the HTTPS origin's JSON. The second returns `403` with an empty body. Check the gateway access log to confirm that the policy blocked the decrypted HTTP path. Keep certificate verification enabled and omit `-k`.
 
 Istio's CA continues to authenticate HBONE peers. The Agentio MITM CA signs certificates presented to application HTTPS clients, and the gateway verifies upstream HTTPS with its public CA package. These are separate trust relationships. For private upstream roots or an operator-managed MITM signer, see [TLS termination and upstream CA trust](../reference/agentio-configuration.md#tls-termination-for-https-inspection).
 

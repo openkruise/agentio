@@ -73,13 +73,12 @@ func TestRequestChecksTunnelAndBackend(t *testing.T) {
 	}{
 		{"allowed", 200, 200, "sandbox-scale-ok\n", false, false},
 		{"connect_denied", 403, 200, "sandbox-scale-ok\n", true, false},
-		{"traffic_connect_denied", 403, 200, "connection denied", false, true},
+		{"traffic_connect_denied", 403, 200, "", false, true},
 		{"traffic_connect_wrong_body", 403, 200, "other failure", true, true},
 		{"policy_denied", 200, 451, "denied", true, false},
 		{"wrong_backend", 200, 200, "other-service\n", true, false},
-		{"traffic_policy_denied", 200, 403, `{"code":"epe_egress_denied","message":"Outbound destination is denied by policy.","requestID":"dynamic-id"}`, false, true},
-		{"traffic_wrong_error", 200, 403, `{"code":"other","message":"Outbound destination is denied by policy."}`, true, true},
-		{"traffic_malformed_error", 200, 403, `not json`, true, true},
+		{"traffic_policy_denied", 200, 403, "", false, true},
+		{"traffic_policy_wrong_body", 200, 403, "other failure", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -138,6 +137,7 @@ func TestRequestChecksTunnelAndBackend(t *testing.T) {
 			if tc.traffic {
 				r.PolicyKind = "traffic"
 				r.ExpectedStatus = http.StatusForbidden
+				r.ExpectedBody = ""
 			}
 			defer cancel()
 			err := r.request(ctx, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2"}}, 42)

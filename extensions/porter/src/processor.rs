@@ -90,7 +90,7 @@ fn denied() -> extproc::ProcessingResponse {
     extproc::ProcessingResponse {
         response: Some(Decision::ImmediateResponse(extproc::ImmediateResponse {
             status: Some(extproc::HttpStatus { code: 403 }),
-            body: b"connection denied".to_vec(),
+            body: Vec::new(),
             details: "agentio_connect_denied".into(),
         })),
         dynamic_metadata: None,
@@ -328,7 +328,10 @@ mod tests {
                 assert!(
                     matches!(
                         response.unwrap().response,
-                        Some(Decision::ImmediateResponse(_))
+                        Some(Decision::ImmediateResponse(reply))
+                            if reply.status.unwrap().code == 403
+                                && reply.body.is_empty()
+                                && reply.details == "agentio_connect_denied"
                     ),
                     "{name}"
                 );

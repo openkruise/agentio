@@ -94,13 +94,12 @@ spec:
     actions:
       block:
         statusCode: 403
-        body: blocked by the EPE demo profile
 EOF
 ```
 
 ## Send a request and verify the decision
 
-The request should receive EPE's configured `403` response before it reaches the external service:
+The request should receive a `403` response with an empty body before it reaches the external service.
 
 ```console
 $ kubectl exec "$AGENTIO_WORKLOAD_POD" \
@@ -108,8 +107,6 @@ $ kubectl exec "$AGENTIO_WORKLOAD_POD" \
     --container "$AGENTIO_WORKLOAD_CONTAINER" -- \
     curl --silent --show-error --include http://www.example.com/epe-denied
 HTTP/1.1 403 Forbidden
-
-blocked by the EPE demo profile
 ```
 
 Policy propagation can take a few seconds. Retry the request before investigating an unexpected response. A `404` or a successful upstream response instead of the configured `403` usually means that the host is not using the egress-gateway route, EPE is not ready, or the profile selector does not match the calling Pod.

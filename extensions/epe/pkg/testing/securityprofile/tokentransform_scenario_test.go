@@ -105,8 +105,8 @@ func TestScenario_MissingSecretFailStrategy(t *testing.T) {
 			!slices.Equal(entry.Actions, []string{"tokentransform:error-closed:test-ns/token-injection/inject#0"}) {
 			t.Errorf("fail-closed audit = %+v", entry)
 		}
-		if !strings.Contains(verdict.ImmediateBody, "tokentransform:") {
-			t.Errorf("block body = %q, want tokentransform failure text", verdict.ImmediateBody)
+		if verdict.ImmediateBody != "" || entry.ResponseCodeDetails != "tokentransform_credential_unavailable" {
+			t.Errorf("block body = %q, audit details = %q", verdict.ImmediateBody, entry.ResponseCodeDetails)
 		}
 	})
 

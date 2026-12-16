@@ -16,7 +16,6 @@ package extproc
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/netip"
 	"slices"
@@ -39,7 +38,7 @@ import (
 	"github.com/openkruise/agentio/pkg/dns"
 )
 
-func TestAuthorizationDenialHasCorrelatedJSONResponse(t *testing.T) {
+func TestAuthorizationDenialKeepsDetailsInAudit(t *testing.T) {
 	audit := &capturedAuditLogger{}
 	server := NewServer(
 		ServerDeps{
@@ -86,20 +85,11 @@ func TestAuthorizationDenialHasCorrelatedJSONResponse(t *testing.T) {
 		*decision.RuleIndex != 0 {
 		t.Fatalf("decision: %+v", decision)
 	}
-	headersOut := reply.GetHeaders().GetSetHeaders()
-	if len(headersOut) != 1 || headersOut[0].GetHeader().GetKey() != "content-type" ||
-		string(headersOut[0].GetHeader().GetRawValue()) != "application/json" {
-		t.Fatalf("headers: %v", headersOut)
+	if entry.RequestID != "request-123" {
+		t.Fatalf("audit request ID = %q", entry.RequestID)
 	}
-	var body map[string]string
-	if err := json.Unmarshal(reply.GetBody(), &body); err != nil {
-		t.Fatalf("expected JSON denial body, got %q: %v", reply.GetBody(), err)
-	}
-	if reply.GetStatus().GetCode() != 403 || body["code"] != "epe_egress_denied" ||
-		body["message"] != "Outbound destination is denied by policy." ||
-		body["requestID"] != audit.entries[0].RequestID ||
-		body["requestID"] != "request-123" {
-		t.Fatalf("reply=%v body=%v", reply, body)
+	if reply.GetStatus().GetCode() != 403 || len(reply.GetBody()) != 0 || reply.GetHeaders() != nil {
+		t.Fatalf("reply: %v", reply)
 	}
 }
 
@@ -128,23 +118,12 @@ func TestAuthorizationFailureResponseDoesNotExposeInternalError(t *testing.T) {
 		t.Fatal(err)
 	}
 	reply := stream.sent[0].GetImmediateResponse()
-	var body map[string]string
-	if err := json.Unmarshal(reply.GetBody(), &body); err != nil {
-		t.Fatal(err)
-	}
-	if reply.GetStatus().GetCode() != 500 || body["code"] != "epe_request_authorization_failed" ||
-		strings.Contains(string(reply.GetBody()), "private") {
+	if reply.GetStatus().GetCode() != 500 || len(reply.GetBody()) != 0 || reply.GetHeaders() != nil {
 		t.Fatalf("reply: %v", reply)
 	}
 	entry := audit.entries[0]
-	if body["requestID"] != "" || entry.RequestID != "" {
-		t.Errorf(
-			"reply request ID = %q, audit request ID = %q, want both empty",
-			body["requestID"],
-			entry.RequestID,
-		)
-	}
-	if entry.Authorization.Action != "error" ||
+	if entry.RequestID != "" || entry.ResponseCodeDetails != "epe_request_authorization_failed" ||
+		entry.Authorization.Action != "error" ||
 		entry.Authorization.Reason != filter.AuthorizationReasonFailed ||
 		!strings.Contains(entry.Error, "private control-plane failure") {
 		t.Fatalf("audit: %+v", entry)

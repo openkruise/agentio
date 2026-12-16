@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
-	"strings"
 	"testing"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
@@ -146,7 +145,7 @@ func TestFilterRejectsCONNECTBeforeFetchingTargetCredential(t *testing.T) {
 		t.Fatalf("action kind = %v, want Stop", act.Kind())
 	}
 	reply, ok := act.Reply()
-	if !ok || reply.Status != 403 {
+	if !ok || reply.Status != 403 || len(reply.Body) != 0 || reply.Details != "tokentransform_connect_unsupported" {
 		t.Fatalf("reply = %+v, present=%t; want a 403 block reply", reply, ok)
 	}
 	if len(source.got) != 0 {
@@ -395,7 +394,7 @@ func TestFilterProviderWithoutPeerTokenBlockStops(t *testing.T) {
 		t.Fatalf("kind = %v, want KindStop", act.Kind())
 	}
 	reply, ok := act.Reply()
-	if !ok || reply.Status != 403 || !strings.Contains(string(reply.Body), "tokentransform:") {
+	if !ok || reply.Status != 403 || len(reply.Body) != 0 {
 		t.Fatalf("reply = %+v, ok=%v", reply, ok)
 	}
 }

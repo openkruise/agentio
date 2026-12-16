@@ -15,7 +15,6 @@ package extproc
 
 import (
 	"context"
-	"encoding/json"
 	"net"
 	"net/netip"
 	"strconv"
@@ -56,14 +55,6 @@ func (s *Server) authorize(
 		return nil, authorizationFailure(ctx, stream, err)
 	}
 	if reply != nil {
-		if reply.Details == "epe_egress_denied" {
-			return nil, authorizationReply(
-				reply.Status,
-				reply.Details,
-				"Outbound destination is denied by policy.",
-				stream.RequestID,
-			)
-		}
 		return nil, reply
 	}
 	if route != nil && route.Proxy != nil {
@@ -94,20 +85,6 @@ func (s *Server) authorize(
 	return &result, nil
 }
 
-func authorizationReply(status int, code, message, requestID string) *filter.Reply {
-	body, _ := json.Marshal(struct { //nolint:errcheck // String-only fields cannot fail JSON encoding.
-		Code      string `json:"code"`
-		Message   string `json:"message"`
-		RequestID string `json:"requestID"`
-	}{code, message, requestID})
-	return &filter.Reply{
-		Status:    status,
-		Details:   code,
-		Body:      body,
-		HeaderOps: []filter.HeaderOp{{Kind: filter.HeaderSet, Name: "content-type", Value: "application/json"}},
-	}
-}
-
 // Both checkpoints and final authorization report failures as local replies.
 func authorizationFailure(ctx context.Context, stream *filter.Stream, err error) *filter.Reply {
 	log.FromContext(ctx).Error(err, "request authorization failed")
@@ -120,10 +97,5 @@ func authorizationFailure(ctx context.Context, stream *filter.Stream, err error)
 			},
 		)
 	}
-	return authorizationReply(
-		500,
-		"epe_request_authorization_failed",
-		"Unable to authorize outbound destination.",
-		stream.RequestID,
-	)
+	return &filter.Reply{Status: 500, Details: "epe_request_authorization_failed"}
 }

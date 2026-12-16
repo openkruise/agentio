@@ -328,7 +328,7 @@ func (r *runner) requestOn(ctx context.Context, roundTrip func(*http.Request) (*
 			if err != nil {
 				return err
 			}
-			if string(body) == "connection denied" {
+			if len(body) == 0 {
 				return nil
 			}
 		}
@@ -350,18 +350,6 @@ func (r *runner) requestOn(ctx context.Context, roundTrip func(*http.Request) (*
 	}
 	if err = <-writeDone; err != nil {
 		return err
-	}
-	if r.PolicyKind == "traffic" && r.ExpectedStatus == http.StatusForbidden && inner.StatusCode == r.ExpectedStatus {
-		var reply struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		}
-		if err := json.Unmarshal(body, &reply); err != nil {
-			return err
-		}
-		if reply.Code == "epe_egress_denied" && reply.Message == "Outbound destination is denied by policy." {
-			return nil
-		}
 	}
 	if inner.StatusCode != r.ExpectedStatus || string(body) != r.ExpectedBody {
 		return fmt.Errorf("backend status=%d body=%q", inner.StatusCode, body)
