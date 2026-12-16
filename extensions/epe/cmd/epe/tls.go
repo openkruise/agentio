@@ -16,6 +16,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/certs"
 	"github.com/openkruise/agentio/extensions/epe/pkg/certs/certsource"
@@ -39,7 +40,7 @@ type extProcTLSOptions struct {
 	CertPath   string
 	KeyPath    string
 	CAPath     string
-	GatewayIDs []string
+	GatewayIDs string
 	Workload   certsource.WorkloadOptions
 }
 
@@ -73,17 +74,17 @@ func buildExtProcTLS(options extProcTLSOptions, stop <-chan struct{}) (*extProcT
 	result.Secure = options.Source != "none"
 	result.RequireClientCert = options.Source == "ca" || options.CAPath != ""
 	if !result.RequireClientCert {
-		if len(options.GatewayIDs) != 0 {
-			return nil, errors.New("--tls-gateway-spiffe-id requires mTLS")
+		if options.GatewayIDs != "" {
+			return nil, errors.New("--tls-gateway-spiffe-ids requires mTLS")
 		}
 		return result, nil
 	}
-	if len(options.GatewayIDs) == 0 {
-		return nil, errors.New("mTLS requires at least one --tls-gateway-spiffe-id")
+	if options.GatewayIDs == "" {
+		return nil, errors.New("mTLS requires --tls-gateway-spiffe-ids")
 	}
-	gateways, err := certs.NewSPIFFEAllowList(options.GatewayIDs...)
+	gateways, err := certs.NewSPIFFEAllowList(strings.Split(options.GatewayIDs, ",")...)
 	if err != nil {
-		return nil, fmt.Errorf("--tls-gateway-spiffe-id: %w", err)
+		return nil, fmt.Errorf("--tls-gateway-spiffe-ids: %w", err)
 	}
 	result.Options = []certs.Option{certs.WithPeerVerifier(gateways.VerifyPeer)}
 	return result, nil

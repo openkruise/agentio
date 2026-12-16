@@ -144,6 +144,8 @@ var (
 		"",
 		"Expected EPE ServiceAccount SPIFFE identity in CA mode; Agentiod derives the issued identity from the token",
 	)
+	tlsGatewaySPIFFEIDs = flag.String("tls-gateway-spiffe-ids", "",
+		"Comma-separated SPIFFE IDs of gateways allowed to connect over mTLS")
 	tlsCertLifetime = flag.Duration(
 		"tls-cert-lifetime",
 		24*time.Hour,
@@ -175,11 +177,6 @@ func main() {
 func run() error {
 	printEnv := envdoc.Flags{}
 	printEnv.Bind(flag.CommandLine)
-	var gatewayIDs []string
-	flag.Func("tls-gateway-spiffe-id", "Allowed mTLS gateway SPIFFE ID (repeatable)", func(id string) error {
-		gatewayIDs = append(gatewayIDs, id)
-		return nil
-	})
 
 	// Production defaults: JSON encoding and Info level. Development mode also
 	// lowers the stacktrace threshold to Warn, which attached a full stack to
@@ -261,7 +258,7 @@ func run() error {
 	providers := &extensionprovider.Registry{}
 	defer providers.Close()
 	servingTLS, err := buildExtProcTLS(extProcTLSOptions{
-		GatewayIDs: gatewayIDs,
+		GatewayIDs: *tlsGatewaySPIFFEIDs,
 		Source:     *tlsSource,
 		CertPath:   *tlsCertPath,
 		KeyPath:    *tlsKeyPath,

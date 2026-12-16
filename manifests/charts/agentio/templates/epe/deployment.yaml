@@ -59,9 +59,8 @@ spec:
             - {{ printf "--xds-root-path=%s" (default "/var/run/secrets/agentio/root-cert.pem" $ca.caCertificateFile) | quote }}
             {{- if .Values.epe.tls.enabled }}
             {{- $gatewayID := printf "spiffe://%s/ns/%s/sa/%s" .Values.global.trustDomain .Release.Namespace (include "gateway.serviceAccountName" .) }}
-            {{- range .Values.epe.tls.gatewaySpiffeIDs | default (list $gatewayID) }}
-            - {{ printf "--tls-gateway-spiffe-id=%s" . | quote }}
-            {{- end }}
+            {{- $gatewayIDs := .Values.epe.tls.gatewaySpiffeIDs | default (list $gatewayID) }}
+            - {{ printf "--tls-gateway-spiffe-ids=%s" (join "," $gatewayIDs) | quote }}
             {{- if $caMode }}
             - -tls-source=ca
             - {{ printf "-ca-address=%s" (default (include "gateway.xdsAddress" .) $ca.address) | quote }}

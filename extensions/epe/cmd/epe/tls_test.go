@@ -82,7 +82,7 @@ func TestBuildExtProcTLS(t *testing.T) {
 		{
 			name:        "ca source requires gateway identities",
 			source:      "ca",
-			expectError: "mTLS requires at least one --tls-gateway-spiffe-id",
+			expectError: "mTLS requires --tls-gateway-spiffe-ids",
 		},
 		{
 			name:        "invalid gateway rejects the whole list",
@@ -91,24 +91,30 @@ func TestBuildExtProcTLS(t *testing.T) {
 			expectError: "invalid SPIFFE ID",
 		},
 		{
+			name:        "empty gateway in the list is rejected",
+			source:      "ca",
+			gatewayIDs:  []string{gateway, ""},
+			expectError: "invalid SPIFFE ID",
+		},
+		{
 			name:        "plaintext cannot check gateway identities",
 			source:      "none",
 			gatewayIDs:  []string{gateway},
-			expectError: "--tls-gateway-spiffe-id requires mTLS",
+			expectError: "--tls-gateway-spiffe-ids requires mTLS",
 		},
 		{
 			name:        "server TLS cannot check gateway identities",
 			certPath:    certPath,
 			keyPath:     keyPath,
 			gatewayIDs:  []string{gateway},
-			expectError: "--tls-gateway-spiffe-id requires mTLS",
+			expectError: "--tls-gateway-spiffe-ids requires mTLS",
 		},
 		{
 			name:        "file mTLS requires gateway identities",
 			certPath:    certPath,
 			keyPath:     keyPath,
 			caPath:      caPath,
-			expectError: "mTLS requires at least one --tls-gateway-spiffe-id",
+			expectError: "mTLS requires --tls-gateway-spiffe-ids",
 		},
 		{
 			name:        "cert without key is rejected",
@@ -172,7 +178,7 @@ func TestBuildExtProcTLS(t *testing.T) {
 			}
 			result, err := buildExtProcTLS(
 				extProcTLSOptions{
-					GatewayIDs: tc.gatewayIDs,
+					GatewayIDs: strings.Join(tc.gatewayIDs, ","),
 					Source:     source,
 					CertPath:   tc.certPath,
 					KeyPath:    tc.keyPath,
