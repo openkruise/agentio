@@ -403,6 +403,21 @@ func TestCNIAndZtunnelOverrides(t *testing.T) {
 	)
 }
 
+func TestEPESNIPolicyFlag(t *testing.T) {
+	for _, value := range []string{"default", "false", "true"} {
+		t.Run(value, func(t *testing.T) {
+			args := []string{"--set", "epe.mode=managed", "--show-only", "templates/epe/deployment.yaml"}
+			want := "false"
+			if value != "default" {
+				args = append(args, "--set", "agentiod.enableSNITrafficPolicy="+value)
+				want = value
+			}
+			requireContains(t, renderAgentio(t, args...),
+				"name: AGENTIO_ENABLE_SNI_TRAFFIC_POLICY\n              value: "+fmt.Sprintf("%q", want))
+		})
+	}
+}
+
 func TestStaticEgressGateway(t *testing.T) {
 	manifest := renderAgentio(t, "--set", "egressGateway.enabled=true")
 	if got, want := objectNamesByKind(

@@ -794,6 +794,10 @@ func (b *resourceBuilder) extProcFilter(
 		}
 	}
 
+	if !b.legacyGateway && !slices.Contains(attributes, model.AttributeOuterSNI) {
+		attributes = append(attributes, model.AttributeOuterSNI)
+	}
+
 	return httpFilter(name, b.pack(&extprocv3.ExternalProcessor{
 		GrpcService: &corev3.GrpcService{
 			TargetSpecifier: &corev3.GrpcService_EnvoyGrpc_{
