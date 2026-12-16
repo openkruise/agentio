@@ -10,7 +10,7 @@ use crate::parser::{BodyError, ParserDirection};
 /// Borrowed for one callback. Model offsets refer to decoded request body bytes.
 pub(crate) enum Event<'a> {
     RequestItem {
-        item: &'a ItemEvent,
+        item: &'a ItemEvent<'a>,
         clipped: bool,
     },
     Response(stream::Event<'a>),

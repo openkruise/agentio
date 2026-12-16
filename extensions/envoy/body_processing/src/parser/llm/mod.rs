@@ -22,6 +22,7 @@ pub(crate) use tool_summary::ToolReferences;
 use crate::parser::BodyError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 pub const CHAT: &str = "openai-chat-completions";
 pub const RESPONSES: &str = "openai-responses";
@@ -412,34 +413,39 @@ fn question(doc: &Value, format: &str) -> Option<String> {
         .iter()
         .rev()
         .find_map(|message| user_question(message, format))
+        .map(Cow::into_owned)
 }
 
-pub(super) fn user_question(message: &Value, format: &str) -> Option<String> {
+pub(super) fn user_question<'a>(message: &'a Value, format: &str) -> Option<Cow<'a, str>> {
     question_prefix(message, format, &[])
 }
 
 // A scalar projection ends at the first shortened component, even when another
 // text block follows it. The structured messages can still retain later parts.
 #[derive(Default)]
-struct TextPrefix<'a> {
-    text: String,
+struct TextPrefix<'a, 'cuts> {
+    text: Cow<'a, str>,
     ended: bool,
-    cuts: &'a [&'a Value],
+    cuts: &'cuts [&'cuts Value],
 }
 
-impl TextPrefix<'_> {
-    fn push(&mut self, value: &Value) {
+impl<'a> TextPrefix<'a, '_> {
+    fn push(&mut self, value: &'a Value) {
         if !self.ended
             && let Some(s) = value.as_str()
         {
-            self.text.push_str(s);
+            if self.text.is_empty() {
+                self.text = Cow::Borrowed(s);
+            } else {
+                self.text.to_mut().push_str(s);
+            }
             // Distinct blocks can contain identical text. Only the clipped
             // member of the decoded document terminates this projection.
             self.ended = self.cuts.iter().any(|v| std::ptr::eq(*v, value));
         }
     }
 
-    fn content(&mut self, value: &Value, format: &str) {
+    fn content(&mut self, value: &'a Value, format: &str) {
         if value.is_string() {
             self.push(value);
         }
@@ -456,7 +462,11 @@ impl TextPrefix<'_> {
     }
 }
 
-pub(super) fn question_prefix(message: &Value, format: &str, cuts: &[&Value]) -> Option<String> {
+pub(super) fn question_prefix<'a>(
+    message: &'a Value,
+    format: &str,
+    cuts: &[&Value],
+) -> Option<Cow<'a, str>> {
     let text_type = if format == RESPONSES {
         "input_text"
     } else {
@@ -521,7 +531,7 @@ pub(super) fn answer_prefix(doc: &Value, format: &str, cuts: &[&Value]) -> Strin
         }
         _ => {}
     }
-    prefix.text
+    prefix.text.into_owned()
 }
 
 // Consume only top-level visible blocks from a normalized assistant message.

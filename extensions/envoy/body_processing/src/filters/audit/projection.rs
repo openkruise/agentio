@@ -142,22 +142,20 @@ impl Projection {
             }
             ItemEvent::Message {
                 message,
-                question,
                 question_clipped,
                 text_clipped,
-                references,
             } => {
                 if fields.question {
-                    self.question(question.as_deref(), *question_clipped, room);
+                    self.question(message.question(), *question_clipped, room);
                 }
                 if fields.tool_call_refs {
-                    self.references.observe(references, room);
+                    self.references.observe(message.tool_references(), room);
                 }
                 if fields.input_messages || fields.retained_text {
-                    let item = match message {
+                    let item = match message.normalized() {
                         Ok(item) => item,
                         Err(e) => {
-                            self.error = Some(*e);
+                            self.error = Some(e);
                             return;
                         }
                     };
