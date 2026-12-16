@@ -46,6 +46,12 @@ sandboxExtProc:
 
 The Helm-only merge happens earlier: `.Values.agentiod.config.values` is merged over the chart-generated base document, with maps deep-merged and lists replaced. The resulting YAML becomes `agentio-config`; runtime precedence between the base and primary ConfigMaps then follows the rules above.
 
+## Global HTTP content auditing
+
+Set `bodyProcessing.filterChains` in the effective configuration to audit LLM traffic on native egress gateways. At request headers the Rust module selects the first matching chain by host, path and Filter State. Each audit template selects the request, response and gateway fields for one JSON line per downstream HTTP stream. The chain shares one LLM parser for each direction whose body events are needed. Field size limits apply independently.
+
+Adding or removing the `bodyProcessing` field installs or removes the filter and audit logger through LDS. With the field present, rule changes update only ECDS. Set `bodyProcessing: {}` or `bodyProcessing: {filterChains: []}` to pause auditing and keep the gateway ready for rule updates. Existing streams retain the rules they started with. The gateway rejects invalid audit rules before updating its ECDS cache. Listener updates continue using the last accepted rules. For the initial rollout, deploy a gateway image containing `/usr/local/lib/libenvoy_agentio_body_processing.so` before installing the control plane that references it. See the [configuration example and matching semantics](../../extensions/envoy/body_processing/README.md#configuration).
+
 ## Configure the Helm-managed base
 
 Use the chart's task-oriented values for common settings and `agentiod.config.values` for the raw configuration API:
@@ -471,15 +477,23 @@ The JSON object replaces the complete default format; its fields are not merged 
 
 `scheme` distinguishes HTTP from terminated HTTPS; `protocol` is the HTTP version. The SNI expression preserves the original ClientHello name after TLS termination and falls back to the current connection's SNI for passthrough TLS. HTTP authority remains a separate field. TCP logs have no HTTP scheme or request headers.
 
+The default JSON format includes `route_name` and `upstream_protocol` when available. For example, a request on `proxy-https-via-http` can use HTTP/2 to the origin over an HTTP/1.1 CONNECT tunnel. The `connect_authority` field identifies the CONNECT target. For tunneled HTTPS, `proxy_address` identifies the proxy socket destination even when `upstream_address` names an internal listener.
+
+Use `log_type` to distinguish HTTP requests (`DownstreamEnd`) from TCP connections (`TcpConnectionEnd`). An internal forward proxy CONNECT tunnel emits a TCP record at close only when Envoy sets a response flag and the configured Telemetry filter matches. Check `transport_failure_reason` for errors such as `tunnel_response:502`. Filters that require an HTTP status code can suppress these TCP records.
+
+Normal tunnel closure produces no extra log, even when multiple HTTP requests shared the tunnel. Some disconnects after CONNECT have no tunnel flag, so check the HTTP request logs as well. Ordinary TCP and TLS passthrough retain their connection logs. The outer HBONE CONNECT still logs only failures with status 400 or higher.
+
 The default format includes `denial_reason: "sni_policy_denied"` for connections rejected by SNI policy, `"tcp_policy_denied"` when TLS falls through to a rejecting TCP rule, and `"service_entry_denied"` for ServiceEntry TLS identity mismatches or unsupported opaque TCP. The native connection-policy module reports absent or malformed TLS SNI as `"sni_missing"` or `"sni_invalid"`, and missing, unavailable, or invalid policies as `"connection_policy_missing"`, `"connection_policy_unavailable"`, or `"connection_policy_invalid"`. These connections close directly without an upstream connection or application response. Listener access logs preserve the captured reason using the configured TCP log provider, format, and filter. HTTP errors and connection failures continue to use their existing response and transport fields. Custom formats can retain the reason with the `denial_reason` entry shown above.
 
 TCP denial logs report `response_code_details: "direct_response"` instead of an upstream failure and have no upstream cluster or address. The old deny TCP proxy counters and `BlackHoleCluster` are no longer generated; use `denial_reason` to identify policy rejections.
 
-Internal upstream cluster and filter-chain names are omitted from the default format. For debugging, add these entries to your custom `accessLogFormat.json` object:
+For connection and routing diagnostics, add the following optional entries to your custom `accessLogFormat.json` object. Connection IDs are local to each hop within one Envoy process.
 
 ```yaml
 upstream_cluster: "%UPSTREAM_CLUSTER%"
 filter_chain: "%FILTER_CHAIN_NAME%"
+upstream_connection_id: "%UPSTREAM_CONNECTION_ID%"
+upstream_local_address: "%UPSTREAM_LOCAL_ADDRESS%"
 ```
 
 To use text output instead, replace `accessLogFormat` with:
@@ -685,6 +699,12 @@ All paths below are relative to an `egressGateways[]` entry. `http.routing.fallb
 | `http.routing.fallback.retries` | Unset | Retry policy using Istio's [`HTTPRetry`](https://istio.io/latest/docs/reference/config/networking/virtual-service/#HTTPRetry) fields. |
 | `http.routing.hostOverrides[].hosts` | Empty | Exact or wildcard destination host patterns, matched independently of the request port. `*` overrides the default route settings; duplicate patterns across or within overrides are rejected case-insensitively. |
 | `http.routing.hostOverrides[].settings` | Unset | `timeout` and `retries` applied to the matching hosts. |
+
+For connections to HTTP and HTTPS forward proxies, `agentiod` sets Linux `TCP_USER_TIMEOUT` to 60 seconds by default. This covers HTTP requests, tunneled HTTPS and TLS passthrough via a proxy. Direct connections retain their existing settings.
+
+The kernel can close the connection when sent data remains unacknowledged or the proxy's zero receive window prevents sending queued data for too long. A slow receiver can therefore interrupt an upload. This option sends no idle probes and imposes no response deadline on an acknowledged request.
+
+Set [`AGENTIO_GATEWAY_PROXY_TCP_USER_TIMEOUT`](agentiod-environment-variables.md#environment-variable-reference) on `agentiod` to change the timeout across gateways. Use a duration in whole milliseconds, such as `90s`, or `0s` to leave the socket option unset.
 
 ### CONNECT rate limiting
 

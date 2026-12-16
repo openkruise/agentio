@@ -84,6 +84,18 @@ func (b *resourceBuilder) buildClusters(config effectiveConfig) ([]*clusterv3.Cl
 			}
 			cluster := b.buildPassthroughCluster()
 			cluster.Name, cluster.AltStatName = name, delimitedStatsPrefix(name)
+			if timeout := features.GatewayProxyTCPUserTimeout; timeout > 0 {
+				// Use the Linux gateway's socket constants regardless of the control plane OS.
+				cluster.UpstreamBindConfig = &corev3.BindConfig{
+					SocketOptions: []*corev3.SocketOption{{
+						Description: "TCP_USER_TIMEOUT",
+						Level:       6,  // IPPROTO_TCP
+						Name:        18, // TCP_USER_TIMEOUT
+						Value:       &corev3.SocketOption_IntValue{IntValue: timeout.Milliseconds()},
+						State:       corev3.SocketOption_STATE_PREBIND,
+					}},
+				}
+			}
 			cluster.TypedExtensionProtocolOptions = map[string]*anypb.Any{
 				httpProtocolOptionsType: proxyHTTPProtocolOptions,
 			}

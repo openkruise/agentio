@@ -298,6 +298,10 @@ For a request to `http://api.example.com`, the header change lets evaluation con
 
 `rules[].actions.tls.action` accepts `Deny` or `Passthrough`, with no default. `Deny` rejects the connection without decrypting TLS; it does not guarantee an HTTP response or a particular TLS alert. `Passthrough` forwards encrypted traffic without HTTP rule processing. TLS actions cannot be combined with HTTP actions or rule-level audit; `bypass: false` is equivalent to omission. Profile-level audit applies only to HTTP rules.
 
+With `agentiod.enableSNITrafficPolicy: true`, EPE checks the current policy before processing each HTTP request on a TLS connection terminated by the native gateway. If the original ClientHello SNI and destination now match an effective TLS `Deny`, the request receives HTTP `403` and new TLS handshakes fail. For CONNECT over HTTPS, this check uses the proxy SNI and destination, while HTTP rules still match the tunnel target. Switching to `Passthrough` alone does not revoke an established connection. Existing passthrough tunnels remain open.
+
+The Helm chart passes this setting to managed EPE. For an external EPE deployment, set `AGENTIO_ENABLE_SNI_TRAFFIC_POLICY` to the same value as `agentiod.enableSNITrafficPolicy`. With the default `false`, the gateway uses static TLS selection and EPE skips the TLS policy check. HTTP rules still apply to decrypted requests.
+
 ```yaml
 rules:
   - name: allow-pinned-client

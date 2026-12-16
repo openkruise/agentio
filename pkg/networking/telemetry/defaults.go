@@ -40,6 +40,7 @@ const DenialReasonFilterStateKey = model.FilterStateDenialReason
 // can differ (for example, an explicit proxy CONNECT target). Envoy disables CEL
 // string() conversion by default, but its CEL formatter prints bytes directly.
 var defaultAccessLogLabels = map[string]string{
+	"logger":                         "access",
 	"scheme":                         "%REQ(:SCHEME)%",
 	"original_destination":           "%DOWNSTREAM_LOCAL_ADDRESS%",
 	"upstream_host":                  "%UPSTREAM_HOST%",
@@ -56,6 +57,10 @@ var defaultAccessLogLabels = map[string]string{
 	"method":                   "%REQ(:METHOD)%",
 	"path":                     "%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)%",
 	"protocol":                 "%PROTOCOL%",
+	"upstream_protocol":        "%UPSTREAM_PROTOCOL%",
+	"route_name":               "%ROUTE_NAME%",
+	"proxy_address":            "%FILTER_STATE(" + model.FilterStateProxyDialAddress + ":PLAIN)%",
+	"connect_authority":        "%FILTER_STATE(" + model.FilterStateProxyConnectAuthority + ":PLAIN)%",
 	"request_id":               "%REQ(X-REQUEST-ID)%",
 	"requested_server_name":    "%CEL('agentio.tls.outer_sni' in filter_state ? filter_state['agentio.tls.outer_sni'] : connection.requested_server_name)%",
 	"response_code":            "%RESPONSE_CODE%",

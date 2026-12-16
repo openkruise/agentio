@@ -159,6 +159,20 @@ func TestValidateNetworkingWithTrustPackage(t *testing.T) {
 	}
 }
 
+func TestGatewayProxyTCPUserTimeoutValidation(t *testing.T) {
+	setValidFeatures(t)
+	test.SetForTest(t, &GatewayProxyTCPUserTimeout, time.Duration(0))
+	if err := validateNetworking(); err != nil {
+		t.Fatalf("disabled TCP user timeout: %v", err)
+	}
+	for _, d := range []time.Duration{-time.Second, time.Microsecond, 25 * 24 * time.Hour} {
+		test.SetForTest(t, &GatewayProxyTCPUserTimeout, d)
+		if err := validateNetworking(); err == nil {
+			t.Errorf("accepted invalid proxy TCP user timeout %v", d)
+		}
+	}
+}
+
 func TestClientTrustPackagePathEnvironment(t *testing.T) {
 	const expectedEnv = "AGENTIO_TEST_TRUST_PACKAGE_PATH"
 	if want, helper := os.LookupEnv(expectedEnv); helper {

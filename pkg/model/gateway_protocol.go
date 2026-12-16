@@ -39,6 +39,9 @@ const (
 	FilterStateRouteUpstream = "agentio.route.upstream"
 	// FilterStateProxyEndpoint carries the selected proxy host and port before address authorization.
 	FilterStateProxyEndpoint = "agentio.proxy.endpoint"
+	// A CONNECT tunnel has separate addresses for the proxy socket and the requested destination.
+	FilterStateProxyDialAddress      = "agentio.proxy.dial_address"
+	FilterStateProxyConnectAuthority = "agentio.proxy.connect_authority"
 )
 
 // ExtProc attributes requested by Envoy and consumed by Porter and EPE.
@@ -47,6 +50,7 @@ const (
 	AttributeWorkloadUID       = "filter_state['" + FilterStateWorkloadUID + "']"
 	AttributeWorkloadName      = "filter_state['" + FilterStateWorkloadName + "']"
 	AttributeWorkloadNamespace = "filter_state['" + FilterStateWorkloadNamespace + "']"
+	AttributeOuterSNI          = "filter_state['" + FilterStateOuterSNI + "']"
 	AttributeRouteUpstream     = "filter_state['" + FilterStateRouteUpstream + "']"
 	AttributeSandboxID         = "filter_state['" + FilterStateSandboxID + "']"
 	AttributePeerCertificate   = "filter_state['" + FilterStatePeerCertificate + "']"

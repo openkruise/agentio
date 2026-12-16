@@ -24,6 +24,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
+	"github.com/openkruise/agentio/pkg/model"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
@@ -605,6 +606,30 @@ func TestExtractPolicyIdentitiesFromCapturedContext(t *testing.T) {
 		} else if subject.Workload.UID != "" || subject.Sandbox != nil {
 			t.Fatalf("application headers supplied policy identity: %+v", subject)
 		}
+	}
+}
+
+func TestExtractTerminatedProxyConnect(t *testing.T) {
+	attrs := makeAttrs(t, map[string]any{
+		FilterStateDownstreamPeerName:      "pod",
+		FilterStateDownstreamPeerNamespace: "default",
+		AttrDestinationAddress:             "192.0.2.1:8443",
+		AttrDestinationPort:                8443,
+		model.AttributeOuterSNI:            "proxy.example.com",
+	})
+	_, req := Extract(t.Context(), makeHTTPHeaders(httpreq.Headers{
+		":method":    {"CONNECT"},
+		":authority": {"api.example.com:443"},
+	}), attrs)
+	if req.Host != "api.example.com" || req.Port != 443 || req.OriginalDestination.IsValid() {
+		t.Fatalf("CONNECT target = %s:%d, original destination = %s", req.Host, req.Port, req.OriginalDestination)
+	}
+	want := httpreq.TLSConnection{
+		ServerName:  "proxy.example.com",
+		Destination: netip.MustParseAddrPort("192.0.2.1:8443"),
+	}
+	if req.TLSConn == nil || *req.TLSConn != want {
+		t.Fatalf("outer TLS = %+v, want %+v", req.TLSConn, want)
 	}
 }
 

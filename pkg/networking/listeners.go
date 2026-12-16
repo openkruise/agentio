@@ -374,7 +374,8 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 			Name:    ProxyTLSChain,
 			Filters: []*listenerv3.Filter{b.tcpPolicyFilter(tcpProxyEndpoint), b.proxyTCPFilter(proxyTCP)},
 		})
-		listeners = append(listeners, b.proxyTunnelListener())
+		// HTTP logs each request sharing the tunnel. Only log flagged tunnel connections.
+		listeners = append(listeners, b.proxyTunnelListener(telemetry.WithResponseFlags(accessLogs)))
 	}
 	if len(config.gateway.GetTcpPassthrough()) > 0 {
 		listeners = append(listeners, &listenerv3.Listener{
@@ -562,6 +563,11 @@ func (b *resourceBuilder) buildForwardHCM(
 	}
 	filters = append(filters, extProcFilters...)
 	filters = append(filters, b.buildForwardRoutingFilters(config, terminatedTLS)...)
+	var auditLogs []*accesslogv3.AccessLog
+	if !b.legacyGateway && config.bodyProcessingEnabled {
+		filters = append(filters, b.bodyProcessingFilter())
+		auditLogs = append(auditLogs, b.bodyProcessingLogger())
+	}
 	filters = append(
 		filters,
 		httpFilter("envoy.filters.http.router", b.pack(&routerv3.Router{SuppressEnvoyHeaders: true})),
@@ -576,6 +582,7 @@ func (b *resourceBuilder) buildForwardHCM(
 	}
 	hcm := &hcmv3.HttpConnectionManager{
 		StatPrefix:                   forwardHCMStatPrefix,
+		AccessLog:                    auditLogs,
 		RouteSpecifier:               &hcmv3.HttpConnectionManager_Rds{Rds: rds(routeName)},
 		ServerHeaderTransformation:   hcmv3.HttpConnectionManager_PASS_THROUGH,
 		Proxy_100Continue:            true,
@@ -793,6 +800,10 @@ func (b *resourceBuilder) extProcFilter(
 				attributes = append(attributes, attribute)
 			}
 		}
+	}
+
+	if !b.legacyGateway && !slices.Contains(attributes, model.AttributeOuterSNI) {
+		attributes = append(attributes, model.AttributeOuterSNI)
 	}
 
 	return httpFilter(name, b.pack(&extprocv3.ExternalProcessor{

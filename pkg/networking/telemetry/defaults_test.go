@@ -80,6 +80,7 @@ func TestDefaultProviders(t *testing.T) {
 		}
 		fields := fileLog.GetLogFormat().GetJsonFormat().GetFields()
 		want := map[string]string{
+			"logger":                         "access",
 			"scheme":                         "%REQ(:SCHEME)%",
 			"original_destination":           "%DOWNSTREAM_LOCAL_ADDRESS%",
 			"upstream_host":                  "%UPSTREAM_HOST%",
@@ -95,6 +96,10 @@ func TestDefaultProviders(t *testing.T) {
 			"method":                         "%REQ(:METHOD)%",
 			"path":                           "%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)%",
 			"protocol":                       "%PROTOCOL%",
+			"upstream_protocol":              "%UPSTREAM_PROTOCOL%",
+			"route_name":                     "%ROUTE_NAME%",
+			"proxy_address":                  "%FILTER_STATE(agentio.proxy.dial_address:PLAIN)%",
+			"connect_authority":              "%FILTER_STATE(agentio.proxy.connect_authority:PLAIN)%",
 			"request_id":                     "%REQ(X-REQUEST-ID)%",
 			"requested_server_name":          "%CEL('agentio.tls.outer_sni' in filter_state ? filter_state['agentio.tls.outer_sni'] : connection.requested_server_name)%",
 			"response_code":                  "%RESPONSE_CODE%",

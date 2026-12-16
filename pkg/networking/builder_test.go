@@ -260,7 +260,7 @@ func TestBuildGatewayFormatWithoutTelemetryInputs(t *testing.T) {
 	)
 	logs := findHCM(t, listeners[MainForward]).GetAccessLog()
 	if len(logs) != 1 {
-		t.Fatalf("HTTP logs = %d, want 1", len(logs))
+		t.Fatalf("HTTP logs = %d, want one telemetry logger", len(logs))
 	}
 	fileLog := &fileaccesslogv3.FileAccessLog{}
 	if err := logs[0].GetTypedConfig().UnmarshalTo(fileLog); err != nil {
@@ -330,8 +330,12 @@ func TestBuildInstallsTelemetryOnForwardAndConnectTerminationPaths(t *testing.T)
 		}
 	}
 
-	for _, listenerName := range []string{MainInternal, MainForward} {
-		chain := findFilterChain(t, listeners[listenerName], forwardTCPChain)
+	for listenerName, chainName := range map[string]string{
+		MainInternal:        forwardTCPChain,
+		MainForward:         forwardTCPChain,
+		UpstreamProxyTunnel: "", // Single, unnamed CONNECT chain.
+	} {
+		chain := findFilterChain(t, listeners[listenerName], chainName)
 		filters := networkFilterNames(chain)
 		statsIndex := slices.Index(filters, "istio.stats")
 		proxyIndex := slices.Index(filters, "envoy.filters.network.tcp_proxy")
@@ -344,6 +348,15 @@ func TestBuildInstallsTelemetryOnForwardAndConnectTerminationPaths(t *testing.T)
 		}
 		if len(proxy.GetAccessLog()) != 1 || proxy.GetAccessLogOptions() != nil {
 			t.Fatalf("%s TCP access logs must remain terminal-only without periodic metrics: %v", listenerName, proxy)
+		}
+		filter := proxy.GetAccessLog()[0].GetFilter()
+		if listenerName == UpstreamProxyTunnel {
+			flags := filter.GetResponseFlagFilter()
+			if flags == nil || len(flags.GetFlags()) != 0 {
+				t.Fatalf("proxy tunnel log must match any response flag, got %v", filter)
+			}
+		} else if filter != nil {
+			t.Fatalf("%s application TCP log must remain unfiltered, got %v", listenerName, filter)
 		}
 	}
 
