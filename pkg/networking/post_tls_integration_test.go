@@ -401,7 +401,12 @@ func TestEnvoyPostTLSForwarding(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer closeResource(conn)
-			if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			ioTimeout := 3 * time.Second
+			if mode == "idle" {
+				// Let Envoy's post-TLS inspection timer close the connection first.
+				ioTimeout += features.GatewayInspectionTimeout
+			}
+			if err := conn.SetDeadline(time.Now().Add(ioTimeout)); err != nil {
 				t.Fatal(err)
 			}
 			if mode == "nested_tls" {

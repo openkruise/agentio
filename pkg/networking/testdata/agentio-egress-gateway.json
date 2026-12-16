@@ -1047,32 +1047,6 @@
                       }
                     },
                     {
-                      "name": "agentio.connect_concurrency",
-                      "configDiscovery": {
-                        "configSource": {
-                          "ads": {},
-                          "resourceApiVersion": "V3"
-                        },
-                        "typeUrls": [
-                          "type.googleapis.com/envoy.extensions.filters.http.dynamic_modules.v3.DynamicModuleFilter"
-                        ]
-                      },
-                      "disabled": true
-                    },
-                    {
-                      "name": "agentio.bandwidth",
-                      "configDiscovery": {
-                        "configSource": {
-                          "ads": {},
-                          "resourceApiVersion": "V3"
-                        },
-                        "typeUrls": [
-                          "type.googleapis.com/envoy.extensions.filters.http.dynamic_modules.v3.DynamicModuleFilter"
-                        ]
-                      },
-                      "disabled": true
-                    },
-                    {
                       "name": "envoy.filters.http.router",
                       "typedConfig": {
                         "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router",
@@ -1888,32 +1862,13 @@
             }
           },
           {
-            "name": "envoy.filters.listener.dynamic_modules",
-            "typedConfig": {
-              "@type": "type.googleapis.com/udpa.type.v1.TypedStruct",
-              "typeUrl": "type.googleapis.com/envoy.extensions.filters.listener.dynamic_modules.v3.DynamicModuleListenerFilter",
-              "value": {
-                "dynamic_module_config": {
-                  "do_not_close": true,
-                  "module": {
-                    "local": {
-                      "filename": "/usr/local/lib/libenvoy_agentio_network_limits.so"
-                    }
-                  },
-                  "name": "envoy_agentio_network_limits"
-                },
-                "filter_name": "envoy_agentio_inspection_deadline"
-              }
-            }
-          },
-          {
             "name": "envoy.filters.listener.http_inspector",
             "typedConfig": {
               "@type": "type.googleapis.com/envoy.extensions.filters.listener.http_inspector.v3.HttpInspector"
             }
           }
         ],
-        "listenerFiltersTimeout": "0s",
+        "listenerFiltersTimeout": "5s",
         "trafficDirection": "INBOUND",
         "internalListener": {}
       }
@@ -2687,25 +2642,6 @@
             }
           },
           {
-            "name": "envoy.filters.listener.dynamic_modules",
-            "typedConfig": {
-              "@type": "type.googleapis.com/udpa.type.v1.TypedStruct",
-              "typeUrl": "type.googleapis.com/envoy.extensions.filters.listener.dynamic_modules.v3.DynamicModuleListenerFilter",
-              "value": {
-                "dynamic_module_config": {
-                  "do_not_close": true,
-                  "module": {
-                    "local": {
-                      "filename": "/usr/local/lib/libenvoy_agentio_network_limits.so"
-                    }
-                  },
-                  "name": "envoy_agentio_network_limits"
-                },
-                "filter_name": "envoy_agentio_inspection_deadline"
-              }
-            }
-          },
-          {
             "name": "envoy.filters.listener.http_inspector",
             "typedConfig": {
               "@type": "type.googleapis.com/envoy.extensions.filters.listener.http_inspector.v3.HttpInspector"
@@ -2743,7 +2679,7 @@
             }
           }
         ],
-        "listenerFiltersTimeout": "0s",
+        "listenerFiltersTimeout": "5s",
         "trafficDirection": "INBOUND",
         "internalListener": {}
       }

@@ -29,6 +29,7 @@ import (
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/pkg/config"
+	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
@@ -178,12 +179,12 @@ func TestTCPPassthroughMatcherPreservesAdmission(t *testing.T) {
 		t.Fatal("unmatched CONNECT lost its default route")
 	}
 	for _, name := range []string{bandwidthFilterName, concurrencyFilterName} {
-		if passthrough.TypedPerFilterConfig[name] == nil ||
+		if (passthrough.TypedPerFilterConfig[name] != nil) != features.GatewayNetworkLimits ||
 			!proto.Equal(
 				passthrough.TypedPerFilterConfig[name],
 				fallback.Routes[len(fallback.Routes)-1].TypedPerFilterConfig[name],
 			) {
-			t.Fatalf("passthrough lost per-route admission: %s", name)
+			t.Fatalf("unexpected passthrough admission setting for %s", name)
 		}
 	}
 }

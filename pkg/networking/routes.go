@@ -37,6 +37,7 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
+	"github.com/openkruise/agentio/pkg/features"
 )
 
 var previousHostsRetryPredicate = func() *routev3.RetryPolicy_RetryHostPredicate {
@@ -93,7 +94,7 @@ func (b *resourceBuilder) buildRoutes(gateway *configv1.EgressGateway) ([]*route
 		bandwidthFilterName:   gateway.GetBandwidthLimit() != nil,
 		concurrencyFilterName: gateway.GetConnectConcurrencyLimit() != nil,
 	} {
-		if enabled {
+		if features.GatewayNetworkLimits && enabled {
 			if tcp.TypedPerFilterConfig == nil {
 				tcp.TypedPerFilterConfig = make(map[string]*anypb.Any)
 			}

@@ -26,11 +26,19 @@ import (
 	extensionsv1 "github.com/openkruise/agentio/api/extensions/v1"
 )
 
+// GatewayNetworkLimits stays off until bandwidth pacing can use native inspection timeouts.
+const GatewayNetworkLimits = false
+
 var (
 	GatewayConnectTimeout = env.Register(
 		"AGENTIO_GATEWAY_CONNECT_TIMEOUT",
 		10*time.Second,
 		"Connect timeout for passthrough, dynamic-forward-proxy, and request-level HTTPS proxy tunnels.",
+	).Get()
+	GatewayInspectionTimeout = env.Register(
+		"AGENTIO_GATEWAY_INSPECTION_TIMEOUT",
+		5*time.Second,
+		"Protocol inspection timeout for each internal gateway listener, before and after TLS termination. Must be a positive whole number of milliseconds.",
 	).Get()
 	GatewayProxyTCPUserTimeout = env.Register(
 		"AGENTIO_GATEWAY_PROXY_TCP_USER_TIMEOUT",
@@ -91,6 +99,10 @@ func getOSRootCAFilePath() string {
 func validateNetworking() error {
 	if GatewayConnectTimeout <= 0 {
 		return fmt.Errorf("gateway connect timeout must be positive")
+	}
+	// A zero-millisecond listener timeout disables Envoy's inspection deadline.
+	if d := GatewayInspectionTimeout; d <= 0 || d%time.Millisecond != 0 {
+		return fmt.Errorf("AGENTIO_GATEWAY_INSPECTION_TIMEOUT must be a positive whole number of milliseconds")
 	}
 	// Envoy passes TCP_USER_TIMEOUT to Linux as a signed integer in milliseconds.
 	if d := GatewayProxyTCPUserTimeout; d < 0 || d > math.MaxInt32*time.Millisecond || d%time.Millisecond != 0 {

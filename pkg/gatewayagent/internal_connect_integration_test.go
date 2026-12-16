@@ -38,6 +38,8 @@ import (
 
 	"golang.org/x/net/http2"
 	"google.golang.org/protobuf/encoding/protojson"
+
+	"github.com/openkruise/agentio/internal/testutil"
 )
 
 //go:embed testdata/internal-connect.json
@@ -84,7 +86,11 @@ func TestCommunityEnvoyInternalConnect(t *testing.T) {
 		}
 	}))
 	defer origin.Close()
-	bootstrap, err := bootstrapConfig(testConfig(t))
+	ports, releasePorts := reservePorts(t, 2)
+	c := testConfig(t)
+	c.Proxy.AdminPort = int32(ports[1])
+	c.StatsMatcher = &StatsMatcher{InclusionSuffixes: []string{"downstream_pre_cx_active"}}
+	bootstrap, err := bootstrapConfig(c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,9 +106,7 @@ func TestCommunityEnvoyInternalConnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(config, "dynamicResources")
-	delete(config, "admin")
 	config["staticResources"] = resources
-	ports, releasePorts := reservePorts(t, 1)
 	listeners := resources["listeners"].([]any)
 	listeners[0].(map[string]any)["address"].(map[string]any)["socket_address"].(map[string]any)["port_value"] = ports[0]
 	chain := listeners[1].(map[string]any)["filter_chains"].([]any)[0].(map[string]any)
@@ -162,9 +166,9 @@ func TestCommunityEnvoyInternalConnect(t *testing.T) {
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(certificateServer.Certificate())
-	for _, path := range []string{"small", "large", "cancel", "silent"} {
+	for _, path := range []string{"small", "large", "cancel", "silent", "silent_after_tls"} {
 		t.Run(path, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			reader, writer := io.Pipe()
 			defer closeResource(writer)
@@ -177,13 +181,36 @@ func TestCommunityEnvoyInternalConnect(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer closeResource(response.Body)
-			if path == "silent" {
+			checkTimeout := func(listener string, stream io.Reader) {
+				t.Helper()
 				started := time.Now()
-				_, err := bufio.NewReader(response.Body).ReadByte()
-				elapsed := time.Since(started)
-				if !errors.Is(err, io.EOF) || elapsed < 700*time.Millisecond || elapsed > 2500*time.Millisecond {
-					t.Fatalf("unshaped silent CONNECT: err=%v elapsed=%s, want EOF after 1s", err, elapsed)
+				metric := "listener.envoy_internal_" + listener + ".downstream_pre_cx_active"
+				waitPending := func(want string) {
+					t.Helper()
+					testutil.Eventually(t, func() bool {
+						var stats bytes.Buffer
+						args := []string{
+							"--port",
+							strconv.Itoa(ports[1]),
+							"GET",
+							"/stats?filter=downstream_pre_cx_active",
+						}
+						if err := adminRequest(ctx, args, &stats, io.Discard); err != nil {
+							t.Fatal(err)
+						}
+						return bytes.Contains(stats.Bytes(), []byte(metric+": "+want+"\n"))
+					}, metric+" = "+want)
 				}
+				waitPending("1")
+				_, err := bufio.NewReader(stream).ReadByte()
+				elapsed := time.Since(started)
+				if !errors.Is(err, io.EOF) || elapsed < 4500*time.Millisecond || elapsed > 6500*time.Millisecond {
+					t.Fatalf("silent %s: err=%v elapsed=%s, want EOF after 5s", listener, err, elapsed)
+				}
+				waitPending("0")
+			}
+			if path == "silent" {
+				checkTimeout("internal", response.Body)
 				return
 			}
 			tunnel := tls.Client(
@@ -196,6 +223,10 @@ func TestCommunityEnvoyInternalConnect(t *testing.T) {
 			)
 			if err := tunnel.HandshakeContext(ctx); err != nil {
 				t.Fatal(err)
+			}
+			if path == "silent_after_tls" {
+				checkTimeout("forward", tunnel)
+				return
 			}
 			if _, err := fmt.Fprintf(
 				tunnel,

@@ -1297,7 +1297,7 @@ func TestAdditionalExtProcHotUpdate(t *testing.T) {
 	}, "endpoint change updates named CDS resource")
 }
 
-func TestNetworkLimitsCompileCommunityVariant(t *testing.T) {
+func TestNetworkLimitsCompilation(t *testing.T) {
 	for _, field := range []string{"bandwidthLimit", "connectConcurrencyLimit"} {
 		t.Run(field, func(t *testing.T) {
 			settings := new(configv1.EgressGateway)
@@ -1311,18 +1311,30 @@ func TestNetworkLimitsCompileCommunityVariant(t *testing.T) {
 			if err := protojson.Unmarshal([]byte(raw), settings); err != nil {
 				t.Fatal(err)
 			}
-			resources, err := gatewayResourcesFor(networking.Inputs{
+			inputs := networking.Inputs{
 				Gateway:                model.Gateway{Name: "egress", Namespace: "demo", Config: settings},
 				DiscoveryAddress:       "agentiod:15012",
 				TrustDomain:            "cluster.local",
 				TelemetryClusterID:     "Kubernetes",
 				TelemetryRootNamespace: "agentio-system",
-			})
+			}
+			resources, err := gatewayResourcesFor(inputs)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if len(resources.StaticResources) == 0 {
-				t.Fatal("community gateway resources missing")
+				t.Fatal("gateway resources missing")
+			}
+			if !features.GatewayNetworkLimits {
+				inputs.Gateway.Config = &configv1.EgressGateway{}
+				without, err := gatewayResourcesFor(inputs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.EqualFunc(resources.StaticResources, without.StaticResources, model.Resource.Equals) {
+					t.Fatalf("%s changed the published resources", field)
+				}
+				return
 			}
 			found := false
 			for _, resource := range resources.StaticResources {
