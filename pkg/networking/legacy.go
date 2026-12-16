@@ -53,9 +53,10 @@ var (
 	legacyCaptureSNI                        = buildCaptureSNIFilter("istio.hashable_string", legacyOuterSNIKey)
 	legacyOuterTLSIdentityFilter            = buildOuterTLSIdentityFilter(legacyOuterSNIKey)
 	legacyConnectProxyTLSIdentityHTTPFilter = buildConnectProxyTLSIdentityHTTPFilter(legacyOuterSNIKey, "")
-	legacySNIHostMatchRBACFilter            = buildHostMatchRBACFilter(
-		mustParseCEL(strings.ReplaceAll(sniHostMismatchExprText, outerSNIKey, legacyOuterSNIKey)),
+	legacySNIHostMatchRBACFilter            = buildHTTPDenyFilter(
+		"envoy.filters.http.rbac",
 		"deny-sni-host-mismatch",
+		mustParseCEL(strings.ReplaceAll(sniHostMismatchExprText, outerSNIKey, legacyOuterSNIKey)),
 	)
 	legacyRelayDownstream = buildRelayDownstreamFilter(
 		"istio.hashable_string",

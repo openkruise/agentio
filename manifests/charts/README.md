@@ -280,7 +280,7 @@ epe:
         name: epe-client
 ```
 
-External mode deploys no EPE workload and points the control plane and static gateway at an existing endpoint:
+External mode points the gateway at an existing EPE endpoint. With mTLS enabled by default, supply the server's SPIFFE ID.
 
 ```yaml
 epe:
@@ -288,7 +288,12 @@ epe:
   external:
     address: epe.security-system.svc
     port: 9002
+  tls:
+    peerSpiffeIDs:
+      - spiffe://cluster.local/ns/security-system/sa/epe
 ```
+
+Set `epe.tls.enabled: false` to use plaintext in either mode. This disables gateway authentication on the managed EPE listener.
 
 User settings under `agentiod.config.values` override the generated `sandboxExtProc` defaults when custom request or response behavior is needed.
 

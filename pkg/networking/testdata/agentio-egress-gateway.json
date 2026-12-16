@@ -1513,7 +1513,8 @@
                           "source.address",
                           "destination.address",
                           "destination.port",
-                          "filter_state['agentio.route.upstream']"
+                          "filter_state['agentio.route.upstream']",
+                          "filter_state['agentio.tls.outer_sni']"
                         ],
                         "responseAttributes": [
                           "response.code"
@@ -1962,7 +1963,8 @@
                           "source.address",
                           "destination.address",
                           "destination.port",
-                          "filter_state['agentio.route.upstream']"
+                          "filter_state['agentio.route.upstream']",
+                          "filter_state['agentio.tls.outer_sni']"
                         ],
                         "responseAttributes": [
                           "response.code"

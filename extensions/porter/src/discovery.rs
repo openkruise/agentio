@@ -88,6 +88,8 @@ struct TypeState {
     resources: HashMap<String, Resource>,
     aliases: HashMap<String, HashSet<String>>,
     entries: HashMap<String, Entry>,
+    // Generations sent on the current ADS stream, including pending unsubscriptions.
+    sent: HashMap<String, u64>,
     dirty: HashSet<String>,
     ack: Option<(String, Option<ads::Status>)>,
 }
@@ -236,9 +238,15 @@ impl Client {
         state.idle.pop(key);
         let type_state = &mut state.types[key.kind.index()];
         type_state.entries.remove(&key.name);
-        type_state.dirty.insert(key.name.clone());
         type_state.release(&key.name);
-        self.wake.notify_one();
+        // A replacement generation may be cancelled before the writer sees it.
+        // Only an earlier subscription on this stream still needs an unsubscribe.
+        if type_state.sent.contains_key(&key.name) {
+            type_state.dirty.insert(key.name.clone());
+            self.wake.notify_one();
+        } else {
+            type_state.dirty.remove(&key.name);
+        }
     }
 
     fn prune(&self, state: &mut State, now: Instant) {
@@ -696,9 +704,16 @@ impl Client {
             state.disconnected = true;
             state.grace_deadline = Some(Instant::now() + DISCONNECT_GRACE);
         }
+        // The next stream rebuilds subscriptions from live interests in initial().
+        let retired = state
+            .types
+            .each_mut()
+            .map(|ty| (std::mem::take(&mut ty.sent), std::mem::take(&mut ty.dirty)));
         self.metrics.connected.set(0);
         self.ready.send_replace(false);
         self.expiry.notify_one();
+        drop(state);
+        drop(retired);
     }
 
     fn current_state(&self) -> MutexGuard<'_, State> {
@@ -752,14 +767,23 @@ impl Client {
             type_state
                 .entries
                 .extend(retired.entries.extract_if(|_, entry| entry.users > 0));
-            for entry in type_state.entries.values() {
+            // The request body can be polled before the RPC is established.
+            // Preserve subscriptions already sent during that handshake.
+            type_state.sent = std::mem::take(&mut retired.sent);
+            for (name, entry) in &type_state.entries {
                 entry
                     .generation
                     .value
                     .send_replace((epoch, Outcome::Pending));
+                if type_state.sent.get(name) != Some(&entry.generation.id) {
+                    type_state.dirty.insert(name.clone());
+                }
             }
-            // Demands arriving after initial() must also reach the new stream.
-            type_state.dirty.extend(type_state.entries.keys().cloned());
+            for name in type_state.sent.keys() {
+                if !type_state.entries.contains_key(name) {
+                    type_state.dirty.insert(name.clone());
+                }
+            }
         }
         state.grace_deadline = None;
         self.invalidated.send_replace(epoch);
@@ -771,12 +795,12 @@ impl Client {
         (retired_types, retired_idle)
     }
 
-    fn initial(
-        &self,
-        node: &Node,
-        sent_generations: &mut [HashMap<String, u64>; ResourceKind::ALL.len()],
-    ) -> Vec<Request> {
+    fn initial(&self, node: &Node, cancel: &CancellationToken) -> Vec<Request> {
         let mut state = self.state.lock().unwrap();
+        // Tonic can still poll the old request body after the RPC has ended.
+        if cancel.is_cancelled() {
+            return Vec::new();
+        }
         ResourceKind::ALL
             .into_iter()
             .filter(|kind| *kind != ResourceKind::Sandbox || self.sandbox_mode)
@@ -799,7 +823,7 @@ impl Client {
                         continue;
                     }
                     request.resource_names_subscribe.push(name.clone());
-                    sent_generations[kind.index()].insert(name.clone(), entry.generation.id);
+                    type_state.sent.insert(name.clone(), entry.generation.id);
                 }
                 type_state.dirty = HashSet::new();
                 type_state.ack = None;
@@ -812,11 +836,11 @@ impl Client {
             .collect()
     }
 
-    fn outgoing(
-        &self,
-        sent_generations: &mut [HashMap<String, u64>; ResourceKind::ALL.len()],
-    ) -> Vec<Request> {
+    fn outgoing(&self, cancel: &CancellationToken) -> Vec<Request> {
         let mut state = self.state.lock().unwrap();
+        if cancel.is_cancelled() {
+            return Vec::new();
+        }
         let mut requests = Vec::new();
         let handshaking = state.disconnected;
         for kind in ResourceKind::ALL {
@@ -834,13 +858,12 @@ impl Client {
                                     self.current(&entry.generation.value.borrow()),
                                     Outcome::Pending
                                 )))
-                            && sent_generations[kind.index()].get(&name)
-                                != Some(&entry.generation.id) =>
+                            && type_state.sent.get(&name) != Some(&entry.generation.id) =>
                     {
-                        sent_generations[kind.index()].insert(name.clone(), entry.generation.id);
+                        type_state.sent.insert(name.clone(), entry.generation.id);
                         request.resource_names_subscribe.push(name);
                     }
-                    None if sent_generations[kind.index()].remove(&name).is_some() => {
+                    None if type_state.sent.remove(&name).is_some() => {
                         request.resource_names_unsubscribe.push(name)
                     }
                     _ => {}

@@ -30,6 +30,7 @@ import (
 
 	"github.com/go-logr/logr"
 
+	"github.com/openkruise/agentio/extensions/epe/pkg/certs"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
@@ -169,10 +170,14 @@ func (p *staticProvider) RootCAs() (*x509.CertPool, error) {
 
 // TestNew_SecureServing covers the injected-provider TLS branch: the
 // server must serve the injected certificate (not self-signed) and enforce
-// required client certificate verification without identity restrictions.
+// client certificate verification and the configured gateway identities.
 func TestNew_SecureServing(t *testing.T) {
 	const envoyID = "spiffe://cluster.local/ns/default/sa/envoy"
 	const strangerID = "spiffe://cluster.local/ns/default/sa/stranger"
+	gateways, err := certs.NewSPIFFEAllowList("spiffe://cluster.local/ns/other/sa/envoy", envoyID)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	tests := []struct {
 		name              string
@@ -199,16 +204,18 @@ func TestNew_SecureServing(t *testing.T) {
 			},
 		},
 		{
-			name:              "mTLS accepts another trusted workload",
+			name:              "mTLS rejects another workload signed by the same CA",
 			requireClientCert: true,
+			expectError:       true,
 			clientCert: func(t *testing.T, ca *testCA) *tls.Certificate {
 				cert := ca.issueLeaf(t, 21, strangerID, x509.ExtKeyUsageClientAuth)
 				return &cert
 			},
 		},
 		{
-			name:              "mTLS accepts a trusted client without a SPIFFE ID",
+			name:              "mTLS rejects a trusted client without a SPIFFE ID",
 			requireClientCert: true,
+			expectError:       true,
 			clientCert: func(t *testing.T, ca *testCA) *tls.Certificate {
 				cert := ca.issueLeaf(t, 22, "", x509.ExtKeyUsageClientAuth)
 				return &cert
@@ -263,8 +270,13 @@ func TestNew_SecureServing(t *testing.T) {
 			// takes it in between becomes an impostor this test then dials,
 			// reporting a bare connection reset instead of the conflict.
 			lis := listenLocal(t)
+			var options []certs.Option
+			if tc.requireClientCert {
+				options = []certs.Option{certs.WithPeerVerifier(gateways.VerifyPeer)}
+			}
 			rn := New(Config{
 				Listener:          lis,
+				TLSOptions:        options,
 				SecureServing:     true,
 				Resolve:           resolveNone,
 				CertProvider:      &staticProvider{cert: &serverCert, roots: ca.pool},

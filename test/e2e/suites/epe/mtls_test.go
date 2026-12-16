@@ -160,7 +160,7 @@ func TestEPEGatewayMTLS(t *testing.T) {
 		}
 		return record
 	}
-	// Start without a watched AgentioConfig because client authentication depends only on CA trust.
+	// Gateway authorization must work before a watched AgentioConfig exists.
 	applyRoots := func(t *testing.T, value string, mode kube.Mode) {
 		apply(t, "ConfigMap", name+"-roots", map[string]any{"data": map[string]any{"root-cert.pem": value}}, mode)
 	}
@@ -175,7 +175,12 @@ func TestEPEGatewayMTLS(t *testing.T) {
 		t.Logf("EPE logs (%v):\n%s", err, logs)
 	})
 	e2econfig.New(scope).
-		Eval(namespace, map[string]any{"Name": name, "Namespace": namespace, "Image": resolvedAgentioConfig.EPEImage}, mtlsEPEYAML).
+		Eval(namespace, map[string]any{
+			"Name":      name,
+			"Namespace": namespace,
+			"Image":     resolvedAgentioConfig.EPEImage,
+			"GatewayID": gatewayID,
+		}, mtlsEPEYAML).
 		ApplyOrFail(t, kube.CreateOnly)
 	if _, err := environment.Kube.WaitReadyPods(ctx, namespace, "app="+name, 1); err != nil {
 		t.Fatal(err)
@@ -371,25 +376,16 @@ data:
 		traffic(t, statusIdentityBlock)
 		wantStream(t, codes.OK)
 	})
-	step("accept_other_trusted_workload", func(t *testing.T) {
-		// This is deliberately not a gateway identity. CA-only authentication
-		// currently admits every client issued by the trusted CA.
+	step("reject_other_workload_signed_by_same_CA", func(t *testing.T) {
 		certPEM, keyPEM := issue(t, *initial)
 		cert, err := tls.X509KeyPair(certPEM, keyPEM)
 		if err != nil {
 			t.Fatal(err)
 		}
-		trusted, err := grpc.NewClient(address, grpc.WithTransportCredentials(credentials.NewTLS(clientTLS(&cert))))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() {
-			if err := trusted.Close(); err != nil {
-				t.Error(err)
-			}
-		}()
-		if err := call(trusted); err != nil {
-			t.Fatalf("trusted workload rejected: %v", err)
+		address := epeForwardPort(t, environment, namespace, name, 9002)
+		_, err = probeEPECertificate(ctx, address, epeID, []byte(rootPEM), cert)
+		if err == nil || !strings.Contains(err.Error(), "tls:") {
+			t.Fatalf("expected TLS rejection for non-gateway identity, got %v", err)
 		}
 	})
 	step("reject_plaintext_missing_and_untrusted_certificates", func(t *testing.T) {
@@ -631,6 +627,7 @@ spec:
     args:
     - -namespace={{ .Namespace }}
     - -tls-source=ca
+    - --tls-trusted-gateway-spiffe-ids={{ .GatewayID }}
     - -ca-address=agentiod.{{ .Namespace }}.svc:15012
     - -tls-spiffe-id=spiffe://cluster.local/ns/{{ .Namespace }}/sa/agentio-epe
     - -tls-cert-lifetime=20s

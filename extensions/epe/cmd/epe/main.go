@@ -144,6 +144,8 @@ var (
 		"",
 		"Expected EPE ServiceAccount SPIFFE identity in CA mode; Agentiod derives the issued identity from the token",
 	)
+	tlsTrustedGatewaySPIFFEIDs = flag.String("tls-trusted-gateway-spiffe-ids", "",
+		"Comma-separated SPIFFE IDs of gateways trusted by EPE for mTLS")
 	tlsCertLifetime = flag.Duration(
 		"tls-cert-lifetime",
 		24*time.Hour,
@@ -256,10 +258,11 @@ func run() error {
 	providers := &extensionprovider.Registry{}
 	defer providers.Close()
 	servingTLS, err := buildExtProcTLS(extProcTLSOptions{
-		Source:   *tlsSource,
-		CertPath: *tlsCertPath,
-		KeyPath:  *tlsKeyPath,
-		CAPath:   *tlsCAPath,
+		TrustedGatewaySPIFFEIDs: *tlsTrustedGatewaySPIFFEIDs,
+		Source:                  *tlsSource,
+		CertPath:                *tlsCertPath,
+		KeyPath:                 *tlsKeyPath,
+		CAPath:                  *tlsCAPath,
 		Workload: certsource.WorkloadOptions{
 			Address:   *caAddress,
 			TokenPath: *caTokenPath,
@@ -427,6 +430,7 @@ func run() error {
 		FailClosedOnMissingIdentity: *failClosedOnMissingIdentity,
 		SecureServing:               servingTLS.Secure,
 		CertProvider:                servingTLS.Provider,
+		TLSOptions:                  servingTLS.Options,
 		RequireClientCert:           servingTLS.RequireClientCert,
 		Resolve:                     resolve,
 		ResolveContext:              workloadpolicy.NewContextResolver(resourceStore),

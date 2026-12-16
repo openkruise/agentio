@@ -65,6 +65,9 @@ func TestManagerMasterModesAndConfiguration(t *testing.T) {
 					"epe": map[string]any{
 						"mode":     epe,
 						"external": map[string]any{"address": "epe.external", "port": 9443},
+						"tls": map[string]any{
+							"peerSpiffeIDs": []string{"spiffe://cluster.local/ns/custom-agentio/sa/agentio-epe"},
+						},
 					},
 				}}
 				rendered := renderChart(t, target, values)

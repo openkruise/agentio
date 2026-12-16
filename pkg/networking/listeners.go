@@ -113,7 +113,12 @@ var (
 
 	sniHostMismatchExpr = mustParseCEL(sniHostMismatchExprText)
 
-	sniHostMatchRBACFilter = buildHostMatchRBACFilter(sniHostMismatchExpr, "deny-sni-host-mismatch")
+	sniHostMatchRBACFilter = buildHTTPDenyFilter(
+		"envoy.filters.http.rbac", "deny-sni-host-mismatch", sniHostMismatchExpr,
+	)
+	clientConnectDenyFilter = buildHTTPDenyFilter(
+		"agentio.deny_client_connect", "deny-client-connect", mustParseCEL("request.method == 'CONNECT'"),
+	)
 
 	connectProxyTLSIdentityHTTPFilter = buildConnectProxyTLSIdentityHTTPFilter(
 		outerSNIKey, "",
@@ -154,8 +159,8 @@ var (
 	inspectorsHTTPFirst = []*listenerv3.ListenerFilter{originalDstFilter, httpInspectorFilter, tlsInspectorFilter}
 )
 
-func buildHostMatchRBACFilter(expression *exprpb.Expr, policy string) *hcmv3.HttpFilter {
-	return httpFilter("envoy.filters.http.rbac", mustPack(&rbachttpv3.RBAC{Rules: &rbacv3.RBAC{
+func buildHTTPDenyFilter(name, policy string, expression *exprpb.Expr) *hcmv3.HttpFilter {
+	return httpFilter(name, mustPack(&rbachttpv3.RBAC{Rules: &rbacv3.RBAC{
 		Action: rbacv3.RBAC_DENY,
 		Policies: map[string]*rbacv3.Policy{
 			policy: {
@@ -369,7 +374,8 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 			Name:    ProxyTLSChain,
 			Filters: []*listenerv3.Filter{b.tcpPolicyFilter(tcpProxyEndpoint), b.proxyTCPFilter(proxyTCP)},
 		})
-		listeners = append(listeners, b.proxyTunnelListener(accessLogs))
+		// HTTP logs each request sharing the tunnel. Only log flagged tunnel connections.
+		listeners = append(listeners, b.proxyTunnelListener(telemetry.WithResponseFlags(accessLogs)))
 	}
 	if len(config.gateway.GetTcpPassthrough()) > 0 {
 		listeners = append(listeners, &listenerv3.Listener{
@@ -538,6 +544,9 @@ func (b *resourceBuilder) buildForwardHCM(
 	filters := make([]*hcmv3.HttpFilter, 0, 5)
 	if config.telemetry != nil && config.telemetry.HTTPMetrics != nil {
 		filters = append(filters, proto.Clone(config.telemetry.HTTPMetrics).(*hcmv3.HttpFilter))
+	}
+	if config.gateway.GetDisableClientConnect() {
+		filters = append(filters, clientConnectDenyFilter)
 	}
 	if terminatedTLS {
 		// Reject an inner authority that differs from the ClientHello SNI before
@@ -791,6 +800,10 @@ func (b *resourceBuilder) extProcFilter(
 				attributes = append(attributes, attribute)
 			}
 		}
+	}
+
+	if !b.legacyGateway && !slices.Contains(attributes, model.AttributeOuterSNI) {
+		attributes = append(attributes, model.AttributeOuterSNI)
 	}
 
 	return httpFilter(name, b.pack(&extprocv3.ExternalProcessor{

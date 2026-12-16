@@ -25,11 +25,15 @@ import (
 	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	"google.golang.org/protobuf/proto"
 
+	"istio.io/istio/pkg/test"
+
 	configv1 "github.com/openkruise/agentio/api/config/v1"
+	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
 func TestAdditionalExtProcChain(t *testing.T) {
+	test.SetForTest(t, &features.EnableSNITrafficPolicy, false)
 	for _, legacy := range []bool{true, false} {
 		for _, disabled := range []bool{false, true} {
 			gateway := &configv1.EgressGateway{
@@ -98,6 +102,20 @@ func TestAdditionalExtProcChain(t *testing.T) {
 						if index == 0 || names[index-1] != "envoy.filters.http.ext_proc" || index+1 >= len(names) ||
 							names[index+1] != AdditionalExtProcName(second) {
 							t.Fatalf("wrong filter order: %v", names)
+						}
+						for _, f := range hcm.HttpFilters[index-1 : index+len(inputs.AdditionalExtProcs)] {
+							cfg := &extprocv3.ExternalProcessor{}
+							if err := f.GetTypedConfig().UnmarshalTo(cfg); err != nil {
+								t.Fatal(err)
+							}
+							if slices.Contains(cfg.RequestAttributes, model.AttributeOuterSNI) == legacy {
+								t.Errorf(
+									"%s outer SNI attributes = %v, legacy = %t",
+									f.Name,
+									cfg.RequestAttributes,
+									legacy,
+								)
+							}
 						}
 						for j, provider := range inputs.AdditionalExtProcs {
 							cfg := &extprocv3.ExternalProcessor{}

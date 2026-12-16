@@ -349,6 +349,15 @@ func TestBuildInstallsTelemetryOnForwardAndConnectTerminationPaths(t *testing.T)
 		if len(proxy.GetAccessLog()) != 1 || proxy.GetAccessLogOptions() != nil {
 			t.Fatalf("%s TCP access logs must remain terminal-only without periodic metrics: %v", listenerName, proxy)
 		}
+		filter := proxy.GetAccessLog()[0].GetFilter()
+		if listenerName == UpstreamProxyTunnel {
+			flags := filter.GetResponseFlagFilter()
+			if flags == nil || len(flags.GetFlags()) != 0 {
+				t.Fatalf("proxy tunnel log must match any response flag, got %v", filter)
+			}
+		} else if filter != nil {
+			t.Fatalf("%s application TCP log must remain unfiltered, got %v", listenerName, filter)
+		}
 	}
 
 	tlsRelay := findFilterChain(t, listeners[MainInternal], tlsTerminateChain)

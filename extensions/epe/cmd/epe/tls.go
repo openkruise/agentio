@@ -16,6 +16,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/certs"
 	"github.com/openkruise/agentio/extensions/epe/pkg/certs/certsource"
@@ -28,19 +29,19 @@ type extProcTLS struct {
 	// plaintext (the default when no flags are set).
 	Secure bool
 	// Provider supplies the hot-rotating certificate material.
-	Provider certs.Provider
-	Workload *certsource.Workload
-	// RequireClientCert accepts any client certificate verified by Provider's
-	// trust bundle. Gateway-specific identity authorization is not implemented.
+	Provider          certs.Provider
+	Workload          *certsource.Workload
+	Options           []certs.Option
 	RequireClientCert bool
 }
 
 type extProcTLSOptions struct {
-	Source   string
-	CertPath string
-	KeyPath  string
-	CAPath   string
-	Workload certsource.WorkloadOptions
+	Source                  string
+	CertPath                string
+	KeyPath                 string
+	CAPath                  string
+	TrustedGatewaySPIFFEIDs string
+	Workload                certsource.WorkloadOptions
 }
 
 // buildExtProcTLS selects one explicit certificate source. CA mode starts
@@ -52,7 +53,6 @@ func buildExtProcTLS(options extProcTLSOptions, stop <-chan struct{}) (*extProcT
 		if options.CertPath != "" || options.KeyPath != "" || options.CAPath != "" {
 			return nil, errors.New("TLS material requires --tls-source=file or ca")
 		}
-		return result, nil
 	case "ca":
 		if options.CertPath != "" || options.KeyPath != "" || options.CAPath != "" {
 			return nil, errors.New("--tls-source=ca cannot use --tls-cert-path, --tls-key-path or --tls-ca-path")
@@ -71,8 +71,22 @@ func buildExtProcTLS(options extProcTLSOptions, stop <-chan struct{}) (*extProcT
 	default:
 		return nil, fmt.Errorf("--tls-source must be none, ca or file")
 	}
-	result.Secure = true
+	result.Secure = options.Source != "none"
 	result.RequireClientCert = options.Source == "ca" || options.CAPath != ""
+	if !result.RequireClientCert {
+		if options.TrustedGatewaySPIFFEIDs != "" {
+			return nil, errors.New("--tls-trusted-gateway-spiffe-ids requires mTLS")
+		}
+		return result, nil
+	}
+	if options.TrustedGatewaySPIFFEIDs == "" {
+		return nil, errors.New("mTLS requires --tls-trusted-gateway-spiffe-ids")
+	}
+	gateways, err := certs.NewSPIFFEAllowList(strings.Split(options.TrustedGatewaySPIFFEIDs, ",")...)
+	if err != nil {
+		return nil, fmt.Errorf("--tls-trusted-gateway-spiffe-ids: %w", err)
+	}
+	result.Options = []certs.Option{certs.WithPeerVerifier(gateways.VerifyPeer)}
 	return result, nil
 }
 

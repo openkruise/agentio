@@ -341,6 +341,7 @@ Each entry in `egressGateways` matches a running gateway by verified workload id
 | `http` | `GatewayHttpSettings` | See below | Business HTTP protocol, stream timeout, and routing settings. |
 | `tcp` | `TcpSettings` | See below | TCP forwarding connection timeouts, including the TLS termination relay. |
 | `tcpPassthrough` | `TcpPassthroughMatch[]` | Empty | Forward matching original destination CIDRs/ports as TCP without HTTP/TLS inspection. |
+| `disableClientConnect` | Boolean | `false` | Reject [client CONNECT requests](#client-configured-forward-proxies) with HTTP 403 on cleartext HTTP and terminated HTTPS. |
 | `connectRateLimit` | `LocalRateLimitSettings` | Unset | Local token-bucket limit for new HTTP/2 CONNECT streams. |
 | `connectConcurrencyLimit` | `ConnectConcurrencyLimitSettings` | Unset | Shared limits on active TCP CONNECT streams, grouped by trusted filter state. |
 | `bandwidthLimit` | `BandwidthLimitSettings` | Unset | Per-filter-state TCP byte shaping on CONNECT, shared across connections and workers in one gateway process. |
@@ -480,7 +481,9 @@ The JSON object replaces the complete default format; its fields are not merged 
 
 The default JSON format includes `route_name` and `upstream_protocol` when available. For example, a request on `proxy-https-via-http` can use HTTP/2 to the origin over an HTTP/1.1 CONNECT tunnel. The `connect_authority` field identifies the CONNECT target. For tunneled HTTPS, `proxy_address` identifies the proxy socket destination even when `upstream_address` names an internal listener.
 
-Use `log_type` to distinguish HTTP requests (`DownstreamEnd`) from TCP connections (`TcpConnectionEnd`). A pooled upstream CONNECT tunnel emits one TCP record when it closes, even if many HTTP requests shared it. Check its `transport_failure_reason` for tunnel errors such as `tunnel_response:502`. The outer HBONE CONNECT still logs only failures with status 400 or higher.
+Use `log_type` to distinguish HTTP requests (`DownstreamEnd`) from TCP connections (`TcpConnectionEnd`). An internal forward proxy CONNECT tunnel emits a TCP record at close only when Envoy sets a response flag and the configured Telemetry filter matches. Check `transport_failure_reason` for errors such as `tunnel_response:502`. Filters that require an HTTP status code can suppress these TCP records.
+
+Normal tunnel closure produces no extra log, even when multiple HTTP requests shared the tunnel. Some disconnects after CONNECT have no tunnel flag, so check the HTTP request logs as well. Ordinary TCP and TLS passthrough retain their connection logs. The outer HBONE CONNECT still logs only failures with status 400 or higher.
 
 The default format includes `denial_reason: "sni_policy_denied"` for connections rejected by SNI policy, `"tcp_policy_denied"` when TLS falls through to a rejecting TCP rule, and `"service_entry_denied"` for ServiceEntry TLS identity mismatches or unsupported opaque TCP. The native connection-policy module reports absent or malformed TLS SNI as `"sni_missing"` or `"sni_invalid"`, and missing, unavailable, or invalid policies as `"connection_policy_missing"`, `"connection_policy_unavailable"`, or `"connection_policy_invalid"`. These connections close directly without an upstream connection or application response. Listener access logs preserve the captured reason using the configured TCP log provider, format, and filter. HTTP errors and connection failures continue to use their existing response and transport fields. Custom formats can retain the reason with the `denial_reason` entry shown above.
 
@@ -508,6 +511,21 @@ Agentio appends a trailing newline if it is missing. Unavailable values in text 
 ConfigMap updates take effect without restarting `agentiod` or the gateway. Formatting is scoped to the configured gateway. Telemetry still controls whether the logs are enabled and which requests are logged, including the existing CONNECT and listener failure filters. Gateway API `parametersRef` ConfigMaps accept the same `accessLogFormat` field.
 
 Agentio validates the configuration structure; Envoy validates substitution operators and CEL expressions when it receives the configuration. An unsupported operator or malformed expression can cause Envoy to reject the listener update.
+
+### Client-configured forward proxies
+
+By default, a workload can use an HTTP or HTTPS proxy, for example through `HTTPS_PROXY`, to request a CONNECT tunnel. The workload chooses the proxy, which may be on a private network. Allowing the requested tunnel destination does not establish trust in that proxy. The proxy decides where to connect and can reach destinations outside the gateway's control. On native gateways, `egressAuthorization.deniedCIDRs` restricts the proxy address the gateway dials. It cannot restrict the proxy's own outbound connections.
+
+If workloads do not need CONNECT tunnels, set `disableClientConnect` on the corresponding Envoy gateway in `egressGateways`. Keep any existing settings on that entry.
+
+```yaml
+egressGateways:
+  - name: egress-gateway
+    namespace: agentio-system
+    disableClientConnect: true
+```
+
+The gateway returns HTTP 403 before external processing for CONNECT requests over cleartext HTTP or HTTPS it terminates. For an HTTPS proxy, the gateway must terminate TLS for the **proxy hostname** to inspect CONNECT. The setting leaves the outer HBONE CONNECT transport and established tunnels intact. It does not block ordinary HTTP proxy requests such as an absolute-form GET, TLS passthrough, or opaque TCP traffic.
 
 ### TLS termination for HTTPS inspection
 

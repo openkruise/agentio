@@ -10,6 +10,7 @@ use crate::{
 use envoy_proxy_dynamic_modules_rust_sdk::{
     EnvoyNetworkFilter, EnvoyNetworkFilterConfig, EnvoyNetworkFilterScheduler, NetworkFilter,
     NetworkFilterConfig, abi::envoy_dynamic_module_type_network_connection_close_type as CloseType,
+    abi::envoy_dynamic_module_type_network_connection_event as ConnectionEvent,
     abi::envoy_dynamic_module_type_on_network_filter_data_status as Status, envoy_log_error,
 };
 use serde::Deserialize;
@@ -224,13 +225,24 @@ impl<N: EnvoyNetworkFilter> NetworkFilter<N> for Filter {
         }
     }
 
+    fn on_event(&mut self, _: &mut N, event: ConnectionEvent) {
+        if matches!(
+            event,
+            ConnectionEvent::LocalClose | ConnectionEvent::RemoteClose
+        ) {
+            // Retire the lookup while the worker still owns the filter. A
+            // concurrent scheduler commit may temporarily hold another reference.
+            self.resolution = None;
+            self.policy = None;
+        }
+    }
+
     fn on_scheduled(&mut self, envoy: &mut N, _: u64) {
-        let result = self
-            .resolution
-            .take()
-            .expect("DNS query scheduled")
-            .finish();
-        match result {
+        // A completion posted before close can run after the lookup was retired.
+        let Some(resolution) = self.resolution.take() else {
+            return;
+        };
+        match resolution.finish() {
             Ok(candidates) => {
                 if self.authorize(envoy, candidates) == Status::Continue {
                     envoy.continue_reading();
@@ -258,6 +270,34 @@ mod tests {
             original: None,
             resolution: None,
             permitted: false,
+        }
+    }
+
+    #[test]
+    fn close_retires_dns_before_filter_destruction_and_ignores_queued_completion() {
+        use std::{sync::mpsc, time::Duration};
+
+        let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        for close in [ConnectionEvent::LocalClose, ConnectionEvent::RemoteClose] {
+            let mut filter = filter();
+            let mut envoy = MockEnvoyNetworkFilter::new();
+            let (posted, ready) = mpsc::channel();
+            let policy = store::SharedPolicy::intern(br#"{"profiles":[]}"#).unwrap();
+            let hash = policy.hash().to_string();
+            filter.policy = Some(policy.tcp_view(None).unwrap());
+            filter.resolution = Some(dns::PendingResolution::spawn(
+                runtime.clone(),
+                async { Ok(vec!["192.0.2.1:443".parse().unwrap()]) },
+                move || posted.send(()).unwrap(),
+            ));
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            filter.on_event(&mut envoy, ConnectionEvent::Connected);
+            assert!(filter.resolution.is_some());
+            filter.on_event(&mut envoy, close);
+            assert!(filter.resolution.is_none());
+            assert!(store::SharedPolicy::lookup(hash.as_bytes()).is_none());
+            filter.on_scheduled(&mut envoy, 0);
+            assert!(!filter.permitted);
         }
     }
 

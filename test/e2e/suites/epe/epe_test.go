@@ -11,9 +11,6 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-//
-// The chart-owned sandboxExtProc block is applied explicitly because the suite
-// keeps its shared primary ConfigMap at the PASSTHROUGH-only baseline.
 
 package epe
 
@@ -600,12 +597,14 @@ func applyEPESelectorProbe(t *testing.T, environment *e2e.Environment) echo.Inst
 }
 
 // applyEPEProviderConfig configures this scenario to route EPE traffic through
-// the gateway. Cleanup restores the shared PASSTHROUGH baseline.
+// the gateway. Inherit the chart provider for the managed EPE. Only standalone
+// test fixtures need a separate plaintext provider.
 func applyEPEProviderConfig(t *testing.T, scope *kube.ResourceScope, service string) {
 	t.Helper()
 	rig.ApplyConfig(t, scope, map[string]any{
 		"Namespace": resolvedAgentioConfig.Namespace,
 		"Service":   service,
+		"Managed":   service == epeName,
 	}, `
 apiVersion: v1
 kind: ConfigMap
@@ -613,6 +612,7 @@ metadata:
   name: `+harness.ConfigMapName+`
 data:
   config: |
+    {{- if not .Managed }}
     sandboxExtProc:
       service: {{ .Service }}.{{ .Namespace }}.svc.cluster.local
       port: 9002
@@ -633,6 +633,7 @@ data:
         - source.address
       response:
         headerMode: SKIP
+    {{- end }}
     egressPolicies:
     - gateway:
         service: egress-gateway.{{ .Namespace }}.svc.cluster.local

@@ -175,6 +175,10 @@ message EgressGateway {
   // SecurityProfile actions.proxy.url on this native gateway. The built-in
   // public CA package is retained. Origin TLS and workload trust are independent.
   UpstreamTrustBundle proxy_trust_bundle = 16;
+
+  // Reject application CONNECT requests with HTTP 403 on cleartext HTTP and
+  // terminated HTTPS. Defaults to false. Does not affect HBONE or opaque TCP.
+  bool disable_client_connect = 17;
 }
 
 // Configures the gateway's upstream CA union, independently of client trust.
