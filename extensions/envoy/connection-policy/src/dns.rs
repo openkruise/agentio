@@ -190,7 +190,7 @@ pub struct PendingResolution {
 }
 
 impl PendingResolution {
-    fn spawn(
+    pub(super) fn spawn(
         runtime: Arc<Runtime>,
         query: impl Future<Output = Result<Vec<SocketAddr>, String>> + Send + 'static,
         notify: impl FnOnce() + Send + 'static,
@@ -224,6 +224,11 @@ impl PendingResolution {
             return Ok(());
         };
         if cancel {
+            // A scheduler commit can release the last filter reference inside
+            // notify(). The query has finished and this task cannot join itself.
+            if tokio::task::try_id() == Some(task.id()) {
+                return Ok(());
+            }
             task.abort();
         }
         // Quiesce completion callbacks before the caller destroys their destination.
@@ -569,6 +574,21 @@ mod tests {
         running.recv_timeout(Duration::from_secs(5)).unwrap();
         drop(query);
         assert_eq!(finished.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    }
+
+    #[test]
+    fn scheduler_can_release_its_own_pending_resolution() {
+        let runtime = new_runtime().unwrap();
+        let (owner, pending) = mpsc::channel();
+        let (done, completed) = mpsc::channel();
+        let query =
+            PendingResolution::spawn(runtime.clone(), async { Ok(Vec::new()) }, move || {
+                // Releasing the scheduler's last filter reference can run Drop here.
+                drop(pending.recv_timeout(Duration::from_secs(5)).unwrap());
+                done.send(()).unwrap();
+            });
+        owner.send(query).unwrap();
+        completed.recv_timeout(Duration::from_secs(5)).unwrap();
     }
 
     #[test]
