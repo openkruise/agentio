@@ -108,16 +108,16 @@ impl Client {
         let outbound = async_stream::stream! {
             // The RPC polls this body before confirming the stream. Only pending
             // demands may be sent while the old cache is still in its grace period.
-            let mut sent_generations = Default::default();
-            for request in client.initial(&node, &mut sent_generations) {
+            for request in client.initial(&node, &cancel) {
                 yield request;
             }
             loop {
                 tokio::select! {
+                    biased;
                     _ = cancel.cancelled() => break,
                     _ = client.wake.notified() => {},
                 }
-                for request in client.outgoing(&mut sent_generations) {
+                for request in client.outgoing(&cancel) {
                     yield request;
                 }
                 let rejected = std::mem::take(&mut *outgoing_unknown_nacks.lock().unwrap());
