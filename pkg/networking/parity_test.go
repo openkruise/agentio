@@ -986,9 +986,10 @@ func TestLegacyGatewayGraphParity(t *testing.T) {
 		context.MaxSessionKeys = nil
 		cluster.TransportSocket.ConfigType = &corev3.TransportSocket_TypedConfig{TypedConfig: mustPack(context)}
 	}
-	// Timeout now closes connections for legacy gateways too; keep the frozen oracle intact.
+	// Both gateway modes close on timeout. Keep the legacy oracle intact.
 	for _, name := range []string{MainInternal, MainForward} {
 		listener := want[gatewayResourceKey(model.ListenerType, name)].(*listenerv3.Listener)
+		listener.ListenerFiltersTimeout = durationpb.New(5 * time.Second)
 		listener.ContinueOnListenerFiltersTimeout = false
 		application := listener.GetFilterChainMatcher().
 			GetOnNoMatch().

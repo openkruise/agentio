@@ -141,7 +141,6 @@ func TestBuildProducesProductionGatewayGraph(t *testing.T) {
 		"agentio.connection_policy_store",
 		"agentio.connect_policy",
 		"envoy.filters.http.local_ratelimit",
-		concurrencyFilterName, bandwidthFilterName,
 		"envoy.filters.http.router",
 	}; !equalStrings(got, want) {
 		t.Fatalf("CONNECT filter order = %v, want %v", got, want)

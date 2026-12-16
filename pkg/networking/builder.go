@@ -17,6 +17,7 @@ package networking
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/openkruise/agentio/pkg/util/protoutil"
@@ -134,10 +135,11 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 	if err := inputs.Gateway.ValidateForUse(); err != nil {
 		return nil, err
 	}
-	if inputs.LegacyGateway && inputs.Gateway.Config.GetBandwidthLimit() != nil {
+	if features.GatewayNetworkLimits && inputs.LegacyGateway && inputs.Gateway.Config.GetBandwidthLimit() != nil {
 		return nil, fmt.Errorf("bandwidthLimit requires the community gateway image; legacy proxyv2 is unsupported")
 	}
-	if inputs.LegacyGateway && inputs.Gateway.Config.GetConnectConcurrencyLimit() != nil {
+	if features.GatewayNetworkLimits && inputs.LegacyGateway &&
+		inputs.Gateway.Config.GetConnectConcurrencyLimit() != nil {
 		return nil, fmt.Errorf(
 			"connectConcurrencyLimit requires the community gateway image; legacy proxyv2 is unsupported",
 		)
@@ -219,9 +221,24 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 		if err != nil {
 			return nil, fmt.Errorf("apply EnvoyFilter cluster patches: %w", err)
 		}
+		// Existing timeout patches replace the first dynamic module on main_internal.
+		// Keep its position during patching so they cannot replace the SNI policy.
+		deadlineSlot := &listenerv3.ListenerFilter{Name: "envoy.filters.listener.dynamic_modules"}
+		for _, l := range listeners {
+			if !features.GatewayNetworkLimits && !inputs.LegacyGateway && l.Name == MainInternal {
+				l.ListenerFilters = slices.Insert(l.ListenerFilters, 1, deadlineSlot)
+			}
+		}
 		listeners, err = envoyfilterpatch.ApplyListeners(patches, listeners)
 		if err != nil {
 			return nil, fmt.Errorf("apply EnvoyFilter listener patches: %w", err)
+		}
+		for _, l := range listeners {
+			if !features.GatewayNetworkLimits && !inputs.LegacyGateway && l.Name == MainInternal {
+				l.ListenerFilters = slices.DeleteFunc(l.ListenerFilters, func(f *listenerv3.ListenerFilter) bool {
+					return proto.Equal(f, deadlineSlot)
+				})
+			}
 		}
 		routes, err = envoyfilterpatch.ApplyRoutes(patches, routes)
 		if err != nil {

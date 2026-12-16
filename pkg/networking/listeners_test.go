@@ -496,9 +496,6 @@ func TestPostTLSForwardingUsesOuterSNI(t *testing.T) {
 			inspectors = append(inspectors, filter.GetName())
 		}
 		want := []string{"envoy.filters.listener.original_dst", "envoy.filters.listener.http_inspector"}
-		if !legacy {
-			want = []string{want[0], "envoy.filters.listener.dynamic_modules", want[1]}
-		}
 		if !equalStrings(inspectors, want) {
 			t.Errorf("legacy=%v: post-TLS inspectors = %v, want %v", legacy, inspectors, want)
 		}
@@ -585,15 +582,38 @@ func TestGatewayListenersUseSupportedAgentioSemantics(t *testing.T) {
 		func() *listenerv3.Listener { return &listenerv3.Listener{} },
 	)
 
+	const (
+		originalDst   = "envoy.filters.listener.original_dst"
+		httpInspector = "envoy.filters.listener.http_inspector"
+		tlsInspector  = "envoy.filters.listener.tls_inspector"
+		sni           = "envoy_agentio_sni_policy"
+	)
+	clusters := messagesOf(t, resources, model.ClusterType, func() *clusterv3.Cluster { return &clusterv3.Cluster{} })
 	for name, want := range map[string][]string{
-		MainInternal: {"envoy.filters.listener.original_dst", "envoy.filters.listener.dynamic_modules", "envoy.filters.listener.http_inspector", "envoy.filters.listener.tls_inspector", "envoy.filters.listener.dynamic_modules"},
-		MainForward:  {"envoy.filters.listener.original_dst", "envoy.filters.listener.dynamic_modules", "envoy.filters.listener.http_inspector"},
+		MainInternal: {originalDst, httpInspector, tlsInspector, sni},
+		MainForward:  {originalDst, httpInspector},
 	} {
+		assignment := clusters[name].GetLoadAssignment()
+		if assignment.GetClusterName() != name {
+			t.Fatalf("%s has incorrect internal load assignment: %v", name, assignment)
+		}
+		endpoint := assignment.Endpoints[0].LbEndpoints[0].GetEndpoint()
+		if got := endpoint.GetAddress().GetEnvoyInternalAddress().GetServerListenerName(); got != name {
+			t.Errorf("internal cluster %s routes to listener %q", name, got)
+		}
 		listener := listeners[name]
 		got := make([]string, 0, len(listener.GetListenerFilters()))
 		for _, filter := range listener.GetListenerFilters() {
-			got = append(got, filter.GetName())
-			if filter.GetName() == "envoy.filters.listener.tls_inspector" {
+			filterName := filter.GetName()
+			if filterName == "envoy.filters.listener.dynamic_modules" {
+				module := &udpatypev1.TypedStruct{}
+				if err := filter.GetTypedConfig().UnmarshalTo(module); err != nil {
+					t.Fatal(err)
+				}
+				filterName = module.Value.Fields["filter_name"].GetStringValue()
+			}
+			got = append(got, filterName)
+			if filterName == tlsInspector {
 				config := &tlsinspectorv3.TlsInspector{}
 				if err := filter.GetTypedConfig().UnmarshalTo(config); err != nil {
 					t.Fatalf("unmarshal %s TLS inspector: %v", name, err)
@@ -664,17 +684,23 @@ func TestGatewayProtocolDetectionTimeoutClosesConnection(t *testing.T) {
 		name           string
 		legacyGateway  bool
 		sniPolicy      bool
+		timeout        time.Duration
 		tlsTermination *configv1.TlsTerminationConfig
 	}{
 		{name: "passthrough"},
+		{name: "custom timeout", timeout: 1500 * time.Millisecond},
 		{name: "static TLS", tlsTermination: &configv1.TlsTerminationConfig{IncludeHosts: []string{"*.example.com"}}},
 		{name: "SNI policy", sniPolicy: true},
 		{name: "legacy passthrough", legacyGateway: true},
+		{name: "legacy custom timeout", legacyGateway: true, timeout: 2500 * time.Millisecond},
 		{name: "legacy static TLS", legacyGateway: true, tlsTermination: &configv1.TlsTerminationConfig{IncludeHosts: []string{"*.example.com"}}},
 		{name: "legacy SNI policy", legacyGateway: true, sniPolicy: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			test.SetForTest(t, &features.EnableSNITrafficPolicy, tc.sniPolicy)
+			if tc.timeout != 0 {
+				test.SetForTest(t, &features.GatewayInspectionTimeout, tc.timeout)
+			}
 			resources, err := Build(Inputs{
 				LegacyGateway:    tc.legacyGateway,
 				DiscoveryAddress: "agentiod.agentio-system.svc:15012",
@@ -694,17 +720,8 @@ func TestGatewayProtocolDetectionTimeoutClosesConnection(t *testing.T) {
 			)
 			for _, name := range []string{MainInternal, MainForward} {
 				listener := listeners[name]
-				wantTimeout := time.Second
-				if !tc.legacyGateway {
-					wantTimeout = 0
-				}
-				if timeout := listener.GetListenerFiltersTimeout(); timeout == nil ||
-					timeout.AsDuration() != wantTimeout {
-					t.Errorf("%s inspection timeout = %v, want %s", name, timeout, wantTimeout)
-				}
-				if !tc.legacyGateway &&
-					(len(listener.ListenerFilters) < 2 || !proto.Equal(listener.ListenerFilters[1], inspectionDeadlineFilter)) {
-					t.Errorf("%s is missing the pacing-aware inspection deadline", name)
+				if timeout := listener.GetListenerFiltersTimeout(); timeout.AsDuration() != features.GatewayInspectionTimeout {
+					t.Errorf("%s inspection timeout = %v, want %s", name, timeout, features.GatewayInspectionTimeout)
 				}
 				if listener.GetContinueOnListenerFiltersTimeout() {
 					t.Errorf("%s must close the connection when inspection times out", name)
@@ -720,6 +737,94 @@ func TestGatewayProtocolDetectionTimeoutClosesConnection(t *testing.T) {
 				chain := findFilterChain(t, listener, forwardTCPChain)
 				if got := chain.GetFilters()[len(chain.GetFilters())-1].GetName(); got != "envoy.filters.network.tcp_proxy" {
 					t.Errorf("%s fallback ends with %q, want TCP proxy", name, got)
+				}
+			}
+		})
+	}
+}
+
+// A patch restoring the native timeout targets the first dynamic module.
+// The SNI policy must survive upgrades with this patch still installed.
+func TestInspectionDeadlinePatchPreservesSNI(t *testing.T) {
+	test.SetForTest(t, &features.EnableSNITrafficPolicy, true)
+	inputs := Inputs{
+		Gateway:          testGateway(nil),
+		DiscoveryAddress: "agentiod:15012",
+		TrustDomain:      "cluster.local",
+	}
+	baseline, err := Build(inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newListener := func() *listenerv3.Listener { return &listenerv3.Listener{} }
+	want := messagesOf(t, baseline, model.ListenerType, newListener)
+	// Existing patches explicitly set one second, overriding the new default.
+	for _, listener := range []string{MainInternal, MainForward} {
+		want[listener].ListenerFiltersTimeout = durationpb.New(time.Second)
+	}
+	const dynamicModule = "envoy.filters.listener.dynamic_modules"
+	deadline := &model.ListenerMatch{Name: MainInternal, ListenerFilter: dynamicModule}
+	marker := &listenerv3.ListenerFilter{Name: "remove-deadline"}
+	for name, edits := range map[string][]model.EnvoyPatch{
+		"replace and remove marker": {
+			{
+				Operation: model.PatchReplace,
+				Target:    model.ListenerFilterPatch{Match: deadline, Value: marker},
+			},
+			{
+				Operation: model.PatchRemove,
+				Target: model.ListenerFilterPatch{
+					Match: &model.ListenerMatch{Name: MainInternal, ListenerFilter: marker.Name},
+				},
+			},
+		},
+		"move HTTP inspector": {
+			{
+				Operation: model.PatchRemove,
+				Target: model.ListenerFilterPatch{
+					Match: &model.ListenerMatch{Name: MainInternal, ListenerFilter: httpInspectorFilter.Name},
+				},
+			},
+			{
+				Operation: model.PatchReplace,
+				Target:    model.ListenerFilterPatch{Match: deadline, Value: httpInspectorFilter},
+			},
+		},
+		"timeout only": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, listener := range []string{MainInternal, MainForward} {
+				edits = append(edits, model.EnvoyPatch{
+					Operation: model.PatchMerge,
+					Target: model.ListenerPatch{
+						Match: &model.ListenerMatch{Name: listener},
+						Value: &listenerv3.Listener{ListenerFiltersTimeout: durationpb.New(time.Second)},
+					},
+				})
+			}
+			edits = append(edits, model.EnvoyPatch{
+				Operation: model.PatchRemove,
+				Target: model.ListenerFilterPatch{
+					Match: &model.ListenerMatch{Name: MainForward, ListenerFilter: dynamicModule},
+				},
+			})
+			patch, err := model.NewGatewayPatch(model.GatewayPatchMetadata{
+				Namespace: "agentio-system",
+				Name:      "native-timeout",
+				Source:    "test",
+			}, 0, []string{"agentio-system/egress"}, edits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inputs.GatewayPatches = []model.GatewayPatch{patch}
+			resources, err := Build(inputs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := messagesOf(t, resources, model.ListenerType, newListener)
+			for _, listener := range []string{MainInternal, MainForward} {
+				if !proto.Equal(got[listener], want[listener]) {
+					t.Errorf("%s changed after applying the native timeout patch", listener)
 				}
 			}
 		})

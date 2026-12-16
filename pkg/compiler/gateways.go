@@ -27,6 +27,7 @@ import (
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/pkg/clienttrust"
 	"github.com/openkruise/agentio/pkg/config"
+	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/networking"
@@ -395,10 +396,11 @@ func gatewayResourcesFor(inputs networking.Inputs) (*compiledGateway, error) {
 	item := inputs.Gateway
 	var built []model.Resource
 	var bindings []networking.EndpointBinding
+	usesNetworkLimits := features.GatewayNetworkLimits &&
+		(item.Config.GetBandwidthLimit() != nil || item.Config.GetConnectConcurrencyLimit() != nil)
 	for _, legacy := range []bool{true, false} {
 		// Native-only controls must not publish an unprotected legacy variant.
-		if legacy && (item.Config.GetBandwidthLimit() != nil || item.Config.GetConnectConcurrencyLimit() != nil ||
-			len(inputs.EgressAuthorization.GetDeniedCidrs()) > 0) {
+		if legacy && (usesNetworkLimits || len(inputs.EgressAuthorization.GetDeniedCidrs()) > 0) {
 			continue
 		}
 		inputs.LegacyGateway = legacy

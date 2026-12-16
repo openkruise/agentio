@@ -255,6 +255,7 @@ func TestPrintEnvironmentListsRegisteredVariables(t *testing.T) {
 		"AGENTIO_CA_SECRET_NAME",
 		"AGENTIO_MITM_CA_SECRET_NAMESPACE",
 		"AGENTIO_GATEWAY_CONNECT_TIMEOUT",
+		"AGENTIO_GATEWAY_INSPECTION_TIMEOUT",
 		"AGENTIO_GATEWAY_PROXY_TCP_USER_TIMEOUT",
 		"AGENTIO_ENABLE_GATEWAY_DEPLOYER",
 		"AGENTIO_ENABLE_SIDECAR_INJECTOR",
@@ -275,6 +276,7 @@ func TestPrintEnvironmentListsRegisteredVariables(t *testing.T) {
 		t.Fatalf("environment help contains a removed Pilot dependency:\n%s", body)
 	}
 	for _, removed := range []string{
+		"AGENTIO_ENABLE_GATEWAY_NETWORK_LIMITS",
 		"AGENTIO_KRT_DEBOUNCE",
 		"AGENTIO_KRT_DEBOUNCE_MAX",
 		"AGENTIO_SANDBOX_RUNTIMES",

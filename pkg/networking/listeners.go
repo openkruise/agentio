@@ -309,7 +309,7 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 		FilterChains:       internalChains,
 		FilterChainMatcher: b.internalChainMatcher(config, passthrough),
 		// Close on timeout so delayed client bytes cannot bypass inspection.
-		ListenerFiltersTimeout:           durationpb.New(time.Second),
+		ListenerFiltersTimeout:           durationpb.New(features.GatewayInspectionTimeout),
 		ContinueOnListenerFiltersTimeout: false,
 	}
 	if !b.legacyGateway {
@@ -348,10 +348,10 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 		},
 		FilterChainMatcher: b.applicationMatcher(),
 		// Apply the same close-on-timeout behavior after TLS termination.
-		ListenerFiltersTimeout:           durationpb.New(time.Second),
+		ListenerFiltersTimeout:           durationpb.New(features.GatewayInspectionTimeout),
 		ContinueOnListenerFiltersTimeout: false,
 	}
-	if !b.legacyGateway {
+	if features.GatewayNetworkLimits && !b.legacyGateway {
 		for _, listener := range []*listenerv3.Listener{mainInternal, mainForward} {
 			// The guard keeps the 1s inspection deadline but excludes CONNECT pacing waits.
 			listener.ListenerFiltersTimeout = durationpb.New(0)
@@ -436,19 +436,16 @@ func (b *resourceBuilder) buildConnectHCM(config effectiveConfig) (*hcmv3.HttpCo
 		}
 		filters = append(filters, filter)
 	}
-	if concurrency := gateway.GetConnectConcurrencyLimit(); !b.legacyGateway || concurrency != nil {
-		filter, err := b.concurrencyFilter(config.gatewayIdentity, concurrency)
+	if features.GatewayNetworkLimits && !b.legacyGateway {
+		concurrency, err := b.concurrencyFilter(config.gatewayIdentity, gateway.GetConnectConcurrencyLimit())
 		if err != nil {
 			return nil, err
 		}
-		filters = append(filters, filter)
-	}
-	if bandwidth := gateway.GetBandwidthLimit(); !b.legacyGateway || bandwidth != nil {
-		filter, err := b.bandwidthFilter(config.gatewayIdentity, bandwidth)
+		bandwidth, err := b.bandwidthFilter(config.gatewayIdentity, gateway.GetBandwidthLimit())
 		if err != nil {
 			return nil, err
 		}
-		filters = append(filters, filter)
+		filters = append(filters, concurrency, bandwidth)
 	}
 	filters = append(
 		filters,

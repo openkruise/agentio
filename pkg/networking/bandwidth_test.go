@@ -24,6 +24,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
+	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
@@ -49,8 +50,8 @@ func TestBandwidthOnlyShapesTCPConnect(t *testing.T) {
 		func() *listenerv3.Listener { return new(listenerv3.Listener) },
 	)
 	hcm := findHCM(t, listeners[ConnectTerminate])
-	if !hasHTTPFilter(hcm, bandwidthFilterName) {
-		t.Fatal("TCP CONNECT has no bandwidth filter")
+	if hasHTTPFilter(hcm, bandwidthFilterName) != features.GatewayNetworkLimits {
+		t.Fatalf("unexpected CONNECT filters: %v", hcm.HttpFilters)
 	}
 	routes := messagesOf(t, resources, model.RouteType, func() *routev3.RouteConfiguration {
 		return new(routev3.RouteConfiguration)
@@ -70,8 +71,8 @@ func TestBandwidthOnlyShapesTCPConnect(t *testing.T) {
 		t.Fatal("bandwidth shaping changed retries on the separate inner HTTP chain")
 	}
 	inputs.LegacyGateway = true
-	if _, err := Build(inputs); err == nil {
-		t.Fatal("legacy gateway accepted unsupported bandwidth module")
+	if _, err := Build(inputs); (err != nil) != features.GatewayNetworkLimits {
+		t.Fatalf("unexpected legacy gateway build result: %v", err)
 	}
 	inputs.LegacyGateway = false
 	inputs.Gateway.Config.BandwidthLimit = nil
@@ -88,7 +89,8 @@ func TestBandwidthOnlyShapesTCPConnect(t *testing.T) {
 	if !proto.Equal(hcm, findHCM(t, listeners[ConnectTerminate])) {
 		t.Fatal("policy removal changed the listener")
 	}
-	if modulePolicy(networkLimitExtension(t, resources, bandwidthFilterName)).Fields["enabled"].GetBoolValue() {
+	if features.GatewayNetworkLimits &&
+		modulePolicy(networkLimitExtension(t, resources, bandwidthFilterName)).Fields["enabled"].GetBoolValue() {
 		t.Fatal("removed policy still enabled")
 	}
 }
@@ -153,15 +155,18 @@ func TestNetworkLimitsRouteGates(t *testing.T) {
 						}
 					}
 				}
-				if !found ||
+				if found != features.GatewayNetworkLimits {
+					t.Fatalf("%s filter present = %v", name, found)
+				}
+				if found &&
 					modulePolicy(networkLimitExtension(t, resources, name)).Fields["enabled"].GetBoolValue() != enabled {
-					t.Fatalf("%s slot/policy disagrees with setting", name)
+					t.Fatalf("%s policy disagrees with setting", name)
 				}
 				for _, routeConfig := range routes {
 					for _, host := range routeConfig.VirtualHosts {
 						for _, route := range host.Routes {
 							config := route.TypedPerFilterConfig[name]
-							want := enabled && routeConfig.Name == ConnectTerminate &&
+							want := found && enabled && routeConfig.Name == ConnectTerminate &&
 								route.GetRoute().GetCluster() == MainInternal
 							if (config != nil) != want {
 								t.Fatalf(

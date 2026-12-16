@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/openkruise/agentio/internal/testutil"
+	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/networking"
 )
@@ -119,8 +120,8 @@ func TestBandwidthConfigWatchAndGeneratedListener(t *testing.T) {
 				}
 			}
 		}
-		if !found {
-			t.Fatal("bandwidth filter missing from generated CONNECT listener")
+		if found != features.GatewayNetworkLimits {
+			t.Fatalf("bandwidth filter present in generated CONNECT listener = %v", found)
 		}
 	}
 }

@@ -26,7 +26,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -49,7 +48,6 @@ import (
 	mdns "github.com/miekg/dns"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
 	"istio.io/istio/pkg/test"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
@@ -558,9 +556,6 @@ func endpointServiceEntryConfig(
 
 	ecds := bodyProcessingFile(t)
 	for _, l := range listeners {
-		l.ListenerFilters = slices.DeleteFunc(l.ListenerFilters, func(f *listener.ListenerFilter) bool {
-			return proto.Equal(f, inspectionDeadlineFilter)
-		})
 		for _, chain := range l.FilterChains {
 			for _, f := range chain.Filters {
 				if f.Name == "agentio.tcp_policy" {

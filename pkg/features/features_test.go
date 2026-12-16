@@ -159,6 +159,21 @@ func TestValidateNetworkingWithTrustPackage(t *testing.T) {
 	}
 }
 
+func TestGatewayInspectionTimeoutValidation(t *testing.T) {
+	setValidFeatures(t)
+	for _, d := range []time.Duration{-time.Second, 0, time.Microsecond} {
+		test.SetForTest(t, &GatewayInspectionTimeout, d)
+		if err := validateNetworking(); err == nil ||
+			!strings.Contains(err.Error(), "AGENTIO_GATEWAY_INSPECTION_TIMEOUT") {
+			t.Errorf("inspection timeout %s: %v", d, err)
+		}
+	}
+	test.SetForTest(t, &GatewayInspectionTimeout, 1500*time.Millisecond)
+	if err := validateNetworking(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestGatewayProxyTCPUserTimeoutValidation(t *testing.T) {
 	setValidFeatures(t)
 	test.SetForTest(t, &GatewayProxyTCPUserTimeout, time.Duration(0))
@@ -246,6 +261,7 @@ func setValidFeatures(t *testing.T) {
 	test.SetForTest(t, &ClientQueueSize, 1)
 	test.SetForTest(t, &MaxServerConnectionAge, 30*time.Minute)
 	test.SetForTest(t, &GatewayConnectTimeout, time.Second)
+	test.SetForTest(t, &GatewayInspectionTimeout, 5*time.Second)
 	test.SetForTest(t, &ClientTrustPackagePath, "/packages/ca.json")
 	test.SetForTest(t, &CARootLifetime, 10*time.Hour)
 	test.SetForTest(t, &CARenewBefore, 3*time.Hour)

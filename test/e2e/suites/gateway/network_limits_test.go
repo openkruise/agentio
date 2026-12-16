@@ -18,7 +18,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -92,9 +91,14 @@ data:
 		if err != nil {
 			return err
 		}
-		for _, needle := range []string{"libenvoy_agentio_network_limits.so", "envoy_agentio_connect_concurrency", "envoy_agentio_bandwidth", "envoy.filters.http.local_ratelimit", fmt.Sprintf(`"max_concurrent_streams":%d`, concurrency), fmt.Sprintf(`"download_bytes_per_second":"%d"`, bandwidth)} {
+		for _, needle := range []string{"envoy.filters.http.local_ratelimit", `"max_tokens":1000`} {
 			if !strings.Contains(string(compact), needle) {
-				return fmt.Errorf("network limit config missing %s", needle)
+				return fmt.Errorf("CONNECT rate limit missing %s", needle)
+			}
+		}
+		for _, name := range []string{"envoy_agentio_network_limits", "agentio.bandwidth", "agentio.connect_concurrency"} {
+			if strings.Contains(dump, name) {
+				return fmt.Errorf("unexpected network limits configuration %q", name)
 			}
 		}
 		return nil
@@ -179,29 +183,10 @@ func TestSandboxNetworkConcurrency(t *testing.T) {
 		}
 		return nil
 	})
-	if _, _, err = externalCurl(ctx, "-f", "--max-time", "5", "http://"+target+"/"); err == nil {
-		t.Fatal("second connection from the same workload was admitted")
+	// The configured one-stream cap must not block a second tunnel.
+	if _, _, err = externalCurl(ctx, "-f", "--max-time", "5", "http://"+target+"/"); err != nil {
+		t.Fatalf("concurrent CONNECT failed: %v", err)
 	}
-	harness.RetryAssertion(t, 5*time.Second, 100*time.Millisecond, func() error {
-		lines := int64(50)
-		logs, err := logsFirstReadyPod(
-			ctx,
-			environment,
-			resolvedAgentioConfig.Namespace,
-			harness.GatewayPodSelector,
-			"agentio-proxy",
-			&lines,
-		)
-		if err != nil {
-			return err
-		}
-		if !strings.Contains(logs, `"response_code_details":"concurrency_limit_exceeded"`) {
-			return fmt.Errorf("gateway has not logged concurrency_limit_exceeded")
-		}
-		return nil
-	})
-
-	// The second workload has a separate descriptor even in the same namespace.
 	stdout, stderr, err := trafficFixture.Server.Exec(
 		ctx,
 		[]string{"curl", "-fsS", "--max-time", "5", "-o", "/dev/null", "-w", "%{http_code}", "http://" + target + "/"},
@@ -211,13 +196,13 @@ func TestSandboxNetworkConcurrency(t *testing.T) {
 	}
 	applyNetworkLimits(t, environment, scope, 2, 16*1024*1024)
 	if _, _, err = externalCurl(ctx, "-f", "--max-time", "5", "http://"+target+"/"); err != nil {
-		t.Fatalf("raised concurrency limit not applied: %v", err)
+		t.Fatalf("CONNECT failed after updating concurrency settings: %v", err)
 	}
 	if err = <-done; err != nil {
 		t.Fatalf("existing stream interrupted by update: %v", err)
 	}
 	if _, _, err = externalCurl(ctx, "-f", "--max-time", "5", "http://"+target+"/"); err != nil {
-		t.Fatalf("completed stream did not release admission: %v", err)
+		t.Fatalf("CONNECT failed after the first stream finished: %v", err)
 	}
 	current, err := firstReadyPod(ctx, environment, resolvedAgentioConfig.Namespace, harness.GatewayPodSelector)
 	if err != nil {
@@ -232,50 +217,33 @@ func TestSandboxNetworkBandwidth(t *testing.T) {
 	environment, scope := rig.BeginScenario(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	applyNetworkLimits(t, environment, scope, 8, 8192)
+	applyNetworkLimits(t, environment, scope, 8, 1)
 	waitForNetworkLimitsDrain(t, ctx, environment)
 	target := trafficFixture.AnotherServer.Address()
-	// Echo includes the URI in its response. Two fresh tunnels must pay shared
-	// byte debt even when each individual response fits in the initial batch.
+	// A one-byte-per-second budget would stall these transfers.
 	uri := "/?payload=" + strings.Repeat("x", 16*1024)
-	measure := func(scheme string) float64 {
+	transfer := func(scheme string) {
 		t.Helper()
-		total := 0.0
 		for range 2 {
 			stdout, stderr, err := externalCurl(
 				ctx,
 				"-fk",
 				"--http1.1",
 				"--max-time",
-				"30",
+				"5",
 				"-o",
 				"/dev/null",
 				"-w",
-				"%{http_code} %{time_total}",
+				"%{http_code}",
 				scheme+"://"+target+uri,
 			)
-			if err != nil {
-				t.Fatalf("%s transfer: %v: %s", scheme, err, stderr)
+			if err != nil || stdout != "200" {
+				t.Fatalf("%s transfer: %s %s %v", scheme, stdout, stderr, err)
 			}
-			fields := strings.Fields(stdout)
-			if len(fields) != 2 || fields[0] != "200" {
-				t.Fatalf("curl result: %q", stdout)
-			}
-			elapsed, err := strconv.ParseFloat(fields[1], 64)
-			if err != nil {
-				t.Fatal(err)
-			}
-			total += elapsed
-		}
-		return total
-	}
-	for _, scheme := range []string{"http", "https"} {
-		if elapsed := measure(scheme); elapsed < 1.5 {
-			t.Fatalf("%s bypassed shared bandwidth budget: %gs", scheme, elapsed)
 		}
 	}
+	transfer("http")
+	transfer("https")
 	applyNetworkLimits(t, environment, scope, 8, 16*1024*1024)
-	if elapsed := measure("http"); elapsed >= 1.5 {
-		t.Fatalf("updated bandwidth rate not applied: %gs", elapsed)
-	}
+	transfer("http")
 }

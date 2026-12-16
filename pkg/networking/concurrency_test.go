@@ -25,6 +25,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
+	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
@@ -50,6 +51,13 @@ func TestConcurrencyIndependentTCPAdmission(t *testing.T) {
 		func() *listenerv3.Listener { return new(listenerv3.Listener) },
 	)
 	hcm := findHCM(t, listeners[ConnectTerminate])
+	if !features.GatewayNetworkLimits {
+		if hasHTTPFilter(hcm, concurrencyFilterName) || hasHTTPFilter(hcm, bandwidthFilterName) ||
+			!hasHTTPFilter(hcm, "envoy.filters.http.local_ratelimit") {
+			t.Fatalf("unexpected CONNECT filters: %v", hcm.HttpFilters)
+		}
+		return
+	}
 	found := false
 	for i, filter := range hcm.HttpFilters {
 		if filter.Name != concurrencyFilterName {
