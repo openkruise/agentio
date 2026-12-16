@@ -175,14 +175,6 @@ impl BodyFilter for Capture {
         BodyInterest {
             events: !self.template.body.is_empty() || !self.template.status.is_empty(),
             decoded_bytes: !self.template.decoded_bytes.is_empty(),
-            output_message_bytes: self
-                .template
-                .body
-                .iter()
-                .filter(|group| group.fields.output_messages)
-                .map(|group| group.limit)
-                .max()
-                .unwrap_or(0),
         }
     }
 

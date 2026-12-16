@@ -128,9 +128,6 @@ impl DirectionStream {
             let needs = filter.interest();
             interest.decoded_bytes |= needs.decoded_bytes;
             interest.events |= needs.events;
-            interest.output_message_bytes = interest
-                .output_message_bytes
-                .max(needs.output_message_bytes);
         }
         let gzip = matches!(direction, ParserDirection::Request(_))
             && encoding.trim().eq_ignore_ascii_case("gzip");
@@ -138,14 +135,10 @@ impl DirectionStream {
         let input = if interest.events {
             let media = media.parse::<mime::Mime>().ok();
             match format {
-                Format::Llm(protocol) => llm::Parser::new(
-                    protocol,
-                    direction,
-                    media.as_ref(),
-                    encoding,
-                    interest.output_message_bytes,
-                )
-                .map_or_else(Input::Failed, Input::Llm),
+                Format::Llm(protocol) => {
+                    llm::Parser::new(protocol, direction, media.as_ref(), encoding)
+                        .map_or_else(Input::Failed, Input::Llm)
+                }
                 _ => Input::Http(HttpCapture::new(
                     format,
                     limit,

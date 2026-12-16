@@ -50,7 +50,6 @@ impl Parser {
         direction: ParserDirection,
         media: Option<&mime::Mime>,
         encoding: &str,
-        output_message_bytes: usize,
     ) -> Result<Self, BodyError> {
         if !encoding.is_empty() && !encoding.eq_ignore_ascii_case("identity") {
             return Err(BodyError::UnsupportedEncoding);
@@ -86,7 +85,6 @@ impl Parser {
             Box::new(stream::Stream::new(
                 protocol.as_str(),
                 config.max_content_size,
-                output_message_bytes,
             )),
         ))
     }

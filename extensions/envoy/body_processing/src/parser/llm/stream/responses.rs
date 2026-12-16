@@ -158,12 +158,12 @@ impl Stream {
                     "response.output_text.delta" | "response.refusal.delta" => {
                         let part = v.get("content_index").map(index).transpose()?;
                         let text = string(&v["delta"])?;
-                        if !b.partial && b.output_message_bytes > 0 {
+                        if !b.partial {
                             item.retain_text(
                                 part.unwrap_or_default(),
                                 kind == "response.refusal.delta",
                                 text,
-                                b,
+                                &mut b.room,
                             );
                         }
                         emit(Event::TextDelta {
@@ -234,7 +234,7 @@ impl Stream {
 }
 
 impl Item {
-    fn retain_text(&mut self, part: u32, refusal: bool, text: &str, b: &mut Retention) {
+    fn retain_text(&mut self, part: u32, refusal: bool, text: &str, room: &mut usize) {
         if text.is_empty() {
             return;
         }
@@ -250,12 +250,11 @@ impl Item {
         } else {
             0
         };
-        let keep = text.floor_char_boundary(text.len().min(b.room.saturating_sub(overhead)));
+        let keep = text.floor_char_boundary(text.len().min(room.saturating_sub(overhead)));
         if keep > 0 {
-            let part = entry.or_default();
-            part.push_str(b.message_prefix(&text[..keep], part.len()));
+            entry.or_default().push_str(&text[..keep]);
             self.text_bytes += overhead + keep;
-            b.room -= overhead + keep;
+            *room -= overhead + keep;
         }
         if keep < text.len() {
             self.text_cut = Some(key);

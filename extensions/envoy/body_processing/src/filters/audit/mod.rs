@@ -1571,11 +1571,11 @@ mod tests {
         use crate::filters::BodyInterest;
         let events = BodyInterest {
             events: true,
-            ..Default::default()
+            decoded_bytes: false,
         };
         let decoded = BodyInterest {
+            events: false,
             decoded_bytes: true,
-            ..Default::default()
         };
         let wire = BodyInterest::default();
         for (fields, request, response) in [
@@ -1586,10 +1586,7 @@ mod tests {
                     "%EVENT(llm.answer)%",
                 ],
                 None,
-                Some(BodyInterest {
-                    output_message_bytes: 8192,
-                    ..events
-                }),
+                Some(events),
             ),
             (
                 vec![

@@ -80,7 +80,7 @@ impl Stream {
                 {
                     let envelope = json!({"type":"text","text":""});
                     if work.take(b, crate::parser::encoded_len(&envelope)) {
-                        json!({"type":"text","text":work.prefix(b,source["text"].as_str().unwrap(), 0)})
+                        json!({"type":"text","text":work.prefix(b,source["text"].as_str().unwrap())})
                     } else {
                         Value::Null
                     }
@@ -280,8 +280,7 @@ impl Block {
         }
         let part = string(&delta[field])?;
         let part = if expected == "text" {
-            self.work
-                .prefix(b, part, self.source[field].as_str().map_or(0, str::len))
+            self.work.prefix(b, part)
         } else if self.work.take(b, part.len()) {
             part
         } else {
