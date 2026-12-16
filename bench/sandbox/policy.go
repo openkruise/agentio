@@ -127,6 +127,7 @@ func (r *runner) policy(ctx context.Context) (any, error) {
 				probe.ExpectedBody = "sandbox-scale-denied"
 				if r.PolicyKind == "traffic" {
 					probe.ExpectedStatus = 403
+					probe.ExpectedBody = ""
 				}
 			}
 			consecutive := 0

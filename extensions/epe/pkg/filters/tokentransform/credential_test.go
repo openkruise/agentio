@@ -115,15 +115,8 @@ func TestBlockReply_DoesNotLeakInternalDetail(t *testing.T) {
 	if !ok {
 		t.Fatal("blockReply did not produce a Reply")
 	}
-	body := string(reply.Body)
-
-	for _, secret := range []string{"sts-creds", "serviceaccount", "forbidden", "cannot get resource"} {
-		if strings.Contains(body, secret) {
-			t.Errorf("deny body leaks %q to the client: %q", secret, body)
-		}
-	}
-	if body == "" {
-		t.Error("deny body is empty; the client should still get a usable reason")
+	if len(reply.Body) != 0 || reply.Details != "tokentransform_credential_unavailable" {
+		t.Errorf("unexpected deny reply: %+v", reply)
 	}
 }
 

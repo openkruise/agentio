@@ -84,6 +84,8 @@ With debug endpoints enabled, [GET/PUT `/debug/logging/default`](epe-admin-api.m
 
 Every successfully handled request-header stream submits an INFO access-log record with message `egress request handled`. It includes `requestID`, `pod`, `method`, `host`, `path`, `outcome`, and an array of [reason codes](../design/epe-audit-delivery.md#outcome-reasons) in `reasons`. Optional fields include `units`, `actions`, `skipped`, `authorization`, `responseCodeDetails`, and `error`. The logger does not sample these records. Its bounded in-memory queue may drop entries under load. Raising the log threshold above Info suppresses access-log output.
 
+EPE returns an empty body when it denies an outbound destination (`403`) or cannot complete destination authorization (`500`). To diagnose a request, check `authorization`, `reasons`, and `responseCodeDetails` in the access log. A policy can still provide a client-facing message through `block.body`.
+
 Request-body diagnostics include only the chunk length and end-of-stream flag. Credential-provider failures report status or decoding errors without the raw response body. Once request headers supply `x-request-id`, subsequent phase and transport-error logs carry the same `requestID`.
 
 Webhook rendering or transport failures produce audit-webhook log records at Info level where applicable. An HTTP response of 400 or higher increments the `http_error` metric but does not by itself create a delivery retry. Do not log or export raw bearer tokens, credentials, or request bodies. Audit templates can expose request headers, query parameters, labels, and profile inputs, so treat webhook payloads and debug output as potentially sensitive.

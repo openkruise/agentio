@@ -17,4 +17,3 @@ spec:
     actions:
       block:
         statusCode: 403
-        body: blocked by Agentio EPE

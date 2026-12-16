@@ -5,6 +5,7 @@ use crate::store::{JSON_KEY, SharedPolicy};
 use envoy_proxy_dynamic_modules_rust_sdk::{
     EnvoyHttpFilter, EnvoyHttpFilterConfig, HttpFilter, HttpFilterConfig,
     abi::envoy_dynamic_module_type_on_http_filter_request_headers_status as Status,
+    envoy_log_error,
 };
 
 use std::cell::RefCell;
@@ -32,12 +33,8 @@ impl<H: EnvoyHttpFilter> HttpFilter<H> for Filter {
         let policy = match policy {
             Ok(policy) => policy,
             Err(error) => {
-                envoy.send_response(
-                    403,
-                    &[],
-                    Some(error.as_bytes()),
-                    Some("agentio_policy_unavailable"),
-                );
+                envoy_log_error!("connection policy unavailable: {}", error);
+                envoy.send_response(403, &[], None, Some("agentio_policy_unavailable"));
                 return Status::StopIteration;
             }
         };
@@ -131,7 +128,14 @@ mod tests {
             }
             envoy
                 .expect_send_response()
-                .withf(move |status, _, _, _| *status == if present { 500 } else { 403 })
+                .withf(move |status, _, body, details| {
+                    let (code, reason) = if present {
+                        (500, "agentio_policy_state_write_failed")
+                    } else {
+                        (403, "agentio_policy_unavailable")
+                    };
+                    *status == code && *details == Some(reason) && body.is_none()
+                })
                 .times(1)
                 .return_const(());
             assert_eq!(

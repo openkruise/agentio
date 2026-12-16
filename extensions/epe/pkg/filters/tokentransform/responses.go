@@ -15,14 +15,8 @@ package tokentransform
 
 import "github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 
-// Fixed replies, including their bodies, are read-only across requests.
+// Keep failure categories in the access log and out of the response body.
 var (
-	connectUnsupportedReply = filter.Reply{
-		Status: 403,
-		Body:   []byte("tokentransform: unsupported for CONNECT"),
-	}
-	credentialUnavailableReply = filter.Reply{
-		Status: 403,
-		Body:   []byte("tokentransform: credential unavailable"),
-	}
+	connectUnsupportedReply    = filter.Reply{Status: 403, Details: "tokentransform_connect_unsupported"}
+	credentialUnavailableReply = filter.Reply{Status: 403, Details: "tokentransform_credential_unavailable"}
 )
