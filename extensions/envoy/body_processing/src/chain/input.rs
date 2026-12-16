@@ -30,6 +30,19 @@ struct Group {
 }
 
 impl Group {
+    fn fail(&mut self, error: BodyError) {
+        match &mut self.input {
+            Input::Failed(_) => return,
+            Input::Http(reader) => reader.fail(error),
+            _ => self.input = Input::Failed(error),
+        }
+        // Terminal errors suppress all body fields. Keep subscribers for
+        // the final status and byte counters, including any subsequent data.
+        for filter in &mut self.subscribers {
+            filter.discard_body();
+        }
+    }
+
     fn push(&mut self, bytes: &[u8], size: usize) -> Decision {
         let mut decision = Decision::Continue;
         let mut emit = |event: BodyEvent<'_>| {
@@ -46,7 +59,7 @@ impl Group {
             Input::Count | Input::Failed(_) => Ok(()),
         };
         if let Err(status) = result {
-            self.input = Input::Failed(status)
+            self.fail(status);
         }
         decision
     }
@@ -115,6 +128,9 @@ impl DirectionStream {
             let needs = filter.interest();
             interest.decoded_bytes |= needs.decoded_bytes;
             interest.events |= needs.events;
+            interest.output_message_bytes = interest
+                .output_message_bytes
+                .max(needs.output_message_bytes);
         }
         let gzip = matches!(direction, ParserDirection::Request(_))
             && encoding.trim().eq_ignore_ascii_case("gzip");
@@ -122,10 +138,14 @@ impl DirectionStream {
         let input = if interest.events {
             let media = media.parse::<mime::Mime>().ok();
             match format {
-                Format::Llm(protocol) => {
-                    llm::Parser::new(protocol, direction, media.as_ref(), encoding)
-                        .map_or_else(Input::Failed, Input::Llm)
-                }
+                Format::Llm(protocol) => llm::Parser::new(
+                    protocol,
+                    direction,
+                    media.as_ref(),
+                    encoding,
+                    interest.output_message_bytes,
+                )
+                .map_or_else(Input::Failed, Input::Llm),
                 _ => Input::Http(HttpCapture::new(
                     format,
                     limit,
@@ -174,11 +194,7 @@ impl DirectionStream {
     fn fail(&mut self, e: BodyError) {
         self.count_inflated = false;
         if let Some(g) = &mut self.group {
-            match &mut g.input {
-                Input::Failed(_) => {}
-                Input::Http(d) => d.fail(e),
-                _ => g.input = Input::Failed(e),
-            }
+            g.fail(e);
         }
     }
     pub fn push(&mut self, chunk: &[u8]) -> Decision {

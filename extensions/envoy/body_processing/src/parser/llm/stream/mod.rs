@@ -97,12 +97,22 @@ struct Retention {
     tools: crate::parser::llm::tool_summary::ToolSummary,
     limit: usize,
     room: usize,
+    // Answer and retained-text projections already consume the full deltas.
+    // Only structured messages need a second copy while the item is open.
+    output_message_bytes: usize,
     chat_assistant: bool,
     truncated: bool,
     partial: bool,
     items: usize,
 }
 impl Retention {
+    // Apply the field limit to each text part separately. Earlier parts can
+    // arrive later, and the audit projects them in output order.
+    fn message_prefix<'a>(&self, text: &'a str, retained: usize) -> &'a str {
+        let room = self.output_message_bytes.saturating_sub(retained);
+        &text[..text.floor_char_boundary(room)]
+    }
+
     fn response_id(&mut self, id: &Value) {
         if self.response_id.is_none()
             && let Some(id) = id.as_str()
@@ -142,7 +152,7 @@ impl OpenContent {
         true
     }
 
-    fn prefix<'a>(&mut self, b: &mut Retention, text: &'a str) -> &'a str {
+    fn prefix<'a>(&mut self, b: &mut Retention, text: &'a str, retained: usize) -> &'a str {
         let n = text.floor_char_boundary(text.len().min(b.room));
         if !self.take(b, n) {
             return "";
@@ -151,7 +161,9 @@ impl OpenContent {
             self.clipped = true;
             b.truncated = true;
         }
-        &text[..n]
+        // Preserve the parser's existing accounting and validation even if
+        // no subscriber needs the full text in the reconstructed message.
+        b.message_prefix(&text[..n], retained)
     }
 
     fn release(&mut self, b: &mut Retention) {
@@ -172,7 +184,7 @@ enum Trailers {
 }
 
 impl Stream {
-    pub fn new(format: &str, room: usize) -> Self {
+    pub fn new(format: &str, room: usize, output_message_bytes: usize) -> Self {
         let provider = match format {
             CHAT => Provider::Chat(Default::default()),
             ANTHROPIC => Provider::Anthropic(Default::default()),
@@ -185,6 +197,7 @@ impl Stream {
                 Retention {
                     limit: room,
                     room,
+                    output_message_bytes,
                     chat_assistant: true,
                     response_id: None,
                     tools: crate::parser::llm::tool_summary::ToolSummary::new(room),
@@ -307,9 +320,43 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn message_prefix_does_not_clip_the_text_deltas() {
+        for (limit, expected) in [
+            (0, json!([])),
+            (5, json!([{"type":"text","text":"你"}])),
+            (64, json!([{"type":"text","text":"你好"}])),
+        ] {
+            let mut stream = Stream::new(CHAT, 1024, limit);
+            let mut deltas = String::new();
+            let mut saved = None;
+            for (text, finish) in [("你", None), ("好", Some("stop"))] {
+                let value = json!({"model":"m","choices":[{"index":0,"delta":{"content":text},"finish_reason":finish}]});
+                stream
+                    .event(
+                        sse::Event {
+                            kind: "",
+                            value: &value,
+                            done: false,
+                        },
+                        &mut |event| match event {
+                            Event::TextDelta { text, .. } => deltas.push_str(text),
+                            Event::OutputItem {
+                                value: Some(item), ..
+                            } => saved = Some(item["content"].clone()),
+                            _ => {}
+                        },
+                    )
+                    .unwrap();
+            }
+            assert_eq!(deltas, "你好");
+            assert_eq!(saved, Some(expected));
+        }
+    }
+
+    #[test]
     fn open_sse_items_share_room_and_sealed_items_release_it() {
         for protocol in [CHAT, ANTHROPIC] {
-            let mut stream = Stream::new(protocol, 1024);
+            let mut stream = Stream::new(protocol, 1024, usize::MAX);
             let mut sealed = Vec::new();
             let mut push = |kind: &str, frame: Value| {
                 stream

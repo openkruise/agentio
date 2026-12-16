@@ -41,6 +41,7 @@ pub(crate) struct BodyEnd {
 pub(crate) struct BodyInterest {
     pub events: bool,
     pub decoded_bytes: bool,
+    pub output_message_bytes: usize,
 }
 
 pub(crate) trait BodyFilter {
@@ -48,8 +49,10 @@ pub(crate) trait BodyFilter {
         BodyInterest {
             events: true,
             decoded_bytes: false,
+            output_message_bytes: usize::MAX,
         }
     }
+    fn discard_body(&mut self);
     fn on_event(&mut self, event: &BodyEvent<'_>, bytes_seen: usize) -> Decision;
     fn on_end(self: Box<Self>, end: &BodyEnd, output: &mut FilterOutput) -> Decision;
 }

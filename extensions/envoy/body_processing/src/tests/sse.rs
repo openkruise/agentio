@@ -63,6 +63,10 @@ struct Probe {
 }
 
 impl BodyFilter for Probe {
+    fn discard_body(&mut self) {
+        self.seen.borrow_mut().push((self.index, json!("discard")));
+    }
+
     fn on_event(&mut self, event: &BodyEvent<'_>, _: usize) -> Decision {
         let BodyEvent::Llm(crate::parser::llm::Event::Response(event)) = event else {
             panic!("unexpected request event")
@@ -90,6 +94,29 @@ impl BodyFilter for Probe {
         self.seen.borrow_mut().push((self.index, json!("end")));
         Decision::Continue
     }
+}
+
+#[test]
+fn malformed_frame_discards_captures_before_http_end() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let mut stream = DirectionStream::new(
+        ParserDirection::Response(Default::default()),
+        Format::Llm(Protocol::OpenaiChatCompletions),
+        "text/event-stream",
+        "",
+        vec![Box::new(Probe {
+            index: 0,
+            seen: seen.clone(),
+        })],
+    );
+    let delta = json!({"model":"m","choices":[{"index":0,"delta":{"content":"ok"}}]});
+    stream.push(format!("data: {delta}\n\n").as_bytes());
+    assert!(!seen.borrow().is_empty());
+    seen.borrow_mut().clear();
+    stream.push(b"data: {broken}\n\n");
+    assert!(stream.counts_bytes_only());
+    stream.push(b"data: [DONE]\n\n");
+    assert_eq!(*seen.borrow(), [(0, json!("discard"))]);
 }
 
 #[test]

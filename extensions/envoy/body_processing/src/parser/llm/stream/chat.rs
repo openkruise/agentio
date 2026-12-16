@@ -157,7 +157,7 @@ impl Stream {
                         part: Some(u32::from(k == "refusal")),
                         text: part,
                     });
-                    let prefix = c.work.prefix(b, part);
+                    let prefix = c.work.prefix(b, part, dst.len());
                     dst.push_str(prefix);
                     c.text_clipped |= k == "content" && prefix.len() < part.len();
                 }

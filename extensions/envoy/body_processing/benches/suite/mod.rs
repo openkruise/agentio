@@ -28,8 +28,14 @@ struct Replay<'a> {
 
 impl Replay<'_> {
     fn parse(&self, mut on_event: impl FnMut(llm::Event<'_>)) -> llm::Outcome {
-        let mut parser =
-            llm::Parser::new(self.protocol, self.direction, Some(&self.media), "").unwrap();
+        let mut parser = llm::Parser::new(
+            self.protocol,
+            self.direction,
+            Some(&self.media),
+            "",
+            usize::MAX,
+        )
+        .unwrap();
         for chunk in &self.chunks {
             parser.push(chunk, &mut on_event).unwrap();
         }
