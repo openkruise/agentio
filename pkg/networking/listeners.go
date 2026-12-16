@@ -369,7 +369,8 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 			Name:    ProxyTLSChain,
 			Filters: []*listenerv3.Filter{b.tcpPolicyFilter(tcpProxyEndpoint), b.proxyTCPFilter(proxyTCP)},
 		})
-		listeners = append(listeners, b.proxyTunnelListener(accessLogs))
+		// HTTP logs each request sharing the tunnel. Only log flagged tunnel connections.
+		listeners = append(listeners, b.proxyTunnelListener(telemetry.WithResponseFlags(accessLogs)))
 	}
 	if len(config.gateway.GetTcpPassthrough()) > 0 {
 		listeners = append(listeners, &listenerv3.Listener{
