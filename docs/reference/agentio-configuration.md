@@ -122,11 +122,36 @@ In this example the primary `egressPolicies` list replaces the complete list gen
 | `additionalExtProcs` | `ExtProcProvider[]` | Empty | Ordered processors appended after the effective sandbox provider. Disabled when that provider is absent or explicitly disabled. |
 | `egressPolicies` | `EgressPolicy[]` | Empty | Ordered egress routing rules. The first matching policy is applied. |
 | `egressAuthorization` | `EgressAuthorization` | Built-in destination restrictions | Additional denied destination CIDRs for all native Envoy egress gateways, independently of EPE. |
+| [`protectedBackends`](#protected-backends) | `ProtectedBackend[]` | Helm-managed Services | Deny all TCP ports on selected Service ClusterIPs and backend addresses through a shared xDS SecurityProfile. |
 | `sandboxIgnoredLabels` | `string[]` | Built-in list | Label names or path-style patterns removed from Sandbox workload metadata to reduce configuration size. |
 | `egressGateways` | `EgressGateway[]` | Empty | Per-gateway HTTP, TCP, TLS, external processing, and CONNECT limit settings. |
 | `trustedEPEIdentities` | `string[]` | Empty; Helm adds the managed EPE identity | Exact SPIFFE identities authorized for EPE Workload and TrafficPolicy discovery. Empty disables EPE access. |
 | `extensionProviders` | `ExtensionProvider[]` | EPE environment defaults | Named HTTP callout and credential services used by EPE. |
 | `defaultProviders` | `DefaultExtensionProviders` | EPE environment defaults | Default credential provider selection. See [extension providers](epe-configuration.md#extension-providers). |
+
+## Protected backends
+
+Set `protectedBackends` in ConfigMap `data.config` or under Helm's `agentiod.config.values`. Each entry requires `kind: Service`, `namespace`, and `name`. List each Service once. Agentiod watches the referenced Services and their EndpointSlices across namespaces, including headless Services and Services without selectors.
+
+The chart includes Agentiod, its optional policy pool and CRL Service, and managed EPE. The following example assumes managed EPE and CRL are enabled, the policy pool is disabled, and all Services use their default names.
+
+```yaml
+protectedBackends:
+  - kind: Service
+    namespace: agentio-system
+    name: agentiod
+  - kind: Service
+    namespace: agentio-system
+    name: agentiod-crl
+    allowPorts: [80]
+  - kind: Service
+    namespace: agentio-system
+    name: agentio-epe
+```
+
+**An explicit list replaces the entire inherited list.** Include the managed Services you want to keep when adding another backend. Setting `protectedBackends: []` clears all rules in the shared system profile and keeps its Workload binding.
+
+The optional `allowPorts` list grants access to declared TCP Service ports on ClusterIPs only. These exceptions take precedence over user policies. The shared profile denies every TCP port on backend IPs, including ports the Service does not expose. See [evaluation order and scope](security-profile.md#built-in-protection-for-managed-services).
 
 ## Egress authorization
 
@@ -141,9 +166,7 @@ egressAuthorization:
 
 This applies to all native gateways, including gateways with EPE disabled. TCP and HTTP forwarding check the destination selected for the actual upstream connection, including ServiceEntry and EPE-selected targets. The outer TCP CONNECT tunnel does not reject its original destination before target selection; an allowed final target can differ from the original address. A matching `tcpPassthrough` entry or an EPE allow decision cannot override a denial of the final target. Application-level CONNECT checks the actual proxy address in the Rust HTTP module: plaintext uses the original address, and HTTPS resolves the outer SNI unless a ServiceEntry endpoint is fixed. Both forward through `ORIGINAL_DST`. Destinations reached by the external proxy are outside this check. Internal connections to Porter, EPE, and the control plane are excluded.
 
-Loopback (`127.0.0.0/8`, `::1/128`), unspecified (`0.0.0.0/32`, `::/128`), and link-local (`169.254.0.0/16`, `fe80::/10`) destinations are always denied, including equivalent IPv4-mapped IPv6 addresses. This also applies to original TCP traffic that does not use DNS. The Alibaba Cloud metadata address `100.100.100.200` requires an explicit entry, as shown above.
-
-When `sandboxExtProc.serviceRef` is set, `agentiod` automatically denies forwarding to every ClusterIP and backend IP of that Service on all ports. Managed EPE sets this reference through Helm. The restriction follows Service and EndpointSlice changes, including headless Services and endpoints that are starting or draining. It applies even when a gateway overrides or disables EPE or sets `failureModeAllow`. A DNS-only `sandboxExtProc.service` supplies no Kubernetes addresses for this rule. Traffic that goes directly to EPE without passing through the gateway is outside its scope.
+Loopback (`127.0.0.0/8`, `::1/128`), unspecified (`0.0.0.0/32`, `::/128`), and link-local (`169.254.0.0/16`, `fe80::/10`) destinations are always denied, including equivalent IPv4-mapped IPv6 addresses. This also applies to original TCP traffic that does not use DNS. Private service networks remain allowed unless listed. The Alibaba Cloud metadata address `100.100.100.200` requires an explicit entry, as shown above.
 
 Entries must be IPv4 or IPv6 CIDRs; use `/32` or `/128` for one address. Hostnames, bare IPs, scoped IPv6 addresses, and IPv4-mapped IPv6 CIDRs are invalid. An omitted or null block inherits the lower layer; a supplied block replaces inherited user entries. `egressAuthorization: {deniedCIDRs: []}` clears user entries while retaining built-ins. Invalid updates retain the last valid AgentioConfig.
 

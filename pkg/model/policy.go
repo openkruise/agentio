@@ -91,6 +91,12 @@ func (p TrafficPolicy) Equals(other TrafficPolicy) bool {
 		reflect.DeepEqual(p.Spec, other.Spec)
 }
 
+// SystemSecurityProfileName uses a colon to avoid collisions with Kubernetes object names.
+const SystemSecurityProfileName = "agentio:system-services"
+
+// SystemSecurityProfileKey identifies the built-in TCP profile in Workload bindings.
+const SystemSecurityProfileKey = "global/" + SystemSecurityProfileName
+
 type SecurityProfile struct {
 	UID          string
 	Name         string

@@ -186,6 +186,7 @@ func TestSecurityProfileBindingsLifecycle(t *testing.T) {
 	key := model.ResourceKey{TypeURL: model.AddressType, Name: workload.UID}
 	await := func(want ...string) string {
 		t.Helper()
+		want = append([]string{model.SystemSecurityProfileKey}, want...)
 		var hash string
 		testutil.Eventually(t, func() bool {
 			refs, current := securityReferencesAt(t, fixture.compiler, key)
@@ -304,7 +305,10 @@ func TestSandboxSecurityProfileInline(t *testing.T) {
 			fixture.compiler,
 			model.ResourceKey{TypeURL: model.AddressType, Name: workload.UID},
 		)
-		return refs != nil && slices.Equal(policyReferenceNames(refs.Resources), []string{shared.ResourceName()})
+		return slices.Equal(
+			policyReferenceNames(refs.GetResources()),
+			[]string{model.SystemSecurityProfileKey, shared.ResourceName()},
+		)
 	}, "host carries only shared bindings")
 	sandbox.Attester = &model.Attester{WorkloadUID: "new-host"}
 	fixture.sandboxes.ConditionalUpdateObject(sandbox)
@@ -318,21 +322,6 @@ func TestSandboxSecurityProfileInline(t *testing.T) {
 	fixture.sandboxes.DeleteObject(sandbox.UID)
 	testutil.Eventually(t, func() bool { return manifestAt(t, fixture.compiler, sandbox.UID) == nil },
 		"Sandbox deletion")
-}
-
-func TestSecurityProfileBindingsPublishEmptyReferences(t *testing.T) {
-	fixture := newIncrementalFixture(t)
-	workload := testWorkload("demo", "client", "10.1.0.1")
-	fixture.workloads.ConditionalUpdateObject(workload)
-	waitSynced(t, fixture.compiler)
-	testutil.Eventually(t, func() bool {
-		refs, hash := securityReferencesAt(
-			t,
-			fixture.compiler,
-			model.ResourceKey{TypeURL: model.AddressType, Name: workload.UID},
-		)
-		return hash != "" && refs != nil && len(refs.Resources) == 0
-	}, "explicit empty SecurityProfile binding")
 }
 
 func TestSecurityProfileBindingDrivesSNIProjection(t *testing.T) {
@@ -366,6 +355,7 @@ func TestSecurityProfileBindingDrivesSNIProjection(t *testing.T) {
 	waitSynced(t, fixture.compiler)
 	await := func(workload model.Workload, names, hosts []string) {
 		t.Helper()
+		names = append([]string{model.SystemSecurityProfileKey}, names...)
 		testutil.Eventually(t, func() bool {
 			if !slices.Equal(
 				fixture.compiler.PolicyNames(workload.UID, model.PolicyKindSecurityProfile),

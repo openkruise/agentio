@@ -16,6 +16,9 @@ package kubernetes
 
 import (
 	"fmt"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/pkg/model"
@@ -51,8 +54,32 @@ func defaultAgentioConfiguration() *configv1.AgentioConfig {
 	}
 }
 
+func validateProtectedBackends(backends []*configv1.ProtectedBackend) error {
+	seen := make(map[string]bool, len(backends))
+	for i, backend := range backends {
+		if backend.GetKind() != "Service" {
+			return fmt.Errorf("protectedBackends[%d].kind: expected Service, got %q", i, backend.GetKind())
+		}
+		if errs := validation.IsDNS1123Label(backend.Namespace); len(errs) > 0 {
+			return fmt.Errorf("protectedBackends[%d].namespace: %s", i, strings.Join(errs, "; "))
+		}
+		if errs := validation.IsDNS1123Label(backend.Name); len(errs) > 0 {
+			return fmt.Errorf("protectedBackends[%d].name: %s", i, strings.Join(errs, "; "))
+		}
+		key := backend.Namespace + "/" + backend.Name
+		if seen[key] {
+			return fmt.Errorf("protectedBackends[%d]: duplicate Service %s", i, key)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
 func validateAgentioConfig(value *configv1.AgentioConfig) error {
 	if err := value.GetEgressAuthorization().Validate(); err != nil {
+		return err
+	}
+	if err := validateProtectedBackends(value.GetProtectedBackends()); err != nil {
 		return err
 	}
 	for i, id := range value.GetTrustedEpeIdentities() {

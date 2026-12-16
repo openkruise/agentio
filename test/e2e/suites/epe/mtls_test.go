@@ -631,6 +631,7 @@ spec:
     - -ca-address=agentiod.{{ .Namespace }}.svc:15012
     - -tls-spiffe-id=spiffe://cluster.local/ns/{{ .Namespace }}/sa/agentio-epe
     - -tls-cert-lifetime=20s
+    - --security-profile-source=xds
     - --xds-address=agentiod.{{ .Namespace }}.svc:15012
     - --xds-root-path=/var/run/secrets/agentio/root-cert.pem
     - --xds-token-path=/var/run/secrets/tokens/agentio-token

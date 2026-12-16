@@ -159,3 +159,103 @@ spec:
 	active.DeleteOrFail(t)
 	trafficFixture.Client.CallOrFail(t, request.WithCheck(check.And(check.OK(), reachedTarget)))
 }
+
+func TestEPEProtectedBackends(t *testing.T) {
+	environment, scope := beginEPEDataPathScenario(t, "protected Service EPE logs")
+	deploy := func(namespace string) echo.Instance {
+		return echo.Deploy(t, environment, echo.Config{
+			Name:      "protected-http",
+			Namespace: namespace,
+			Ports: []echo.Port{
+				{Name: "http", Protocol: echo.HTTP, ServicePort: 80, WorkloadPort: 18080},
+				{Name: "http-alt", Protocol: echo.HTTP, ServicePort: 81, WorkloadPort: 18081},
+			},
+		})
+	}
+	root := deploy(resolvedAgentioConfig.Namespace)
+	tenant := deploy(trafficFixture.Namespace.Name())
+	rootIP, tenantIP := root.ServiceIPOrFail(t), tenant.ServiceIPOrFail(t)
+	endpoint := root.WorkloadsOrFail(t)[0].Address
+	call := func(address string, port, status int) {
+		t.Helper()
+		trafficFixture.Client.CallOrFail(t, echo.CallOptions{
+			Protocol: echo.HTTP,
+			Address:  address,
+			Port:     port,
+			Count:    1,
+			Check:    check.NoErrorAndStatus(status),
+			Retry:    harness.FixedRetry(2*time.Minute, time.Second),
+		})
+	}
+	protect := func(target echo.Instance, ports string) {
+		t.Helper()
+		rig.ApplyConfig(t, scope, map[string]any{
+			"Namespace": resolvedAgentioConfig.Namespace,
+			"Target":    target,
+			"Ports":     ports,
+		}, `
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: `+harness.ConfigMapName+`
+data:
+  config: |
+    egressPolicies:
+    - gateway:
+        service: egress-gateway.{{ .Namespace }}.svc.cluster.local
+      policy: GATEWAY
+    protectedBackends:
+    - kind: Service
+      namespace: {{ .Target.Namespace }}
+      name: {{ .Target.Name }}
+      allowPorts: {{ .Ports }}
+`)
+	}
+
+	call(rootIP, 80, 200)
+	call(rootIP, 81, 200)
+	call(endpoint, 18080, 200)
+	// Only the configured namespace/name is protected, even for same-name Services.
+	protect(root, "[]")
+	call(rootIP, 80, 403)
+	call(rootIP, 81, 403)
+	call(endpoint, 18080, 403)
+	call(tenantIP, 81, 200)
+
+	protect(root, "[80]")
+	call(rootIP, 80, 200)
+	call(rootIP, 81, 403)
+	call(endpoint, 18080, 403)
+
+	deny := e2econfig.New(scope).Eval(trafficFixture.Namespace.Name(), trafficFixture.Client.Name(), `
+apiVersion: agents.kruise.io/v1alpha1
+kind: SecurityProfile
+metadata:
+  name: protected-deny-all
+spec:
+  priority: 0
+  selector:
+    matchLabels: {app: "{{ . }}"}
+  tcpRules:
+  - name: deny-all
+    action: Deny
+    match:
+    - cidrs: ["0.0.0.0/0", "::/0"]
+`)
+	deny.ApplyOrFail(t, kube.CreateOnly)
+	// Wait for the user policy on an independent target before checking precedence.
+	call(trafficFixture.Server.ServiceIPOrFail(t), 80, 403)
+	call(tenantIP, 80, 403)
+	call(rootIP, 80, 200)
+	deny.DeleteOrFail(t)
+	call(tenantIP, 80, 200)
+
+	// A targetPort is not a declared Service port. Reject the entire exception list.
+	protect(root, "[80, 18080]")
+	call(rootIP, 80, 403)
+	protect(tenant, "[80]")
+	call(tenantIP, 81, 403)
+	call(tenantIP, 80, 200)
+	call(rootIP, 80, 200)
+	call(endpoint, 18080, 200)
+}

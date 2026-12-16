@@ -21,11 +21,8 @@ The native `agentio-egress` gateway checks actual upstream destinations using `A
 | Loopback | `127.0.0.0/8`, `::1/128` |
 | Unspecified | `0.0.0.0/32`, `::/128` |
 | Link-local | `169.254.0.0/16`, `fe80::/10` |
-| Global `sandboxExtProc.serviceRef` | Each Service ClusterIP and backend IP as `/32` or `/128` |
 
-Equivalent IPv4-mapped IPv6 addresses are also filtered. Other private service addresses and Alibaba Cloud metadata at `100.100.100.200` remain allowed by this default.
-
-The compiler combines cluster-derived IPs from all registered sources into a sorted, deduplicated set for native gateways. Each source uses KRT to subscribe to its inputs. An IP stays denied until the last source drops it, subject to the static restrictions. The sandbox processor source tracks the global Service and its endpoints across all ports and readiness states. Only the internal EDS assignment filters endpoints by port and readiness.
+Equivalent IPv4-mapped IPv6 addresses are also filtered. Private service networks and Alibaba Cloud metadata at `100.100.100.200` remain allowed by this default.
 
 TCP CONNECT admission leaves destination authorization to the forwarding path, after target selection. One Rust library supplies TCP and HTTP entry points sharing CIDR evaluation and a process-wide DNS resolver. The TCP entry point also evaluates the selected SecurityProfile TCP rules. The HTTP entry point runs after EPE/target selection and before router; HTTP profile evaluation and interleaved TCP rules stay in EPE. Both authorize the selected numerical endpoint before forwarding, including IP literals, DNS results, ServiceEntry endpoints and EPE overrides. An explicit denied IP fails without falling back to another address; hostname resolution can select another allowed answer.
 
@@ -37,4 +34,4 @@ HTTP restrictions are RDS per-filter configuration. After Envoy accepts a route 
 
 Custom native gateway images must include the matching Rust dynamic library and HTTP per-route configuration support (the bundled Envoy 1.40.2 image does). Upgrade the gateway image and EPE before publishing the new configuration, since EPE must understand the native address-object attributes. Legacy waypoint gateways retain their existing behavior when no custom list is supplied; a custom list suppresses their resource variant because they cannot enforce it.
 
-Operators can extend these restrictions with `AgentioConfig.egressAuthorization.deniedCIDRs`. Clearing the list retains the built-in ranges and cluster-derived IPs. EPE keeps ordered SecurityProfile TCP rules and target selection. The native gateway authorizes its selected target before forwarding. A denied fixed target does not fail over.
+Only `AgentioConfig.egressAuthorization.deniedCIDRs` configures global destination restrictions. EPE keeps ordered SecurityProfile TCP rules and target selection; the native gateway authorizes its selected target before forwarding. A denied fixed target does not fail over.

@@ -69,12 +69,15 @@ func (p trafficWorkloadBinding) Equals(other trafficWorkloadBinding) bool {
 }
 
 type securityWorkloadBinding struct {
+	Name      string
 	UID       string
 	SNIPolicy *extensionsv1.SniTrafficPolicy
 }
 
+func (p securityWorkloadBinding) ResourceName() string { return p.Name }
+
 func (p securityWorkloadBinding) Equals(other securityWorkloadBinding) bool {
-	return p.UID == other.UID && proto.Equal(p.SNIPolicy, other.SNIPolicy)
+	return p.Name == other.Name && p.UID == other.UID && proto.Equal(p.SNIPolicy, other.SNIPolicy)
 }
 
 func newTrafficWorkloadBindings(
@@ -95,6 +98,21 @@ func newTrafficWorkloadBindings(
 		},
 		options("traffic-workload-bindings")...,
 	)
+}
+
+// Filter HTTP and TCP changes before KRT visits the Workloads referencing a profile.
+func newSecurityWorkloadBindings(
+	profiles krt.Collection[policy.CompiledSecurityProfile],
+	options collectionOptions,
+) krt.Collection[securityWorkloadBinding] {
+	return krt.NewCollection(profiles,
+		func(_ krt.HandlerContext, profile policy.CompiledSecurityProfile) *securityWorkloadBinding {
+			return &securityWorkloadBinding{
+				Name:      profile.Name,
+				UID:       profile.Attachment.UID,
+				SNIPolicy: policy.LegacySNIPolicy(profile.SNIPolicy),
+			}
+		}, options("security-workload-bindings")...)
 }
 
 func newWorkloadPolicies(
@@ -165,19 +183,13 @@ func compileWorkloadPolicies(
 	for _, name := range bindings.PolicyNames(model.PolicyKindSecurityProfile) {
 		reference := &extensionsv1.PolicyResourceReference{Name: name}
 		result.SecurityProfileReferences = append(result.SecurityProfileReferences, reference)
-		compiled := krt.PartialFetch(ctx, policies.securityProfiles,
-			func(p policy.CompiledSecurityProfile) securityWorkloadBinding {
-				return securityWorkloadBinding{
-					UID:       p.Attachment.UID,
-					SNIPolicy: policy.LegacySNIPolicy(p.SNIPolicy),
-				}
-			}, securityWorkloadBinding.Equals, krt.FilterKey(name))
-		if len(compiled) == 0 {
+		binding := krt.FetchOne(ctx, policies.securityBindings, krt.FilterKey(name))
+		if binding == nil {
 			policyErr = errors.Join(policyErr, fmt.Errorf("SecurityProfile %q is unavailable", name))
 			continue
 		}
-		reference.Uid = compiled[0].UID
-		result.appendSNI(compiled[0].SNIPolicy)
+		reference.Uid = binding.UID
+		result.appendSNI(binding.SNIPolicy)
 	}
 	if names := bindings.PolicyNames(model.PolicyKindEgressPolicy); len(names) > 0 {
 		compiled := krt.Fetch(ctx, policies.egressPolicies, krt.FilterKeys(append([]string(nil), names...)...))

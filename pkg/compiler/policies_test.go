@@ -943,7 +943,7 @@ func TestCompilerProjectsSandboxSNIWithoutInlineAttachment(t *testing.T) {
 	if binding == nil ||
 		!reflect.DeepEqual(
 			binding.PolicyNames(policypkg.PolicyKindSecurityProfile),
-			[]string{"namespaced/demo/pod-policy"},
+			[]string{model.SystemSecurityProfileKey, "namespaced/demo/pod-policy"},
 		) {
 		t.Fatalf("Workload policy binding = %+v", binding)
 	}

@@ -95,6 +95,9 @@ func TestChartValuesPinSuiteImagesAndBehavior(t *testing.T) {
 	if epe["mode"] != "managed" {
 		t.Fatalf("epe mode = %#v, want managed", epe["mode"])
 	}
+	if epe["securityProfileSource"] != "xds" {
+		t.Fatalf("epe securityProfileSource = %#v, want xds", epe["securityProfileSource"])
+	}
 	assertPinnedImage(t, epe["image"], "registry.example/epe", "sha256:"+strings.Repeat("f", 64))
 }
 
@@ -128,6 +131,7 @@ func TestProductionChartRendersSuiteValues(t *testing.T) {
 		`name: agentio-porter`,
 		`name: AGENTIO_GATEWAY_CONFIG`,
 		`cluster.agentio-porter`,
+		`--security-profile-source=xds`,
 		`--grpc-health-port=9003`,
 		`--tls-trusted-gateway-spiffe-ids=spiffe://cluster.local/ns/` + config.Namespace + `/sa/egress-gateway`,
 		`mode: MUTUAL`,
