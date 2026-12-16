@@ -125,7 +125,7 @@ policy. Proxy TLS uses Agentiod's public CA package and the gateway's
 | `epe.securityProfileSource` | `kubernetes` | Profile and Sandbox body source: `kubernetes` or `xds`. |
 | `agentiod.config.values` | `{}` | Add top-level `extensionProviders` and `defaultProviders` to the shared AgentioConfig base. |
 | `epe.tls.enabled` | `true` | Enables gateway-to-EPE mTLS. Managed mode also configures the EPE listener. |
-| `epe.tls.gatewaySpiffeIDs` | `[]` | Gateway identities accepted by managed EPE. An empty list derives the gateway ServiceAccount identity. A nonempty list replaces that default. |
+| `epe.tls.trustedGatewaySpiffeIDs` | `[]` | Gateway identities accepted by managed EPE. An empty list derives the gateway ServiceAccount identity. A nonempty list replaces that default. |
 | `epe.tls.certificateSource` | `{}` | Managed EPE certificate source: select `ca` or `file`. Omission or `{}` uses `agentiod` with default token and root mounts. |
 | `epe.tls.peerSpiffeIDs` | `[]` | EPE identities accepted by the gateway. Managed mode derives EPE's ServiceAccount identity; external mode requires an explicit list. |
 | `epe.extraVolumes`, `.extraVolumeMounts` | `[]` | Native Kubernetes volumes and EPE container mounts. Also available with TLS disabled. |
@@ -248,7 +248,7 @@ By default, EPE trusts the gateway ServiceAccount in the release namespace, usin
 epe:
   mode: managed
   tls:
-    gatewaySpiffeIDs:
+    trustedGatewaySpiffeIDs:
       - spiffe://cluster.local/ns/agentio-system/sa/agentio-egress
       - spiffe://cluster.local/ns/team-a/sa/egress
 ```
@@ -328,7 +328,7 @@ Managed mode derives the expected EPE identity from the configured trust domain,
 | `--tls-source` | `none` (default), `ca`, or `file`. CA and file settings cannot be mixed. |
 | `--ca-address` | CA `host:port`; defaults to `agentiod.agentio-system.svc:15012`. Helm uses `certificateSource.ca.address`, defaulting to the chart's `agentiod` address. |
 | `--tls-spiffe-id` | Required expected ServiceAccount SPIFFE identity in CA mode. `agentiod` derives the actual identity from the authenticated token. |
-| `--tls-gateway-spiffe-ids` | Comma-separated list of allowed gateway SPIFFE IDs. Required for `--tls-source=ca` and for file mode with `--tls-ca-path`. Invalid IDs and use without mTLS fail startup. Changing the list requires restarting EPE. |
+| `--tls-trusted-gateway-spiffe-ids` | Comma-separated list of trusted gateway SPIFFE IDs. Required for `--tls-source=ca` and for file mode with `--tls-ca-path`. Invalid IDs and use without mTLS fail startup. Changing the list requires restarting EPE. |
 | `--ca-token-path`, `--ca-root-path` | Projected token and trust bundle paths. Defaults: `/var/run/secrets/tokens/agentio-token` and `/var/run/secrets/agentio/root-cert.pem`. |
 | `--tls-cert-lifetime` | Requested lifetime, default `24h`, capped by `agentiod`. Renewal follows the returned certificate's actual expiry. |
 | `--tls-cert-path`, `--tls-key-path` | Require `--tls-source=file` and must be set together. They load the serving certificate and key from PEM files and enable server TLS. Material reloads after file events and a 10-second polling backstop. |

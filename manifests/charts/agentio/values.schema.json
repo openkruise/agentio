@@ -630,7 +630,7 @@
             "enabled": {
               "type": "boolean"
             },
-            "gatewaySpiffeIDs": {
+            "trustedGatewaySpiffeIDs": {
               "type": "array",
               "items": {
                 "type": "string",

@@ -36,12 +36,12 @@ type extProcTLS struct {
 }
 
 type extProcTLSOptions struct {
-	Source     string
-	CertPath   string
-	KeyPath    string
-	CAPath     string
-	GatewayIDs string
-	Workload   certsource.WorkloadOptions
+	Source                  string
+	CertPath                string
+	KeyPath                 string
+	CAPath                  string
+	TrustedGatewaySPIFFEIDs string
+	Workload                certsource.WorkloadOptions
 }
 
 // buildExtProcTLS selects one explicit certificate source. CA mode starts
@@ -74,17 +74,17 @@ func buildExtProcTLS(options extProcTLSOptions, stop <-chan struct{}) (*extProcT
 	result.Secure = options.Source != "none"
 	result.RequireClientCert = options.Source == "ca" || options.CAPath != ""
 	if !result.RequireClientCert {
-		if options.GatewayIDs != "" {
-			return nil, errors.New("--tls-gateway-spiffe-ids requires mTLS")
+		if options.TrustedGatewaySPIFFEIDs != "" {
+			return nil, errors.New("--tls-trusted-gateway-spiffe-ids requires mTLS")
 		}
 		return result, nil
 	}
-	if options.GatewayIDs == "" {
-		return nil, errors.New("mTLS requires --tls-gateway-spiffe-ids")
+	if options.TrustedGatewaySPIFFEIDs == "" {
+		return nil, errors.New("mTLS requires --tls-trusted-gateway-spiffe-ids")
 	}
-	gateways, err := certs.NewSPIFFEAllowList(strings.Split(options.GatewayIDs, ",")...)
+	gateways, err := certs.NewSPIFFEAllowList(strings.Split(options.TrustedGatewaySPIFFEIDs, ",")...)
 	if err != nil {
-		return nil, fmt.Errorf("--tls-gateway-spiffe-ids: %w", err)
+		return nil, fmt.Errorf("--tls-trusted-gateway-spiffe-ids: %w", err)
 	}
 	result.Options = []certs.Option{certs.WithPeerVerifier(gateways.VerifyPeer)}
 	return result, nil

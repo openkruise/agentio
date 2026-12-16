@@ -627,7 +627,7 @@ spec:
     args:
     - -namespace={{ .Namespace }}
     - -tls-source=ca
-    - --tls-gateway-spiffe-ids={{ .GatewayID }}
+    - --tls-trusted-gateway-spiffe-ids={{ .GatewayID }}
     - -ca-address=agentiod.{{ .Namespace }}.svc:15012
     - -tls-spiffe-id=spiffe://cluster.local/ns/{{ .Namespace }}/sa/agentio-epe
     - -tls-cert-lifetime=20s

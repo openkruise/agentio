@@ -1059,7 +1059,7 @@ func TestEPEWorkloadMTLS(t *testing.T) {
 		workload,
 		"mode: MUTUAL",
 		"peerSpiffeIDs:\n        - spiffe://cluster.local/ns/agentio-system/sa/agentio-epe",
-		"--tls-gateway-spiffe-ids=spiffe://cluster.local/ns/agentio-system/sa/agentio-egress",
+		"--tls-trusted-gateway-spiffe-ids=spiffe://cluster.local/ns/agentio-system/sa/agentio-egress",
 		"-tls-source=ca",
 		"-ca-address=agentiod.agentio-system.svc.cluster.local:15012",
 		"-tls-spiffe-id=spiffe://cluster.local/ns/agentio-system/sa/agentio-epe",
@@ -1101,7 +1101,7 @@ func TestEPEWorkloadMTLS(t *testing.T) {
 	manifest := renderAgentio(t, "-f", valuesFile, "--show-only", "templates/epe/deployment.yaml")
 	requireContains(t, manifest,
 		"-tls-source=file",
-		"--tls-gateway-spiffe-ids=spiffe://cluster.local/ns/agentio-system/sa/agentio-egress",
+		"--tls-trusted-gateway-spiffe-ids=spiffe://cluster.local/ns/agentio-system/sa/agentio-egress",
 		"-tls-cert-path=/custom/tls/cert.pem",
 		"-tls-key-path=/custom/tls/key.pem",
 		"-tls-ca-path=/custom/trust/root.pem",
@@ -1121,7 +1121,7 @@ func TestEPEWorkloadMTLS(t *testing.T) {
 	plain := renderAgentio(t, "-f", valuesFile, "--set", "epe.tls.enabled=false",
 		"--show-only", "templates/epe/deployment.yaml")
 	requireContains(t, plain, "secretName: epe-server", "mountPath: /custom/trust")
-	requireNotContains(t, plain, "-tls-source=", "-tls-cert-path=", "--tls-gateway-spiffe-ids=")
+	requireNotContains(t, plain, "-tls-source=", "-tls-cert-path=", "--tls-trusted-gateway-spiffe-ids=")
 	requireContains(
 		t,
 		plain,
@@ -1149,22 +1149,22 @@ func TestEPEWorkloadMTLS(t *testing.T) {
 func TestEPEGatewayIdentities(t *testing.T) {
 	args := []string{"--namespace", "mesh", "--set", "epe.mode=managed,global.trustDomain=example.org",
 		"--set", "egressGateway.enabled=true,egressGateway.fullnameOverride=edge"}
-	const derived = "--tls-gateway-spiffe-ids=spiffe://example.org/ns/mesh/sa/edge"
+	const derived = "--tls-trusted-gateway-spiffe-ids=spiffe://example.org/ns/mesh/sa/edge"
 	requireContains(t, renderAgentio(t, args...), derived)
 
 	manifest := renderAgentio(t, append(args, "--set-json",
-		`epe.tls.gatewaySpiffeIDs=["spiffe://example.org/ns/a/sa/one","spiffe://example.org/ns/b/sa/two"]`)...)
-	if count := strings.Count(manifest, "--tls-gateway-spiffe-ids="); count != 1 {
+		`epe.tls.trustedGatewaySpiffeIDs=["spiffe://example.org/ns/a/sa/one","spiffe://example.org/ns/b/sa/two"]`)...)
+	if count := strings.Count(manifest, "--tls-trusted-gateway-spiffe-ids="); count != 1 {
 		t.Fatalf("got %d gateway SPIFFE ID arguments, want 1", count)
 	}
 	requireContains(t, manifest,
-		"--tls-gateway-spiffe-ids=spiffe://example.org/ns/a/sa/one,spiffe://example.org/ns/b/sa/two",
+		"--tls-trusted-gateway-spiffe-ids=spiffe://example.org/ns/a/sa/one,spiffe://example.org/ns/b/sa/two",
 		"peerSpiffeIDs:\n        - spiffe://example.org/ns/mesh/sa/agentio-epe")
 	requireNotContains(t, manifest, derived)
 
 	plain := renderAgentio(t, append(args, "--set",
-		"epe.tls.enabled=false,epe.tls.gatewaySpiffeIDs={spiffe://example.org/ns/a/sa/one}")...)
-	requireNotContains(t, plain, "mode: MUTUAL", "--tls-gateway-spiffe-ids=", "-tls-source=")
+		"epe.tls.enabled=false,epe.tls.trustedGatewaySpiffeIDs={spiffe://example.org/ns/a/sa/one}")...)
+	requireNotContains(t, plain, "mode: MUTUAL", "--tls-trusted-gateway-spiffe-ids=", "-tls-source=")
 }
 
 func TestEPECustomCAPaths(t *testing.T) {

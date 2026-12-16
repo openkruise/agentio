@@ -129,7 +129,7 @@ func TestProductionChartRendersSuiteValues(t *testing.T) {
 		`name: AGENTIO_GATEWAY_CONFIG`,
 		`cluster.agentio-porter`,
 		`--grpc-health-port=9003`,
-		`--tls-gateway-spiffe-ids=spiffe://cluster.local/ns/` + config.Namespace + `/sa/egress-gateway`,
+		`--tls-trusted-gateway-spiffe-ids=spiffe://cluster.local/ns/` + config.Namespace + `/sa/egress-gateway`,
 		`mode: MUTUAL`,
 		`image: "` + config.AgentiodImage + `"`,
 		`image: "` + config.GatewayImage + `"`,
