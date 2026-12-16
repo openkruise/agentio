@@ -124,7 +124,8 @@ async fn workload_and_sandbox_share_connect_deadline() {
 fn workload_mode_skips_sandbox_on_initial_connection_and_reconnect() {
     let c = Client::new(CacheConfig::default(), Metrics::new(), false);
     for _ in 0..2 {
-        let initial = c.initial(&Node::default(), &mut Default::default());
+        let cancel = CancellationToken::new();
+        let initial = c.initial(&Node::default(), &cancel);
         assert_eq!(initial.len(), 2);
         assert!(
             initial
@@ -177,8 +178,8 @@ async fn disabled_bounds_keep_persistent_interest() {
 #[tokio::test]
 async fn coalesces_demands_and_preserves_generation() {
     let c = client(10, Duration::from_secs(60));
-    let mut sent = Default::default();
-    let initial = c.initial(&Node::default(), &mut sent);
+    let cancel = CancellationToken::new();
+    let initial = c.initial(&Node::default(), &cancel);
     assert!(
         initial
             .iter()
@@ -187,7 +188,7 @@ async fn coalesces_demands_and_preserves_generation() {
     let mut a = c.acquire(ResourceKind::Workload, "alias").unwrap();
     let mut b = c.acquire(ResourceKind::Workload, "alias").unwrap();
     assert_eq!(a.generation.id, b.generation.id);
-    let batch = c.outgoing(&mut sent);
+    let batch = c.outgoing(&cancel);
     assert_eq!(batch[0].resource_names_subscribe, ["alias"]);
     c.apply(
         ResourceKind::Workload,
@@ -210,7 +211,7 @@ async fn coalesces_demands_and_preserves_generation() {
     assert_ne!(old.generation.id, new.generation.id);
     drop(old);
     assert_eq!(c.state.lock().unwrap().types[0].entries["alias"].users, 1);
-    assert_eq!(c.outgoing(&mut sent)[0].resource_names_subscribe, ["alias"]);
+    assert_eq!(c.outgoing(&cancel)[0].resource_names_subscribe, ["alias"]);
     drop(new);
 }
 
@@ -446,8 +447,8 @@ async fn cache_lookup_metrics_count_calls_not_wakeups() {
 async fn pending_ack_is_bounded_and_receive_progress_independent() {
     let c = client(10, Duration::from_secs(60));
     let _lease = c.acquire(ResourceKind::Workload, "one").unwrap();
-    let mut sent = Default::default();
-    c.initial(&Node::default(), &mut sent);
+    let cancel = CancellationToken::new();
+    c.initial(&Node::default(), &cancel);
     // Do not poll the writer while applying a burst (transport backpressure).
     for n in 0..100 {
         c.apply(
@@ -457,7 +458,7 @@ async fn pending_ack_is_bounded_and_receive_progress_independent() {
         .unwrap();
         c.state.lock().unwrap().types[0].ack = Some((n.to_string(), None));
     }
-    let batch = c.outgoing(&mut sent);
+    let batch = c.outgoing(&cancel);
     assert_eq!(batch.len(), 1);
     assert_eq!(batch[0].response_nonce, "99");
     assert!(matches!(
@@ -617,14 +618,14 @@ async fn reconnect_discards_idle_interests_and_rediscovers_aliases() {
             assert!(state.types[0].aliases.is_empty());
         }
         assert_eq!(client.metrics.cache.get(), 0);
-        let mut sent = Default::default();
-        let initial = client.initial(&Node::default(), &mut sent);
+        let cancel = CancellationToken::new();
+        let initial = client.initial(&Node::default(), &cancel);
         assert_eq!(initial[0].resource_names_subscribe, ["*"]);
         assert_eq!(initial[0].resource_names_unsubscribe, ["*"]);
         let mut next = Box::pin(client.demand(ResourceKind::Workload, "alias", None));
         assert!(futures_util::poll!(&mut next).is_pending());
         assert_eq!(
-            client.outgoing(&mut sent)[0].resource_names_subscribe,
+            client.outgoing(&cancel)[0].resource_names_subscribe,
             ["alias"]
         );
         client
@@ -652,11 +653,14 @@ async fn reconnect_preserves_shared_waiters_and_cancellation() {
     client.reset();
     // Repeated failed reconnect attempts must preserve the same waiters too.
     client.reset();
-    let mut sent = Default::default();
-    let initial = client.initial(&Node::default(), &mut sent);
+    let cancel = CancellationToken::new();
+    let initial = client.initial(&Node::default(), &cancel);
     assert_eq!(initial[0].resource_names_subscribe, ["pending"]);
     assert_eq!(initial[1].resource_names_subscribe, ["sandbox"]);
-    assert_eq!(sent[0]["pending"], generation);
+    assert_eq!(
+        client.state.lock().unwrap().types[0].sent["pending"],
+        generation
+    );
     drop(first);
     assert_eq!(
         client.state.lock().unwrap().types[0].entries["pending"].users,
@@ -671,9 +675,64 @@ async fn reconnect_preserves_shared_waiters_and_cancellation() {
     second.await.unwrap();
     drop(sandbox);
     assert_eq!(
-        client.outgoing(&mut sent)[0].resource_names_unsubscribe,
+        client.outgoing(&cancel)[0].resource_names_unsubscribe,
         ["sandbox"]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelled_demands_do_not_queue_names_while_ads_is_down() {
+    let c = client(32, Duration::from_secs(600));
+    c.disconnected();
+    tokio::time::advance(DISCONNECT_GRACE).await;
+    for i in 0..1000 {
+        drop(
+            c.acquire(ResourceKind::Workload, &format!("cancelled-{i}"))
+                .unwrap(),
+        );
+    }
+    let state = c.state.lock().unwrap();
+    assert!(state.types[0].entries.is_empty());
+    assert_eq!(state.types[0].dirty.len(), 0);
+}
+
+#[test]
+fn reconnect_discards_the_previous_streams_subscriptions() {
+    let c = client(32, Duration::from_secs(600));
+    let old = CancellationToken::new();
+    let lease = c.acquire(ResourceKind::Workload, "old").unwrap();
+    c.initial(&Node::default(), &old);
+    old.cancel();
+    c.disconnected();
+    drop(lease);
+
+    let current = CancellationToken::new();
+    let initial = c.initial(&Node::default(), &current);
+    assert_eq!(initial[0].resource_names_subscribe, ["*"]);
+    let _lease = c.acquire(ResourceKind::Workload, "new").unwrap();
+    assert!(c.outgoing(&old).is_empty());
+    let batch = c.outgoing(&current);
+    assert_eq!(batch[0].resource_names_subscribe, ["new"]);
+    assert!(batch[0].resource_names_unsubscribe.is_empty());
+}
+
+#[test]
+fn cancelled_reacquisition_still_unsubscribes_the_sent_generation() {
+    let c = client(32, Duration::from_secs(600));
+    let first = c.acquire(ResourceKind::Workload, "sent").unwrap();
+    let cancel = CancellationToken::new();
+    let initial = c.initial(&Node::default(), &cancel);
+    assert_eq!(initial[0].resource_names_subscribe, ["sent"]);
+    drop(first);
+    drop(c.acquire(ResourceKind::Workload, "sent").unwrap());
+    drop(c.acquire(ResourceKind::Workload, "unsent").unwrap());
+    // The writer may send the initial request before receiving response headers.
+    c.established();
+    let batch = c.outgoing(&cancel);
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0].resource_names_unsubscribe, ["sent"]);
+    assert!(batch[0].resource_names_subscribe.is_empty());
+    assert!(c.outgoing(&cancel).is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -743,16 +802,16 @@ async fn reconnect_handshake_only_subscribes_waiters_then_clears_cached_values()
     c.disconnected();
     let mut pending = Box::pin(c.demand(ResourceKind::Workload, "pending", None));
     assert!(futures_util::poll!(&mut pending).is_pending());
-    let mut sent = Default::default();
-    let initial = c.initial(&Node::default(), &mut sent);
+    let cancel = CancellationToken::new();
+    let initial = c.initial(&Node::default(), &cancel);
     assert_eq!(initial[0].resource_names_subscribe, ["pending"]);
-    let generation = sent[0]["pending"];
+    let generation = c.state.lock().unwrap().types[0].sent["pending"];
     // A newly acquired alias can hit the grace cache, but must not leak through
     // outgoing() while the initial RPC is still awaiting response headers.
     c.demand(ResourceKind::Workload, "other-alias", None)
         .await
         .unwrap();
-    assert!(c.outgoing(&mut sent).is_empty());
+    assert!(c.outgoing(&cancel).is_empty());
     let mut later = Box::pin(c.demand(ResourceKind::Workload, "later", None));
     assert!(futures_util::poll!(&mut later).is_pending());
     tokio::time::advance(Duration::from_secs(1)).await;
@@ -765,7 +824,7 @@ async fn reconnect_handshake_only_subscribes_waiters_then_clears_cached_values()
         assert!(!state.types[0].entries.contains_key("other-alias"));
         assert_eq!(state.types[0].entries["pending"].generation.id, generation);
     }
-    assert_eq!(c.outgoing(&mut sent)[0].resource_names_subscribe, ["later"]);
+    assert_eq!(c.outgoing(&cancel)[0].resource_names_subscribe, ["later"]);
     assert!(futures_util::poll!(&mut pending).is_pending());
     c.apply(
         ResourceKind::Workload,
