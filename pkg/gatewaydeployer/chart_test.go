@@ -25,6 +25,15 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+func checkGatewayLiveness(t *testing.T, probe *corev1.Probe) {
+	t.Helper()
+	if probe == nil || probe.HTTPGet == nil || probe.HTTPGet.Path != "/healthz/live" ||
+		probe.HTTPGet.Port.IntVal != 15021 || probe.PeriodSeconds != 10 ||
+		probe.TimeoutSeconds != 3 || probe.FailureThreshold != 9 {
+		t.Fatalf("unexpected gateway liveness probe: %v", probe)
+	}
+}
+
 func TestChartValuesReachGatewayPods(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm is not installed")
@@ -70,6 +79,7 @@ func TestChartValuesReachGatewayPods(t *testing.T) {
 				t.Fatal(err)
 			}
 			pod := deployment.Spec.Template.Spec
+			checkGatewayLiveness(t, pod.Containers[0].LivenessProbe)
 			if pod.Containers[0].Image != "registry.example/shared-envoy:tested" ||
 				pod.InitContainers[0].Image != "registry.example/shared-porter:tested" ||
 				pod.Containers[0].Resources.Requests.Cpu().MilliValue() != 250 ||
@@ -113,6 +123,7 @@ func TestChartValuesReachGatewayPods(t *testing.T) {
 					t.Fatalf("shared Porter image did not reach %s: %+v", template, pod.InitContainers)
 				}
 				if template == egressGatewayTemplateName {
+					checkGatewayLiveness(t, pod.Containers[0].LivenessProbe)
 					if !slices.Contains(pod.Containers[0].Env, corev1.EnvVar{
 						Name:  "AGENTIO_GATEWAY_CONFIG",
 						Value: `{"logAsJSON":true}`,
