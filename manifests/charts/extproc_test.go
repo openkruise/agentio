@@ -73,8 +73,8 @@ func TestExtProcServiceReferenceRendering(t *testing.T) {
 	}{
 		{"managed", []string{"--set", "epe.mode=managed"}, "agentio-system", "agentio-epe", "agentio-epe.agentio-system.svc.cluster.local", 9002},
 		{"renamed", []string{"--set", "epe.mode=managed,epe.fullnameOverride=processor,epe.service.grpcPort=9102", "--namespace", "custom"}, "custom", "processor", "processor.custom.svc.cluster.local", 9102},
-		{"external DNS", []string{"--set", "epe.mode=external,epe.external.address=epe.example.org"}, "", "", "epe.example.org", 9002},
-		{"external reference", []string{"--set", "epe.mode=external,epe.external.address=epe.example.org,agentiod.config.values.sandboxExtProc.serviceRef.namespace=other,agentiod.config.values.sandboxExtProc.serviceRef.name=processor"}, "other", "processor", "epe.example.org", 9002},
+		{"external DNS", []string{"--set", "epe.mode=external,epe.tls.enabled=false,epe.external.address=epe.example.org"}, "", "", "epe.example.org", 9002},
+		{"external reference", []string{"--set", "epe.mode=external,epe.tls.enabled=false,epe.external.address=epe.example.org,agentiod.config.values.sandboxExtProc.serviceRef.namespace=other,agentiod.config.values.sandboxExtProc.serviceRef.name=processor"}, "other", "processor", "epe.example.org", 9002},
 		{"explicit DNS", []string{"--set", "epe.mode=managed", "--set-json", "agentiod.config.values.sandboxExtProc.serviceRef=null"}, "", "", "agentio-epe.agentio-system.svc.cluster.local", 9002},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

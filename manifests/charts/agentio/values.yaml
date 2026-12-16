@@ -414,8 +414,8 @@ epe:
     port: 9002
   messageTimeout: 5s
   tls:
-    # Workload mTLS defaults to true for managed EPE and false for external EPE.
-    # enabled: true
+    # Enable workload mTLS between the gateway and EPE.
+    enabled: true
     # Gateway identities accepted by managed EPE. An empty list derives the
     # gateway ServiceAccount identity. A nonempty list replaces that default.
     gatewaySpiffeIDs: []

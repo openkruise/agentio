@@ -124,7 +124,7 @@ policy. Proxy TLS uses Agentiod's public CA package and the gateway's
 | `epe.nameOverride` | `agentio-epe` | Names the Kubernetes objects and the generated external-processing Service hostname. |
 | `epe.securityProfileSource` | `kubernetes` | Profile and Sandbox body source: `kubernetes` or `xds`. |
 | `agentiod.config.values` | `{}` | Add top-level `extensionProviders` and `defaultProviders` to the shared AgentioConfig base. |
-| `epe.tls.enabled` | `true` for managed, `false` for external | Enables gateway-to-EPE mTLS. Managed mode also configures the EPE listener. |
+| `epe.tls.enabled` | `true` | Enables gateway-to-EPE mTLS. Managed mode also configures the EPE listener. |
 | `epe.tls.gatewaySpiffeIDs` | `[]` | Gateway identities accepted by managed EPE. An empty list derives the gateway ServiceAccount identity. A nonempty list replaces that default. |
 | `epe.tls.certificateSource` | `{}` | Managed EPE certificate source: select `ca` or `file`. Omission or `{}` uses `agentiod` with default token and root mounts. |
 | `epe.tls.peerSpiffeIDs` | `[]` | EPE identities accepted by the gateway. Managed mode derives EPE's ServiceAccount identity; external mode requires an explicit list. |
@@ -240,7 +240,7 @@ Use the [runtime logging admin endpoint](epe-admin-api.md#runtime-log-level) to 
 
 ## TLS for external processing
 
-The chart enables workload mTLS by default for managed EPE. The gateway uses its SDS `default` certificate and `ROOTCA` trust bundle and checks EPE's SPIFFE ID. EPE verifies the client certificate chain and requires an exact match between a URI SAN on the leaf certificate and an allowed gateway SPIFFE ID. This check works before EPE loads any AgentioConfig. Use a dedicated ServiceAccount for each trusted gateway. Every workload sharing that account has the same identity.
+The chart enables workload mTLS by default for managed and external EPE. The gateway uses its SDS `default` certificate and `ROOTCA` trust bundle and checks EPE's SPIFFE ID. EPE verifies the client certificate chain and requires an exact match between a URI SAN on the leaf certificate and an allowed gateway SPIFFE ID. This check works before EPE loads any AgentioConfig. Use a dedicated ServiceAccount for each trusted gateway. Every workload sharing that account has the same identity.
 
 By default, EPE trusts the gateway ServiceAccount in the release namespace, using `global.trustDomain`. For a gateway in another namespace, a differently named Gateway API resource, or multiple gateways, list all authorized identities. The following values allow two gateways, including the default gateway in `agentio-system`.
 
@@ -255,7 +255,7 @@ epe:
 
 Upgrade the chart and EPE image together. If `helm upgrade --reuse-values` retains an older `epe.tls.enabled: false`, set `--set epe.tls.enabled=true`. Remove redundant `sandboxExtProc` overrides in the primary ConfigMap or include the matching `MUTUAL` configuration shown below. Check per-gateway `extProc` overrides as well. A plaintext client cannot connect to an mTLS listener, so plan for interrupted processing while changing transport modes.
 
-External EPE still requires explicit opt-in to mTLS. Configure its allowed gateways on the external server. Setting `epe.tls.enabled: false` for managed EPE or starting EPE with `--tls-source=none` serves plaintext gRPC without caller authentication. EPE relies on the calling proxy for workload attributes when selecting policies and returning credential mutations.
+For external EPE, set `epe.tls.peerSpiffeIDs` to the server identities and configure allowed gateways on the external server. Set `epe.tls.enabled: false` to use plaintext in either mode. A plaintext EPE listener does not authenticate the proxy that supplies workload attributes for policy selection and credential mutations.
 
 With an omitted or empty `certificateSource`, EPE generates a private key in memory and requests its ServiceAccount's SPIFFE certificate from `agentiod`. The chart mounts a projected ServiceAccount token with `agentiod`'s configured audience and the existing `agentio-ca-root-cert` trust bundle (or its configured name). Each request reads the current token and opens a CA connection using the current roots and DNS verification. The private key is never uploaded or written to a Secret. Neither sandbox tokens nor SecurityProfile changes are required.
 

@@ -677,7 +677,7 @@ func TestTrustedEPEIdentities(t *testing.T) {
 		{"managed", "epe.mode=managed", []string{"spiffe://cluster.local/ns/agentio-system/sa/agentio-epe"}},
 		{"custom identity", "epe.mode=managed,global.trustDomain=example.org,epe.serviceAccount.name=processor", []string{"spiffe://example.org/ns/agentio-system/sa/processor"}},
 		{"disabled", "epe.mode=disabled", nil},
-		{"external", "epe.mode=external,epe.external.address=epe.example.org", nil},
+		{"external", "epe.mode=external,epe.external.address=epe.example.org,epe.tls.enabled=false", nil},
 		{"override", "epe.mode=managed,agentiod.config.values.trustedEPEIdentities={spiffe://example.org/ns/custom/sa/processor}", []string{"spiffe://example.org/ns/custom/sa/processor"}},
 		{"clear", "epe.mode=managed,agentiod.config.values.trustedEPEIdentities=[]", []string{}},
 	} {
@@ -862,6 +862,7 @@ func TestExternalEPE(t *testing.T) {
 		"--set", "epe.mode=external",
 		"--set", "epe.external.address=epe.security-system.svc",
 		"--set", "epe.external.port=9443",
+		"--set", "epe.tls.peerSpiffeIDs={spiffe://cluster.local/ns/security-system/sa/epe}",
 	)
 	if got, want := objectNamesByKind(t, manifest, "Deployment"), []string{"agentiod"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("external EPE Deployments = %v, want %v", got, want)
@@ -869,11 +870,12 @@ func TestExternalEPE(t *testing.T) {
 	requireContains(t, manifest,
 		"service: epe.security-system.svc",
 		"port: 9443",
+		"mode: MUTUAL",
+		"spiffe://cluster.local/ns/security-system/sa/epe",
 	)
 	requireNotContains(t, manifest,
 		"app.kubernetes.io/name: agentio-epe",
 		"image: \"docker.io/openkruise/agentio-epe:",
-		"mode: MUTUAL",
 	)
 }
 
@@ -883,7 +885,9 @@ func TestStaticGatewayUsesConfiguredEPE(t *testing.T) {
 		"--set", "epe.mode=external",
 		"--set", "epe.external.address=epe.example.internal",
 		"--set", "epe.external.port=9443",
+		"--set", "epe.tls.enabled=false",
 	)
+	requireNotContains(t, manifest, "mode: MUTUAL")
 	requireContains(t, manifest,
 		"name: AGENTIO_EPE_ADDRESS",
 		"value: \"epe.example.internal:9443\"",
@@ -976,7 +980,7 @@ func TestEveryProfileAndModeCombinationRendersUniqueObjects(t *testing.T) {
 			"--set",
 			"agentiod.gatewayDeployer.enabled=true",
 			"--set",
-			"epe.mode=external",
+			"epe.mode=external,epe.tls.enabled=false",
 			"--set",
 			"epe.external.address=epe.example.internal",
 		},
@@ -1138,7 +1142,7 @@ func TestEPEWorkloadMTLS(t *testing.T) {
 		t,
 		"epe.tls.peerSpiffeIDs is required",
 		"--set",
-		"epe.mode=external,epe.external.address=epe.other.svc,epe.tls.enabled=true",
+		"epe.mode=external,epe.external.address=epe.other.svc",
 	)
 }
 
@@ -1156,10 +1160,9 @@ func TestEPEGatewayIdentities(t *testing.T) {
 		"peerSpiffeIDs:\n        - spiffe://example.org/ns/mesh/sa/agentio-epe")
 	requireNotContains(t, manifest, derived)
 
-	plain := renderAgentio(t, append(args, "--set", "epe.tls.enabled=false")...)
+	plain := renderAgentio(t, append(args, "--set",
+		"epe.tls.enabled=false,epe.tls.gatewaySpiffeIDs={spiffe://example.org/ns/a/sa/one}")...)
 	requireNotContains(t, plain, "mode: MUTUAL", "--tls-gateway-spiffe-id=", "-tls-source=")
-	requireRenderError(t, "epe.tls.gatewaySpiffeIDs requires managed EPE with mTLS enabled",
-		"--set", "epe.mode=managed,epe.tls.enabled=false,epe.tls.gatewaySpiffeIDs={spiffe://example.org/ns/a/sa/one}")
 }
 
 func TestEPECustomCAPaths(t *testing.T) {

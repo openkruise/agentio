@@ -14,10 +14,6 @@
 {{- ne .Values.epe.mode "disabled" -}}
 {{- end -}}
 
-{{- define "agentio.epeTLSEnabled" -}}
-{{- dig "enabled" (eq .Values.epe.mode "managed") .Values.epe.tls -}}
-{{- end -}}
-
 {{- define "agentio.epeService" -}}
 {{- if eq .Values.epe.mode "managed" -}}
 {{- printf "%s.%s.svc.%s" (include "epe.fullname" .) .Release.Namespace .Values.global.clusterDomain -}}
@@ -65,11 +61,7 @@
 {{- end -}}
 {{- end -}}
 {{- end }}
-{{- $epeTLS := eq (include "agentio.epeTLSEnabled" .) "true" -}}
-{{- if and .Values.epe.tls.gatewaySpiffeIDs (ne .Values.epe.mode "disabled") (or (not $epeTLS) (eq .Values.epe.mode "external")) -}}
-{{- fail "epe.tls.gatewaySpiffeIDs requires managed EPE with mTLS enabled" -}}
-{{- end -}}
-{{- if $epeTLS -}}
+{{- if .Values.epe.tls.enabled -}}
 {{- if eq .Values.epe.mode "managed" -}}
 {{- $certificateSource := .Values.epe.tls.certificateSource | default dict -}}
 {{- if and (hasKey $certificateSource "ca") (hasKey $certificateSource "file") -}}
