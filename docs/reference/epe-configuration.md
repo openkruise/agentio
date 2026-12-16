@@ -124,7 +124,8 @@ policy. Proxy TLS uses Agentiod's public CA package and the gateway's
 | `epe.nameOverride` | `agentio-epe` | Names the Kubernetes objects and the generated external-processing Service hostname. |
 | `epe.securityProfileSource` | `kubernetes` | Profile and Sandbox body source: `kubernetes` or `xds`. |
 | `agentiod.config.values` | `{}` | Add top-level `extensionProviders` and `defaultProviders` to the shared AgentioConfig base. |
-| `epe.tls.enabled` | `false` | Enables gateway-to-EPE mTLS. Managed mode also configures the EPE listener. |
+| `epe.tls.enabled` | `true` for managed, `false` for external | Enables gateway-to-EPE mTLS. Managed mode also configures the EPE listener. |
+| `epe.tls.gatewaySpiffeIDs` | `[]` | Gateway identities accepted by managed EPE. An empty list derives the gateway ServiceAccount identity. A nonempty list replaces that default. |
 | `epe.tls.certificateSource` | `{}` | Managed EPE certificate source: select `ca` or `file`. Omission or `{}` uses `agentiod` with default token and root mounts. |
 | `epe.tls.peerSpiffeIDs` | `[]` | EPE identities accepted by the gateway. Managed mode derives EPE's ServiceAccount identity; external mode requires an explicit list. |
 | `epe.extraVolumes`, `.extraVolumeMounts` | `[]` | Native Kubernetes volumes and EPE container mounts. Also available with TLS disabled. |
@@ -239,17 +240,22 @@ Use the [runtime logging admin endpoint](epe-admin-api.md#runtime-log-level) to 
 
 ## TLS for external processing
 
-With `--tls-source=none`, EPE serves plaintext external-processing gRPC. To enable workload mTLS, configure both the gateway client and EPE server. The gateway uses its existing local SDS `default` certificate and `ROOTCA` trust bundle, with exact URI SAN matching for the EPE identity.
+The chart enables workload mTLS by default for managed EPE. The gateway uses its SDS `default` certificate and `ROOTCA` trust bundle and checks EPE's SPIFFE ID. EPE verifies the client certificate chain and requires an exact match between a URI SAN on the leaf certificate and an allowed gateway SPIFFE ID. This check works before EPE loads any AgentioConfig. Use a dedicated ServiceAccount for each trusted gateway. Every workload sharing that account has the same identity.
 
-For the managed Helm deployment:
+By default, EPE trusts the gateway ServiceAccount in the release namespace, using `global.trustDomain`. For a gateway in another namespace, a differently named Gateway API resource, or multiple gateways, list all authorized identities. The following values allow two gateways, including the default gateway in `agentio-system`.
 
 ```yaml
 epe:
   mode: managed
   tls:
-    enabled: true
-    certificateSource: {}
+    gatewaySpiffeIDs:
+      - spiffe://cluster.local/ns/agentio-system/sa/agentio-egress
+      - spiffe://cluster.local/ns/team-a/sa/egress
 ```
+
+Upgrade the chart and EPE image together. If `helm upgrade --reuse-values` retains an older `epe.tls.enabled: false`, set `--set epe.tls.enabled=true`. Remove redundant `sandboxExtProc` overrides in the primary ConfigMap or include the matching `MUTUAL` configuration shown below. Check per-gateway `extProc` overrides as well. A plaintext client cannot connect to an mTLS listener, so plan for interrupted processing while changing transport modes.
+
+External EPE still requires explicit opt-in to mTLS. Configure its allowed gateways on the external server. Setting `epe.tls.enabled: false` for managed EPE or starting EPE with `--tls-source=none` serves plaintext gRPC without caller authentication. EPE relies on the calling proxy for workload attributes when selecting policies and returning credential mutations.
 
 With an omitted or empty `certificateSource`, EPE generates a private key in memory and requests its ServiceAccount's SPIFFE certificate from `agentiod`. The chart mounts a projected ServiceAccount token with `agentiod`'s configured audience and the existing `agentio-ca-root-cert` trust bundle (or its configured name). Each request reads the current token and opens a CA connection using the current roots and DNS verification. The private key is never uploaded or written to a Secret. Neither sandbox tokens nor SecurityProfile changes are required.
 
@@ -268,10 +274,6 @@ epe:
 ```
 
 An explicit `tokenFile` or `caCertificateFile` disables the corresponding automatic mount, even when the path equals its default. Provide the file using `epe.extraVolumes` and `epe.extraVolumeMounts`. An address-only override retains both default mounts. In CA mode the root bundle is shared by CA-server verification and incoming client-certificate verification. The expected EPE SPIFFE ID still comes from the chart's trust domain, namespace and EPE ServiceAccount.
-
-EPE requires and verifies client certificates against its configured trust bundle, including certificate validity and client-authentication usage. It currently accepts every verified client, without a gateway SPIFFE ID allow-list. EPE can serve mTLS connections even when the base and primary ConfigMaps are absent.
-
-**Current limitation:** CA verification does not distinguish gateways from other workloads issued by the same CA. EPE trusts the calling proxy's workload attributes when selecting SecurityProfiles and returning credential mutations. Deployments must trust all clients that can present an accepted certificate and reach EPE, or restrict EPE access to gateways through network isolation. Gateway-specific authorization is deferred.
 
 EPE renews before expiry, with roughly one third of the returned certificate's remaining lifetime left and randomized scheduling. Each renewal generates a new key. CA failures retain an unexpired certificate and trigger bounded backoff retries. Before initial issuance or after expiry, readiness is `NOT_SERVING` and new connections/streams fail closed; liveness remains `SERVING` so recovery does not require a restart. Kubernetes probes use the named `readiness` and `liveness` gRPC services. Existing streams may finish.
 
@@ -326,6 +328,7 @@ Managed mode derives the expected EPE identity from the configured trust domain,
 | `--tls-source` | `none` (default), `ca`, or `file`. CA and file settings cannot be mixed. |
 | `--ca-address` | CA `host:port`; defaults to `agentiod.agentio-system.svc:15012`. Helm uses `certificateSource.ca.address`, defaulting to the chart's `agentiod` address. |
 | `--tls-spiffe-id` | Required expected ServiceAccount SPIFFE identity in CA mode. `agentiod` derives the actual identity from the authenticated token. |
+| `--tls-gateway-spiffe-id` | Repeat once per allowed gateway. Required for `--tls-source=ca` and for file mode with `--tls-ca-path`. Invalid IDs and use without mTLS fail startup. Changing the list requires restarting EPE. |
 | `--ca-token-path`, `--ca-root-path` | Projected token and trust bundle paths. Defaults: `/var/run/secrets/tokens/agentio-token` and `/var/run/secrets/agentio/root-cert.pem`. |
 | `--tls-cert-lifetime` | Requested lifetime, default `24h`, capped by `agentiod`. Renewal follows the returned certificate's actual expiry. |
 | `--tls-cert-path`, `--tls-key-path` | Require `--tls-source=file` and must be set together. They load the serving certificate and key from PEM files and enable server TLS. Material reloads after file events and a 10-second polling backstop. |

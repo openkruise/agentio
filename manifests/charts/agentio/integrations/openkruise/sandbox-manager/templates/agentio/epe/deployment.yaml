@@ -5,7 +5,8 @@
 {{- $source := .Values.agentio.epe.credentialProvider.mtls.source }}
 {{- $certificateSource := .Values.agentio.epe.tls.certificateSource | default dict }}
 {{- $ca := $certificateSource.ca | default dict }}
-{{- $caMode := and .Values.agentio.epe.tls.enabled (not (hasKey $certificateSource "file")) }}
+{{- $tlsEnabled := eq (include "agentio.epeTLSEnabled" .) "true" }}
+{{- $caMode := and $tlsEnabled (not (hasKey $certificateSource "file")) }}
 {{- $mountRoot := not (hasKey $ca "caCertificateFile") }}
 {{- $mountToken := not (hasKey $ca "tokenFile") }}
 apiVersion: apps/v1
@@ -59,7 +60,11 @@ spec:
             - --domain={{ .Values.agentio.global.clusterDomain }}
             - {{ printf "--xds-token-path=%s" (default "/var/run/secrets/tokens/agentio-token" $ca.tokenFile) | quote }}
             - {{ printf "--xds-root-path=%s" (default "/var/run/secrets/agentio/root-cert.pem" $ca.caCertificateFile) | quote }}
-            {{- if .Values.agentio.epe.tls.enabled }}
+            {{- if $tlsEnabled }}
+            {{- $gatewayID := printf "spiffe://%s/ns/%s/sa/%s" .Values.agentio.global.trustDomain (include "agentio.namespace" .) (include "agentio.gateway.serviceAccountName" .) }}
+            {{- range .Values.agentio.epe.tls.gatewaySpiffeIDs | default (list $gatewayID) }}
+            - {{ printf "--tls-gateway-spiffe-id=%s" . | quote }}
+            {{- end }}
             {{- if $caMode }}
             - -tls-source=ca
             - {{ printf "-ca-address=%s" (default (include "agentio.gateway.xdsAddress" .) $ca.address) | quote }}

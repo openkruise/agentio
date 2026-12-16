@@ -58,8 +58,7 @@ import (
 )
 
 // TestEPEHelmMTLSCertificateSources exercises the chart-owned EPE Deployment.
-// Only tls.enabled is set for CA mode; endpoint, trust mounts and peer identity
-// must come from chart defaults. File mode then rotates real projected material.
+// CA mode uses chart defaults. File mode then rotates real projected material.
 func TestEPEHelmMTLSCertificateSources(t *testing.T) {
 	environment, scope := rig.BeginScenario(t)
 	ctx, cancel := e2e.Context(t, 20*time.Minute)
@@ -172,8 +171,9 @@ func TestEPEHelmMTLSCertificateSources(t *testing.T) {
 	rootsA := originalCA.Data["root-cert.pem"]
 	rootsB := epeCertificatePEM(caB)
 	rootsAB := bytes.Join([][]byte{rootsA, rootsB}, []byte("\n"))
-	clientA := newEPECertificate(t, &caA, identity)
-	clientB := newEPECertificate(t, &caB, identity)
+	gatewayID := "spiffe://cluster.local/ns/" + namespace + "/sa/egress-gateway"
+	clientA := newEPECertificate(t, &caA, gatewayID)
+	clientB := newEPECertificate(t, &caB, gatewayID)
 	var initial corev1.Pod
 	probe := func(t *testing.T, roots []byte, client tls.Certificate) (*x509.Certificate, error) {
 		t.Helper()
@@ -211,7 +211,6 @@ func TestEPEHelmMTLSCertificateSources(t *testing.T) {
 	}
 
 	step("helm_defaults_enable_mtls", func(t *testing.T) {
-		upgrade(t, "epe:\n  tls:\n    enabled: true\n")
 		initial = pod(t)
 		observe(t, rootsA, clientA, nil)
 		if _, err := probe(t, rootsA, tls.Certificate{}); err == nil || !strings.Contains(err.Error(), "tls:") {

@@ -873,6 +873,7 @@ func TestExternalEPE(t *testing.T) {
 	requireNotContains(t, manifest,
 		"app.kubernetes.io/name: agentio-epe",
 		"image: \"docker.io/openkruise/agentio-epe:",
+		"mode: MUTUAL",
 	)
 }
 
@@ -1048,10 +1049,13 @@ func TestAgentgatewayCAInjectorValues(t *testing.T) {
 }
 
 func TestEPEWorkloadMTLS(t *testing.T) {
-	workload := renderAgentio(t, "--set", "epe.mode=managed,epe.tls.enabled=true")
+	workload := renderAgentio(t, "--set", "epe.mode=managed")
 	requireContains(
 		t,
 		workload,
+		"mode: MUTUAL",
+		"peerSpiffeIDs:\n        - spiffe://cluster.local/ns/agentio-system/sa/agentio-epe",
+		"--tls-gateway-spiffe-id=spiffe://cluster.local/ns/agentio-system/sa/agentio-egress",
 		"-tls-source=ca",
 		"-ca-address=agentiod.agentio-system.svc.cluster.local:15012",
 		"-tls-spiffe-id=spiffe://cluster.local/ns/agentio-system/sa/agentio-epe",
@@ -1093,6 +1097,7 @@ func TestEPEWorkloadMTLS(t *testing.T) {
 	manifest := renderAgentio(t, "-f", valuesFile, "--show-only", "templates/epe/deployment.yaml")
 	requireContains(t, manifest,
 		"-tls-source=file",
+		"--tls-gateway-spiffe-id=spiffe://cluster.local/ns/agentio-system/sa/agentio-egress",
 		"-tls-cert-path=/custom/tls/cert.pem",
 		"-tls-key-path=/custom/tls/key.pem",
 		"-tls-ca-path=/custom/trust/root.pem",
@@ -1112,7 +1117,7 @@ func TestEPEWorkloadMTLS(t *testing.T) {
 	plain := renderAgentio(t, "-f", valuesFile, "--set", "epe.tls.enabled=false",
 		"--show-only", "templates/epe/deployment.yaml")
 	requireContains(t, plain, "secretName: epe-server", "mountPath: /custom/trust")
-	requireNotContains(t, plain, "-tls-source=", "-tls-cert-path=")
+	requireNotContains(t, plain, "-tls-source=", "-tls-cert-path=", "--tls-gateway-spiffe-id=")
 	requireContains(
 		t,
 		plain,
@@ -1135,6 +1140,26 @@ func TestEPEWorkloadMTLS(t *testing.T) {
 		"--set",
 		"epe.mode=external,epe.external.address=epe.other.svc,epe.tls.enabled=true",
 	)
+}
+
+func TestEPEGatewayIdentities(t *testing.T) {
+	args := []string{"--namespace", "mesh", "--set", "epe.mode=managed,global.trustDomain=example.org",
+		"--set", "egressGateway.enabled=true,egressGateway.fullnameOverride=edge"}
+	const derived = "--tls-gateway-spiffe-id=spiffe://example.org/ns/mesh/sa/edge"
+	requireContains(t, renderAgentio(t, args...), derived)
+
+	manifest := renderAgentio(t, append(args, "--set-json",
+		`epe.tls.gatewaySpiffeIDs=["spiffe://example.org/ns/a/sa/one","spiffe://example.org/ns/b/sa/two"]`)...)
+	requireContains(t, manifest,
+		"--tls-gateway-spiffe-id=spiffe://example.org/ns/a/sa/one",
+		"--tls-gateway-spiffe-id=spiffe://example.org/ns/b/sa/two",
+		"peerSpiffeIDs:\n        - spiffe://example.org/ns/mesh/sa/agentio-epe")
+	requireNotContains(t, manifest, derived)
+
+	plain := renderAgentio(t, append(args, "--set", "epe.tls.enabled=false")...)
+	requireNotContains(t, plain, "mode: MUTUAL", "--tls-gateway-spiffe-id=", "-tls-source=")
+	requireRenderError(t, "epe.tls.gatewaySpiffeIDs requires managed EPE with mTLS enabled",
+		"--set", "epe.mode=managed,epe.tls.enabled=false,epe.tls.gatewaySpiffeIDs={spiffe://example.org/ns/a/sa/one}")
 }
 
 func TestEPECustomCAPaths(t *testing.T) {

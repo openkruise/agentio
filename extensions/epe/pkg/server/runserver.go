@@ -63,8 +63,8 @@ type Config struct {
 	CertProvider  certs.Provider
 	TLSOptions    []certs.Option
 	// RequireClientCert requires TLS and a client certificate verified against
-	// CertProvider's trust bundle. All verified clients are accepted; this does
-	// not distinguish gateways from other workloads issued by the same CA.
+	// CertProvider's trust bundle. EPE sets WithPeerVerifier in TLSOptions
+	// to restrict verified clients to the configured gateway identities.
 	RequireClientCert bool
 
 	// Resolve maps request identity to the policy units the engine evaluates.

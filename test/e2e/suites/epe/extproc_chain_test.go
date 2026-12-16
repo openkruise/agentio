@@ -11,9 +11,6 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-//
-// The chart-owned sandboxExtProc block is applied explicitly because the suite
-// keeps its shared primary ConfigMap at the PASSTHROUGH-only baseline.
 
 package epe
 
@@ -90,7 +87,6 @@ spec:
 			scope,
 			map[string]any{
 				"Namespace": ns,
-				"EPE":       epeName,
 				"Providers": "[" + strings.Join(providers, ",") + "]",
 				"Override":  override,
 			},
@@ -101,10 +97,6 @@ metadata:
   name: `+harness.ConfigMapName+`
 data:
   config: |
-    sandboxExtProc:
-      service: {{ .EPE }}.{{ .Namespace }}.svc.cluster.local
-      port: 9002
-      messageTimeout: 5s
     additionalExtProcs: {{ .Providers }}
     egressGateways:
     - namespace: {{ .Namespace }}

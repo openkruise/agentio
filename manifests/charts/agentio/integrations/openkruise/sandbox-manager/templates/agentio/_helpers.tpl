@@ -13,6 +13,10 @@
 {{- ne .Values.agentio.epe.mode "disabled" -}}
 {{- end -}}
 
+{{- define "agentio.epeTLSEnabled" -}}
+{{- dig "enabled" (eq .Values.agentio.epe.mode "managed") .Values.agentio.epe.tls -}}
+{{- end -}}
+
 {{- define "agentio.epeService" -}}
 {{- if eq .Values.agentio.epe.mode "managed" -}}
 {{- printf "%s.%s.svc.%s" (include "agentio.epe.fullname" .) (include "agentio.namespace" .) .Values.agentio.global.clusterDomain -}}
@@ -54,7 +58,11 @@
 {{- fail "epe.env.AGENTIO_SANDBOX_MODE is managed by sandbox.enabled; remove the env override" -}}
 {{- end -}}
 
-{{- if .Values.agentio.epe.tls.enabled -}}
+{{- $epeTLS := eq (include "agentio.epeTLSEnabled" .) "true" -}}
+{{- if and .Values.agentio.epe.tls.gatewaySpiffeIDs (ne .Values.agentio.epe.mode "disabled") (or (not $epeTLS) (eq .Values.agentio.epe.mode "external")) -}}
+{{- fail "epe.tls.gatewaySpiffeIDs requires managed EPE with mTLS enabled" -}}
+{{- end -}}
+{{- if $epeTLS -}}
 {{- if eq .Values.agentio.epe.mode "managed" -}}
 {{- $certificateSource := .Values.agentio.epe.tls.certificateSource | default dict -}}
 {{- if and (hasKey $certificateSource "ca") (hasKey $certificateSource "file") -}}

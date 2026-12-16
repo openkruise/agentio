@@ -175,6 +175,11 @@ func main() {
 func run() error {
 	printEnv := envdoc.Flags{}
 	printEnv.Bind(flag.CommandLine)
+	var gatewayIDs []string
+	flag.Func("tls-gateway-spiffe-id", "Allowed mTLS gateway SPIFFE ID (repeatable)", func(id string) error {
+		gatewayIDs = append(gatewayIDs, id)
+		return nil
+	})
 
 	// Production defaults: JSON encoding and Info level. Development mode also
 	// lowers the stacktrace threshold to Warn, which attached a full stack to
@@ -256,10 +261,11 @@ func run() error {
 	providers := &extensionprovider.Registry{}
 	defer providers.Close()
 	servingTLS, err := buildExtProcTLS(extProcTLSOptions{
-		Source:   *tlsSource,
-		CertPath: *tlsCertPath,
-		KeyPath:  *tlsKeyPath,
-		CAPath:   *tlsCAPath,
+		GatewayIDs: gatewayIDs,
+		Source:     *tlsSource,
+		CertPath:   *tlsCertPath,
+		KeyPath:    *tlsKeyPath,
+		CAPath:     *tlsCAPath,
 		Workload: certsource.WorkloadOptions{
 			Address:   *caAddress,
 			TokenPath: *caTokenPath,
@@ -427,6 +433,7 @@ func run() error {
 		FailClosedOnMissingIdentity: *failClosedOnMissingIdentity,
 		SecureServing:               servingTLS.Secure,
 		CertProvider:                servingTLS.Provider,
+		TLSOptions:                  servingTLS.Options,
 		RequireClientCert:           servingTLS.RequireClientCert,
 		Resolve:                     resolve,
 		ResolveContext:              workloadpolicy.NewContextResolver(resourceStore),

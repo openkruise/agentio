@@ -123,6 +123,8 @@ func chartValues(config Config) ([]byte, error) {
 		values["cni"] = map[string]any{"image": cniImage}
 	}
 	if config.GatewayDataplane == "agentgateway" {
+		// The native agentgateway fixture supports only plaintext ext_proc.
+		values["epe"].(map[string]any)["tls"] = map[string]any{"enabled": false}
 		values["agentiod"].(map[string]any)["gatewayDeployer"] = map[string]any{"enabled": true}
 		values["egressGateway"] = map[string]any{
 			"enabled": false,

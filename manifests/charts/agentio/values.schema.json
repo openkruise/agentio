@@ -630,6 +630,13 @@
             "enabled": {
               "type": "boolean"
             },
+            "gatewaySpiffeIDs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^spiffe://[^/]+/.+"
+              }
+            },
             "peerSpiffeIDs": {
               "type": "array",
               "items": {

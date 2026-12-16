@@ -129,6 +129,8 @@ func TestProductionChartRendersSuiteValues(t *testing.T) {
 		`name: AGENTIO_GATEWAY_CONFIG`,
 		`cluster.agentio-porter`,
 		`--grpc-health-port=9003`,
+		`--tls-gateway-spiffe-id=spiffe://cluster.local/ns/` + config.Namespace + `/sa/egress-gateway`,
+		`mode: MUTUAL`,
 		`image: "` + config.AgentiodImage + `"`,
 		`image: "` + config.GatewayImage + `"`,
 		`image: "` + config.EPEImage + `"`,
@@ -257,6 +259,9 @@ func TestAgentgatewayChartValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	gw := values["egressGateway"].(map[string]any)
+	if values["epe"].(map[string]any)["tls"].(map[string]any)["enabled"] != false {
+		t.Fatal("the agentgateway fixture requires a plaintext EPE listener")
+	}
 	if values["agentiod"].(map[string]any)["gatewayDeployer"].(map[string]any)["enabled"] != true ||
 		gw["enabled"] != false {
 		t.Fatalf("gateway values: %v", gw)

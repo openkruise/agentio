@@ -414,8 +414,11 @@ epe:
     port: 9002
   messageTimeout: 5s
   tls:
-    # Enable workload mTLS between the gateway and EPE.
-    enabled: false
+    # Workload mTLS defaults to true for managed EPE and false for external EPE.
+    # enabled: true
+    # Gateway identities accepted by managed EPE. An empty list derives the
+    # gateway ServiceAccount identity. A nonempty list replaces that default.
+    gatewaySpiffeIDs: []
     # Managed EPE only. Enabling TLS is sufficient to request and renew certificates
     # from this chart's Agentiod; certificateSource can be omitted or left as {}.
     # The CA address follows Agentiod's Service name, namespace and global.clusterDomain.
