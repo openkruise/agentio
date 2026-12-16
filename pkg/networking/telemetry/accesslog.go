@@ -57,14 +57,24 @@ func buildConnectAccessLog(template *accesslogv3.AccessLog, filter *string) (*ac
 	return buildAccessLogWithBaseFilter(template, filter, status), nil
 }
 
-// HTTP already logs the requests sharing this tunnel. An empty flag list
-// matches any response flag, including failures to establish CONNECT.
-func buildProxyTunnelAccessLog(template *accesslogv3.AccessLog, filter *string) *accesslogv3.AccessLog {
-	return buildAccessLogWithBaseFilter(template, filter, &accesslogv3.AccessLogFilter{
-		FilterSpecifier: &accesslogv3.AccessLogFilter_ResponseFlagFilter{
-			ResponseFlagFilter: &accesslogv3.ResponseFlagFilter{},
-		},
-	})
+// WithResponseFlags restricts copies of the logs to entries with any Envoy
+// response flag, preserving each provider's existing filter.
+func WithResponseFlags(logs []*accesslogv3.AccessLog) []*accesslogv3.AccessLog {
+	var filtered []*accesslogv3.AccessLog
+	for _, log := range logs {
+		entry := proto.Clone(log).(*accesslogv3.AccessLog)
+		flags := &accesslogv3.AccessLogFilter{
+			FilterSpecifier: &accesslogv3.AccessLogFilter_ResponseFlagFilter{
+				ResponseFlagFilter: &accesslogv3.ResponseFlagFilter{},
+			},
+		}
+		if entry.Filter != nil {
+			flags = andFilter(flags, entry.Filter)
+		}
+		entry.Filter = flags
+		filtered = append(filtered, entry)
+	}
+	return filtered
 }
 
 // Listener logs cover filter-chain misses and direct TCP denials; forwarded
@@ -91,18 +101,21 @@ func buildAccessLogWithBaseFilter(
 	base *accesslogv3.AccessLogFilter,
 ) *accesslogv3.AccessLog {
 	result := proto.Clone(template).(*accesslogv3.AccessLog)
-	if filter == nil {
-		result.Filter = base
-		return result
+	result.Filter = base
+	if filter != nil {
+		result.Filter = andFilter(base, celAccessLogFilter(filter))
 	}
-	result.Filter = &accesslogv3.AccessLogFilter{
+	return result
+}
+
+func andFilter(base, extra *accesslogv3.AccessLogFilter) *accesslogv3.AccessLogFilter {
+	return &accesslogv3.AccessLogFilter{
 		FilterSpecifier: &accesslogv3.AccessLogFilter_AndFilter{
 			AndFilter: &accesslogv3.AndFilter{
-				Filters: []*accesslogv3.AccessLogFilter{base, celAccessLogFilter(filter)},
+				Filters: []*accesslogv3.AccessLogFilter{base, extra},
 			},
 		},
 	}
-	return result
 }
 
 func celAccessLogFilter(filter *string) *accesslogv3.AccessLogFilter {
