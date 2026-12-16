@@ -60,6 +60,9 @@ spec:
             - {{ printf "--xds-token-path=%s" (default "/var/run/secrets/tokens/agentio-token" $ca.tokenFile) | quote }}
             - {{ printf "--xds-root-path=%s" (default "/var/run/secrets/agentio/root-cert.pem" $ca.caCertificateFile) | quote }}
             {{- if .Values.agentio.epe.tls.enabled }}
+            {{- $gatewayID := printf "spiffe://%s/ns/%s/sa/%s" .Values.agentio.global.trustDomain (include "agentio.namespace" .) (include "agentio.gateway.serviceAccountName" .) }}
+            {{- $trustedGatewaySpiffeIDs := .Values.agentio.epe.tls.trustedGatewaySpiffeIDs | default (list $gatewayID) }}
+            - {{ printf "--tls-trusted-gateway-spiffe-ids=%s" (join "," $trustedGatewaySpiffeIDs) | quote }}
             {{- if $caMode }}
             - -tls-source=ca
             - {{ printf "-ca-address=%s" (default (include "agentio.gateway.xdsAddress" .) $ca.address) | quote }}

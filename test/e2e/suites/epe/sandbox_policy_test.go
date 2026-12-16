@@ -432,21 +432,6 @@ metadata:
   name: `+harness.ConfigMapName+`
 data:
   config: |
-    sandboxExtProc:
-      service: agentio-epe.{{ .Namespace }}.svc.cluster.local
-      port: 9002
-      messageTimeout: 5s
-      request:
-        headerMode: SEND
-        attributes:
-        - filter_state['agentio.sandbox.id']
-        - filter_state['agentio.workload.uid']
-        - filter_state['agentio.workload.name']
-        - filter_state['agentio.workload.namespace']
-        - destination.port
-        - source.address
-      response:
-        headerMode: SKIP
     egressPolicies:
     - gateway:
         service: egress-gateway.{{ .Namespace }}.svc.cluster.local

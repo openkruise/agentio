@@ -45,7 +45,7 @@ $ helm upgrade --install agentio ./manifests/charts/agentio \
     --timeout 5m
 ```
 
-By default, this renders the `agentio-epe` Deployment and headless Service in `agentio-system`.
+By default, this renders the `agentio-epe` Deployment and headless Service in `agentio-system`. Managed EPE uses mTLS and accepts the gateway's ServiceAccount identity. If `--reuse-values` retains an older `epe.tls.enabled: false`, add `--set epe.tls.enabled=true` to enable mTLS. For custom or multiple gateways, configure [allowed gateway SPIFFE IDs](../reference/epe-configuration.md#tls-for-external-processing).
 
 ## Verify the EPE workload and Service
 

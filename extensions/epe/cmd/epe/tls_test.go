@@ -14,11 +14,14 @@
 package main
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/openkruise/agentio/extensions/epe/pkg/certs"
 	"github.com/openkruise/agentio/extensions/epe/pkg/certs/certsource"
 	"github.com/openkruise/agentio/extensions/epe/pkg/certs/certstest"
 )
@@ -47,6 +50,7 @@ func writeSelfSignedPEM(t *testing.T, dir string) (certPath, keyPath, caPath str
 
 func TestBuildExtProcTLS(t *testing.T) {
 	certPath, keyPath, caPath := writeSelfSignedPEM(t, t.TempDir())
+	const gateway = "spiffe://cluster.local/ns/agentio-system/sa/agentio-egress"
 
 	garbageCA := filepath.Join(t.TempDir(), "garbage-ca.pem")
 	if err := os.WriteFile(garbageCA, []byte("not a pem"), 0o600); err != nil {
@@ -54,24 +58,63 @@ func TestBuildExtProcTLS(t *testing.T) {
 	}
 
 	tests := []struct {
-		name             string
-		source           string
-		certPath         string
-		keyPath          string
-		caPath           string
-		expectError      string
-		expectSecure     bool
-		expectClientCert bool
+		name                    string
+		source                  string
+		certPath                string
+		keyPath                 string
+		caPath                  string
+		trustedGatewaySPIFFEIDs []string
+		expectError             string
+		expectSecure            bool
+		expectClientCert        bool
 	}{
 		{
 			name:   "all empty means plaintext",
 			source: "none",
 		},
 		{
-			name:             "ca source enables required mTLS",
-			source:           "ca",
-			expectSecure:     true,
-			expectClientCert: true,
+			name:                    "ca source enables required mTLS",
+			source:                  "ca",
+			trustedGatewaySPIFFEIDs: []string{gateway},
+			expectSecure:            true,
+			expectClientCert:        true,
+		},
+		{
+			name:        "ca source requires gateway identities",
+			source:      "ca",
+			expectError: "mTLS requires --tls-trusted-gateway-spiffe-ids",
+		},
+		{
+			name:                    "invalid gateway rejects the whole list",
+			source:                  "ca",
+			trustedGatewaySPIFFEIDs: []string{gateway, "invalid"},
+			expectError:             "invalid SPIFFE ID",
+		},
+		{
+			name:                    "empty gateway in the list is rejected",
+			source:                  "ca",
+			trustedGatewaySPIFFEIDs: []string{gateway, ""},
+			expectError:             "invalid SPIFFE ID",
+		},
+		{
+			name:                    "plaintext cannot check gateway identities",
+			source:                  "none",
+			trustedGatewaySPIFFEIDs: []string{gateway},
+			expectError:             "--tls-trusted-gateway-spiffe-ids requires mTLS",
+		},
+		{
+			name:                    "server TLS cannot check gateway identities",
+			certPath:                certPath,
+			keyPath:                 keyPath,
+			trustedGatewaySPIFFEIDs: []string{gateway},
+			expectError:             "--tls-trusted-gateway-spiffe-ids requires mTLS",
+		},
+		{
+			name:        "file mTLS requires gateway identities",
+			certPath:    certPath,
+			keyPath:     keyPath,
+			caPath:      caPath,
+			expectError: "mTLS requires --tls-trusted-gateway-spiffe-ids",
 		},
 		{
 			name:        "cert without key is rejected",
@@ -118,12 +161,13 @@ func TestBuildExtProcTLS(t *testing.T) {
 			expectSecure: true,
 		},
 		{
-			name:             "ca additionally enables required mTLS",
-			expectClientCert: true,
-			certPath:         certPath,
-			keyPath:          keyPath,
-			caPath:           caPath,
-			expectSecure:     true,
+			name:                    "ca additionally enables required mTLS",
+			expectClientCert:        true,
+			trustedGatewaySPIFFEIDs: []string{gateway, "spiffe://cluster.local/ns/other/sa/egress"},
+			certPath:                certPath,
+			keyPath:                 keyPath,
+			caPath:                  caPath,
+			expectSecure:            true,
 		},
 	}
 	for _, tc := range tests {
@@ -134,10 +178,11 @@ func TestBuildExtProcTLS(t *testing.T) {
 			}
 			result, err := buildExtProcTLS(
 				extProcTLSOptions{
-					Source:   source,
-					CertPath: tc.certPath,
-					KeyPath:  tc.keyPath,
-					CAPath:   tc.caPath,
+					TrustedGatewaySPIFFEIDs: strings.Join(tc.trustedGatewaySPIFFEIDs, ","),
+					Source:                  source,
+					CertPath:                tc.certPath,
+					KeyPath:                 tc.keyPath,
+					CAPath:                  tc.caPath,
 					Workload: certsource.WorkloadOptions{
 						Address:   "agentiod.agentio-system.svc:15012",
 						TokenPath: filepath.Join(t.TempDir(), "token"),
@@ -173,6 +218,30 @@ func TestBuildExtProcTLS(t *testing.T) {
 			}
 			if result.RequireClientCert != tc.expectClientCert {
 				t.Errorf("RequireClientCert = %v, want %v", result.RequireClientCert, tc.expectClientCert)
+			}
+			if tc.expectClientCert {
+				opts := append(result.Options, certs.WithClientAuth(tls.RequireAndVerifyClientCert))
+				cfg, err := certs.ServerTLSConfig(result.Provider, opts...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if cfg.VerifyPeerCertificate == nil {
+					t.Fatal("mTLS must enforce gateway identities")
+				}
+				ca := certstest.New(t)
+				for i, id := range tc.trustedGatewaySPIFFEIDs {
+					_, leaf := ca.Issue(t, certstest.LeafSpec{Serial: int64(i + 1), URIs: []string{id}})
+					if err := cfg.VerifyPeerCertificate(nil, [][]*x509.Certificate{{leaf}}); err != nil {
+						t.Errorf("gateway %s rejected: %v", id, err)
+					}
+				}
+				_, other := ca.Issue(t, certstest.LeafSpec{
+					Serial: 3,
+					URIs:   []string{"spiffe://cluster.local/ns/app/sa/default"},
+				})
+				if err := cfg.VerifyPeerCertificate(nil, [][]*x509.Certificate{{other}}); err == nil {
+					t.Error("accepted a non-gateway identity")
+				}
 			}
 			if (result.Workload != nil) != (source == "ca") {
 				t.Errorf("certificate renewal runnable present = %v for source %q", result.Workload != nil, source)

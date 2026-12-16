@@ -143,6 +143,8 @@ Unsupported populated fields are rejected with `Accepted=False` and `Programmed=
 
 Configure a standard HTTP processor explicitly in `data.config`, for example `extProc: {serviceRef: {name: processor, namespace: agentio-system}}`. The chart's inherited Envoy EPE provider includes per-message timeouts and Sandbox attributes that cannot be translated.
 
+The following example requires a plaintext EPE listener. Managed EPE defaults to [gateway-authenticated mTLS](../reference/epe-configuration.md#tls-for-external-processing). Use the Envoy gateway when this authentication is required. Setting `epe.tls.enabled: false` removes caller authentication for every client of that EPE.
+
 To select EPE SecurityProfiles by Workload, request a Workload identity attribute:
 
 ```yaml
