@@ -23,6 +23,7 @@ import (
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	agents "github.com/openkruise/agents-api/agents/v1alpha1"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/internal/testutil"
@@ -160,15 +161,7 @@ func TestGatewayExtProcDependenciesFollowOverrides(t *testing.T) {
 				if err := resource.Value.UnmarshalTo(route); err != nil {
 					t.Fatal(err)
 				}
-				policy := new(udpatypev1.TypedStruct)
-				if err := route.TypedPerFilterConfig["agentio.egress_authorization"].UnmarshalTo(policy); err != nil {
-					t.Fatal(err)
-				}
-				values := policy.Value.GetFields()["filter_config"].GetStructValue().GetFields()["value"].GetStructValue()
-				var denied []string
-				for _, value := range values.GetFields()["denied_cidrs"].GetListValue().GetValues() {
-					denied = append(denied, value.GetStringValue())
-				}
+				denied := gatewayDeniedCIDRs(t, route.TypedPerFilterConfig["agentio.egress_authorization"])
 				if !slices.Equal(denied, settings.EffectiveDeniedCIDRs()) {
 					return false
 				}
@@ -182,6 +175,20 @@ func TestGatewayExtProcDependenciesFollowOverrides(t *testing.T) {
 			return true
 		}, "egress authorization add/update/clear reached every gateway, including ext_proc disabled")
 	}
+}
+
+func gatewayDeniedCIDRs(t *testing.T, config *anypb.Any) []string {
+	t.Helper()
+	policy := new(udpatypev1.TypedStruct)
+	if err := config.UnmarshalTo(policy); err != nil {
+		t.Fatal(err)
+	}
+	values := policy.Value.GetFields()["filter_config"].GetStructValue().GetFields()["value"].GetStructValue()
+	var denied []string
+	for _, value := range values.GetFields()["denied_cidrs"].GetListValue().GetValues() {
+		denied = append(denied, value.GetStringValue())
+	}
+	return denied
 }
 
 func TestHTTPSProxyPolicyKeepsGatewayVariantsPublished(t *testing.T) {

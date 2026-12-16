@@ -103,6 +103,13 @@ func TestExtProcEndpointsFollowServiceAndReadiness(t *testing.T) {
 	fixture.endpoints.ConditionalUpdateObject(ep)
 	fixture.services.ConditionalUpdateObject(service)
 	expectEndpoints("demo/egress-a", networking.ExtProcCluster, []string{ep.Address})
+	denied := append(configv1.MandatoryEgressDeniedCIDRs(), ep.Address+"/32")
+	testutil.Eventually(t, func() bool {
+		snapshot := currentSnapshot(t, fixture.compiler)
+		return gatewayPoliciesMatch(t, snapshot, "demo/egress-a", denied) &&
+			gatewayPoliciesMatch(t, snapshot, "demo/egress-b", denied)
+	}, "the EDS endpoint is denied for forwarding even with a gateway override")
+	protected := gatewayGraphHashes(currentSnapshot(t, fixture.compiler), "demo/egress-a")
 	for _, state := range []struct {
 		ready       bool
 		serving     bool
@@ -115,6 +122,9 @@ func TestExtProcEndpointsFollowServiceAndReadiness(t *testing.T) {
 			want = []string{ep.Address}
 		}
 		expectEndpoints("demo/egress-a", networking.ExtProcCluster, want)
+		if !maps.Equal(protected, gatewayGraphHashes(currentSnapshot(t, fixture.compiler), "demo/egress-a")) {
+			t.Fatal("endpoint readiness changed the forwarding policy")
+		}
 	}
 	fixture.services.DeleteObject(service.ResourceName())
 	expectEndpoints("demo/egress-a", networking.ExtProcCluster, nil)
@@ -122,10 +132,11 @@ func TestExtProcEndpointsFollowServiceAndReadiness(t *testing.T) {
 	expectEndpoints("demo/egress-a", networking.ExtProcCluster, []string{ep.Address})
 	fixture.endpoints.DeleteObject(ep.ResourceName())
 	expectEndpoints("demo/egress-a", networking.ExtProcCluster, nil)
-	if !maps.Equal(beforeA, gatewayGraphHashes(currentSnapshot(t, fixture.compiler), "demo/egress-a")) ||
-		!maps.Equal(beforeB, gatewayGraphHashes(currentSnapshot(t, fixture.compiler), "demo/egress-b")) {
-		t.Fatal("endpoint changes rebuilt CDS/LDS/RDS or changed another gateway")
-	}
+	testutil.Eventually(t, func() bool {
+		snapshot := currentSnapshot(t, fixture.compiler)
+		return maps.Equal(beforeA, gatewayGraphHashes(snapshot, "demo/egress-a")) &&
+			maps.Equal(beforeB, gatewayGraphHashes(snapshot, "demo/egress-b"))
+	}, "all gateway policies restored after endpoint removal")
 	scanner := service
 	scanner.Name, scanner.Hostname = "scanner", "scanner.system.svc.custom"
 	scannerEP := ep

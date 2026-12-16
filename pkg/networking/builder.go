@@ -17,6 +17,7 @@ package networking
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/openkruise/agentio/pkg/util/protoutil"
@@ -68,6 +69,7 @@ type Inputs struct {
 	AdditionalExtProcs         []*configv1.ExtProcProvider
 	ExtProcTLSSecrets          map[string]ExtProcTLSSecrets
 	EgressAuthorization        *configv1.EgressAuthorization
+	DynamicDeniedCIDRs         []string
 	BodyProcessing             *structpb.Struct
 	Services                   []model.Service
 	Endpoints                  []model.Endpoint
@@ -125,6 +127,13 @@ func Build(inputs Inputs) ([]model.Resource, error) {
 //
 //nolint:gocyclo,funlen // Keep gateway assembly and accepted EDS bindings together.
 func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
+	// Like built-in restrictions, cluster-derived addresses apply to native
+	// forwarding without changing eligibility for the legacy wire format.
+	if !inputs.LegacyGateway && len(inputs.DynamicDeniedCIDRs) > 0 {
+		inputs.EgressAuthorization = &configv1.EgressAuthorization{
+			DeniedCidrs: slices.Concat(inputs.EgressAuthorization.GetDeniedCidrs(), inputs.DynamicDeniedCIDRs),
+		}
+	}
 	if err := inputs.EgressAuthorization.Validate(); err != nil {
 		return nil, err
 	}

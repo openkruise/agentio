@@ -128,10 +128,11 @@ func newGatewayResources(
 	failures *failureRecorder,
 	options collectionOptions,
 ) krt.Collection[model.Resource] {
-	authorization := krt.NewCollection(configurations.AsCollection(),
-		func(_ krt.HandlerContext, current configuration) *config.Config[*configv1.EgressAuthorization] {
-			return &config.Config[*configv1.EgressAuthorization]{Value: current.Config.GetEgressAuthorization()}
-		}, options("gateway-egress-authorization")...)
+	authorization := newGatewayAuthorization(configurations, options,
+		func(ctx krt.HandlerContext, cfg *configv1.AgentioConfig) []string {
+			return serviceIPs(ctx, inputs, base, cfg.GetSandboxExtProc().GetServiceRef())
+		},
+	)
 	bodyProcessing := krt.NewCollection(configurations.AsCollection(),
 		func(_ krt.HandlerContext, current configuration) *config.Config[*structpb.Struct] {
 			return &config.Config[*structpb.Struct]{Value: current.Config.GetBodyProcessing()}
@@ -194,9 +195,9 @@ func newGatewayResources(
 			if current := krt.FetchOne(ctx, bodyProcessing); current != nil {
 				audit = current.Value
 			}
-			var egressAuthorization *configv1.EgressAuthorization
+			var egressAuthorization gatewayAuthorization
 			if current := krt.FetchOne(ctx, authorization); current != nil {
-				egressAuthorization = current.Value
+				egressAuthorization = *current
 			}
 			var provider *configv1.ExtProcProvider
 			var additional []*configv1.ExtProcProvider
@@ -218,7 +219,8 @@ func newGatewayResources(
 				GlobalExtProc:              provider,
 				AdditionalExtProcs:         additional,
 				ExtProcTLSSecrets:          tlsRefs,
-				EgressAuthorization:        egressAuthorization,
+				EgressAuthorization:        egressAuthorization.configured,
+				DynamicDeniedCIDRs:         egressAuthorization.dynamicCIDRs,
 				BodyProcessing:             audit,
 				DiscoveryAddress:           inputs.DiscoveryAddress,
 				TrustDomain:                inputs.TrustDomain,
@@ -272,16 +274,10 @@ func gatewayEndpointResources(
 	resources := slices.Clone(gateway.StaticResources)
 	for _, binding := range gateway.EndpointBindings {
 		target := binding.Target
+		service, endpoints := gatewayServiceEndpoints(ctx, inputs, base, target.Namespace, target.Name)
 		var services []model.Service
-		var endpoints []model.Endpoint
-		if service := krt.FetchOne(ctx, inputs.Services,
-			krt.FilterIndex(base.servicesByName, target.Namespace+"/"+target.Name)); service != nil {
+		if service != nil {
 			services = []model.Service{*service}
-			endpoints = krt.Fetch(
-				ctx,
-				inputs.Endpoints,
-				krt.FilterIndex(base.endpointsByService, service.ResourceName()),
-			)
 		}
 		resource, err := binding.BuildResource(services, endpoints)
 		if err != nil {
@@ -290,6 +286,16 @@ func gatewayEndpointResources(
 		resources = append(resources, resource)
 	}
 	return resources, nil
+}
+
+func gatewayServiceEndpoints(
+	ctx krt.HandlerContext, inputs Inputs, base baseIndexes, namespace, name string,
+) (*model.Service, []model.Endpoint) {
+	service := krt.FetchOne(ctx, inputs.Services, krt.FilterIndex(base.servicesByName, namespace+"/"+name))
+	if service == nil {
+		return nil, nil
+	}
+	return service, krt.Fetch(ctx, inputs.Endpoints, krt.FilterIndex(base.endpointsByService, service.ResourceName()))
 }
 
 func newGatewayTrust(
