@@ -50,6 +50,7 @@ pub(crate) trait BodyFilter {
             decoded_bytes: false,
         }
     }
+    fn discard_body(&mut self);
     fn on_event(&mut self, event: &BodyEvent<'_>, bytes_seen: usize) -> Decision;
     fn on_end(self: Box<Self>, end: &BodyEnd, output: &mut FilterOutput) -> Decision;
 }

@@ -178,6 +178,11 @@ impl BodyFilter for Capture {
         }
     }
 
+    fn discard_body(&mut self) {
+        self.views = Vec::new();
+        self.body.clear();
+    }
+
     fn on_event(&mut self, event: &BodyEvent<'_>, _: usize) -> Decision {
         let BodyEvent::Llm(event) = event;
         if let llm::Event::Response(llm::stream::Event::Completed { view, .. }) = event {

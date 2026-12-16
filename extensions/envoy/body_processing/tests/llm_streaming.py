@@ -26,6 +26,7 @@ CASES = {
     "chat-alternatives": (CHAT, None),
     "chat-tool-only": (CHAT, "chat-empty-content.sse"),
     "chat-large-frame": (CHAT, "openai.sse"),
+    "chat-oversized-frame": (CHAT, "openai.sse"),
     "chat-incomplete": (CHAT, "openai.sse"),
     "chat-invalid-json": (CHAT, "openai.sse"),
     "responses-revised": (RESPONSES, "responses.sse"),
@@ -69,6 +70,8 @@ def response_body(case):
             b'"stop_sequence":null}', b'"stop_sequence":null,"container":null,"stop_details":null}')
     if case == "chat-large-frame":
         return data.replace("好".encode(), b"x" * (80 << 10))
+    if case == "chat-oversized-frame":
+        return data.replace("好".encode(), b"x" * (8 << 20))
     if case == "chat-incomplete":
         return data.removesuffix(b"data: [DONE]\n\n")
     if case == "chat-invalid-json":
@@ -123,8 +126,9 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
                     raise TimeoutError("Client did not receive the SSE prefix before HTTP end")
             finally:
                 del self.pending[path]
-        for start in range(offset, len(wire), 97):
-            self.write_chunk(wire[start:start + 97])
+        chunk_size = 16384 if case == "chat-oversized-frame" else 97
+        for start in range(offset, len(wire), chunk_size):
+            self.write_chunk(wire[start:start + chunk_size])
         self.write_chunk(b"")
 
     def write_chunk(self, chunk):
@@ -184,6 +188,7 @@ def check_audits(lines):
         "chat-incomplete": ({"answerStatus": "incomplete_stream", "model": "test-model", "answer": "你好", "tokens": 8},
                             {"usageStatus": "incomplete_stream", "tokens": 8, "calls": calls}),
         "chat-invalid-json": ({"answerStatus": "invalid_json"}, {"usageStatus": "invalid_json"}),
+        "chat-oversized-frame": ({"answerStatus": "too_large"}, {"usageStatus": "too_large"}),
         "responses-revised": ({"answer": "最终no", "model": "test-responses", "tokens": 8}, {"tokens": 8, "calls": calls[:1]}),
         "responses-search": ({"answer": "你好no", "model": "test-responses", "tokens": 8}, {"tokens": 8, "calls": calls[:1]}),
         "anthropic-tools": ({"answer": "你好", "model": "test-claude", "tokens": 12}, {"tokens": 12, "calls": [

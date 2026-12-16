@@ -798,6 +798,34 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_responses_keep_earlier_parts_after_a_long_later_delta() {
+        let wire: String = [
+            json!({"type":"response.output_item.added","output_index":0,
+                "item":{"id":"a","type":"message"}}),
+            json!({"type":"response.output_text.delta","output_index":0,"item_id":"a",
+                "content_index":1,"delta":"x".repeat(512)}),
+            json!({"type":"response.output_text.delta","output_index":0,"item_id":"a",
+                "content_index":0,"delta":"first"}),
+        ]
+        .into_iter()
+        .map(|v| format!("data: {v}\n\n"))
+        .collect();
+        let rows = protocol_records(
+            Format::Llm(Protocol::OpenaiResponses),
+            "text/event-stream",
+            &wire,
+            ParserDirection::Response(Default::default()),
+            &[
+                &[("m", "%EVENT(llm.response.messages):192%")],
+                &[("a", "%EVENT(llm.answer):1024%")],
+            ],
+            "",
+        );
+        assert_eq!(read(&rows[0])["m"][0]["parts"][0]["content"], "first");
+        assert_eq!(read(&rows[1])["a"], format!("first{}", "x".repeat(512)));
+    }
+
+    #[test]
     fn interrupted_responses_reuse_parser_room_and_clip_each_audit() {
         let provisional = "水\n".repeat(512);
         let confirmed = json!({"id":"first","type":"message","role":"assistant",
@@ -1551,6 +1579,15 @@ mod tests {
         };
         let wire = BodyInterest::default();
         for (fields, request, response) in [
+            (
+                vec![
+                    "%EVENT(llm.response.messages):128%",
+                    "%EVENT(llm.response.messages):8192%",
+                    "%EVENT(llm.answer)%",
+                ],
+                None,
+                Some(events),
+            ),
             (
                 vec![
                     "%REQ(X-ID)%",

@@ -30,6 +30,19 @@ struct Group {
 }
 
 impl Group {
+    fn fail(&mut self, error: BodyError) {
+        match &mut self.input {
+            Input::Failed(_) => return,
+            Input::Http(reader) => reader.fail(error),
+            _ => self.input = Input::Failed(error),
+        }
+        // Terminal errors suppress all body fields. Keep subscribers for
+        // the final status and byte counters, including any subsequent data.
+        for filter in &mut self.subscribers {
+            filter.discard_body();
+        }
+    }
+
     fn push(&mut self, bytes: &[u8], size: usize) -> Decision {
         let mut decision = Decision::Continue;
         let mut emit = |event: BodyEvent<'_>| {
@@ -46,7 +59,7 @@ impl Group {
             Input::Count | Input::Failed(_) => Ok(()),
         };
         if let Err(status) = result {
-            self.input = Input::Failed(status)
+            self.fail(status);
         }
         decision
     }
@@ -174,11 +187,7 @@ impl DirectionStream {
     fn fail(&mut self, e: BodyError) {
         self.count_inflated = false;
         if let Some(g) = &mut self.group {
-            match &mut g.input {
-                Input::Failed(_) => {}
-                Input::Http(d) => d.fail(e),
-                _ => g.input = Input::Failed(e),
-            }
+            g.fail(e);
         }
     }
     pub fn push(&mut self, chunk: &[u8]) -> Decision {
