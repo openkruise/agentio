@@ -35,8 +35,11 @@ import (
 
 func TestRewriteRequestHeaders(t *testing.T) {
 	for _, tc := range []struct {
-		name, payload, path string
-		authority, wantPath string
+		name      string
+		payload   string
+		path      string
+		authority string
+		wantPath  string
 	}{
 		{
 			"model gateway", `{"authority":"llm.example:8443","path":{"prefix":{"match":"/","replacement":"/openai/"}}}`,
@@ -64,8 +67,14 @@ func TestRewriteRequestHeaders(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := enginetest.NewSingleFilter(t, enginetest.SingleFilter{Definition: rewrite.Definition(), Payload: tc.payload})
-			v := h.Run(t, enginetest.NewRequest("POST", "api.example", tc.path).Scheme("https").Workload("default", "agent", nil))
+			h := enginetest.NewSingleFilter(
+				t,
+				enginetest.SingleFilter{Definition: rewrite.Definition(), Payload: tc.payload},
+			)
+			v := h.Run(
+				t,
+				enginetest.NewRequest("POST", "api.example", tc.path).Scheme("https").Workload("default", "agent", nil),
+			)
 			v.RequireOutcome(t, "mutated")
 			wantOps := 0
 			if tc.authority != "" {
@@ -131,12 +140,15 @@ func TestMCPRewriteWithBodyCheck(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	client := dns.NewClient(dns.LookupFunc(func(_ context.Context, host string, _ dns.Family) (dns.LookupResult, error) {
-		if host != "mcp.example" {
-			t.Errorf("resolved %q instead of rewritten authority", host)
-		}
-		return dns.LookupResult{Addresses: []netip.Addr{netip.MustParseAddr("192.0.2.10")}}, nil
-	}), time.Second)
+	client := dns.NewClient(
+		dns.LookupFunc(func(_ context.Context, host string, _ dns.Family) (dns.LookupResult, error) {
+			if host != "mcp.example" {
+				t.Errorf("resolved %q instead of rewritten authority", host)
+			}
+			return dns.LookupResult{Addresses: []netip.Addr{netip.MustParseAddr("192.0.2.10")}}, nil
+		}),
+		time.Second,
+	)
 	h := enginetest.New(t, enginetest.Options{
 		Registrations: regs,
 		Resolve: func(context.Context, subject.Subject, *httpreq.HTTPRequest) (engine.Resolution, error) {

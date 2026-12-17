@@ -42,7 +42,9 @@ func New(rule filter.RuleConfig[Config]) filter.Filter {
 func (f *Filter) OnRequestHeaders(_ context.Context, st *filter.Stream) (filter.Action, error) {
 	req := &st.Request
 	if strings.EqualFold(req.Method, http.MethodConnect) {
-		return filter.Stop(filter.Reply{Status: http.StatusForbidden, Details: "agentio_rewrite_connect_unsupported"}), nil
+		return filter.Stop(
+			filter.Reply{Status: http.StatusForbidden, Details: "agentio_rewrite_connect_unsupported"},
+		), nil
 	}
 
 	var path string
@@ -52,7 +54,9 @@ func (f *Filter) OnRequestHeaders(_ context.Context, st *filter.Stream) (filter.
 			var ok bool
 			tail, ok = strings.CutPrefix(req.Path, prefix.Match)
 			if !ok {
-				return filter.Stop(filter.Reply{Status: http.StatusForbidden, Details: "agentio_rewrite_prefix_mismatch"}), nil
+				return filter.Stop(
+					filter.Reply{Status: http.StatusForbidden, Details: "agentio_rewrite_prefix_mismatch"},
+				), nil
 			}
 			replacement = prefix.Replacement
 		}

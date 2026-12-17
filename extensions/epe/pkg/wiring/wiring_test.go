@@ -29,7 +29,17 @@ func TestBuildFiltersOrderIsExplicit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildFilters: %v", err)
 	}
-	want := []string{"block", "mcpacl", "headermutation", "httpcallout", "tokentransform", "oauth2", "rewrite", "proxy", "bypass"}
+	want := []string{
+		"block",
+		"mcpacl",
+		"headermutation",
+		"httpcallout",
+		"tokentransform",
+		"oauth2",
+		"rewrite",
+		"proxy",
+		"bypass",
+	}
 	if len(regs) != len(want) {
 		t.Fatalf("got %d registrations, want %d", len(regs), len(want))
 	}
