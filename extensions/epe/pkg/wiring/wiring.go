@@ -32,6 +32,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/mcpacl"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/oauth2"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/proxy"
+	"github.com/openkruise/agentio/extensions/epe/pkg/filters/rewrite"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform"
 	_ "github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform/signers/aliyun" // registers the AliyunSTS signer
 )
@@ -52,6 +53,7 @@ type Deps struct {
 // credential transformations use the tokentransform signer registry. Invalid
 // configuration fails closed at projection time.
 // HTTP callouts run after header mutation and before credential transformations.
+// Rewrite runs after credential handling and before proxy selection.
 func BuildFilters(deps Deps) ([]filter.Registration, error) {
 	if deps.Providers == nil {
 		return nil, fmt.Errorf("provider registry is required")
@@ -78,6 +80,7 @@ func buildFilters(deps Deps) ([]filter.Registration, error) {
 		httpcallout.NewDefinition(httpcallout.Deps{Client: httpcallout.NewHTTPClient(deps.Providers)}),
 		tokentransform.NewDefinition(ttDeps),
 		oauth2.Definition(deps.Providers),
+		rewrite.Definition(),
 		proxy.Definition(),
 		bypass.Definition(),
 	}

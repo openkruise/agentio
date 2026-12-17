@@ -69,6 +69,32 @@ Token remaining lifetime alone is not permission to cache.
 
 The filter accepts its own `Config` payload and has no dependency on the SecurityProfile API. The adapter projects `tokenTransformation.type: OAuth2` into this payload; the production chain uses the default credential service connection. [Configure OAuth credential isolation](../../docs/tasks/broker-oauth-credentials.md) shows the public operation branches and a lark-cli policy. The existing Identity device-service client supports device authorization, device-code polling, and refresh-token/resource reads; other grants receive `unsupported_grant_type` without calling a device RPC. The protocol layer can recognize other grants, but their execution requires a credential-service implementation that supports them.
 
+## Internal request rewrite filter
+
+The `rewrite` filter runs after credential handling and before proxy selection.
+Supply its payload under the `rewrite` key in `filter.Project`. SecurityProfile
+does not produce this payload yet.
+
+For an MCP service with a fixed gateway route, replace the entire path.
+
+```json
+{"authority":"mcp.example.com","path":{"value":"/services/github/mcp"}}
+```
+
+For a model gateway, keep the API version and endpoint in the path.
+This maps `/v1/responses` to `/openai/v1/responses`.
+
+```json
+{"authority":"llm.example.com:8443","path":{"prefix":{"match":"/","replacement":"/openai/"}}}
+```
+
+Either field can be used alone. The native gateway uses the DNS name in
+`authority` for upstream TLS identity. A host or port change discards the
+endpoint selected for the original destination. The path operation preserves
+the raw query and replaces either the entire path or one case-sensitive
+leading prefix. A prefix mismatch or a CONNECT request returns 403 without
+applying either change.
+
 ## Code layout
 
 ```text
@@ -89,7 +115,7 @@ extensions/epe/
 │   │   └── attributes/      # Envoy attribute and filter-state extraction.
 │   ├── filters/             # Concrete filters implementing the contract:
 │   │   │                    # block, bypass, headermutation, mcpacl,
-│   │   │                    # tokentransform, oauth2.
+│   │   │                    # tokentransform, oauth2, rewrite, proxy.
 │   │   └── tokentransform/
 │   │       └── signers/     # Per-provider request re-signing; aliyun implements the
 │   │                        # published ACS V3/ROA/RPC and OSS V4 signing specs.

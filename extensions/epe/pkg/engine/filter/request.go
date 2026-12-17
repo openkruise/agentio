@@ -26,6 +26,11 @@ import (
 func (s *Stream) AuthorizationView(ops []HeaderOp, route *RouteMutation) *Stream {
 	view := *s
 	view.Request = RequestAfterMutations(s.Request, ops)
+	if view.Request.Host != s.Request.Host || view.Request.Port != s.Request.Port {
+		// The gateway selected this endpoint for the original authority.
+		// Resolve the new destination unless policy explicitly pinned one.
+		view.Upstream = nil
+	}
 	if route != nil {
 		if route.Upstream != nil {
 			view.Upstream = route.Upstream
