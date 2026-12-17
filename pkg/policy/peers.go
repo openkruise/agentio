@@ -15,8 +15,11 @@
 package policy
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"net/netip"
+	"slices"
 
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -59,16 +62,71 @@ func (i TrafficPolicyInputs) validate() error {
 	return nil
 }
 
-// Peer resolution keeps Pod readiness and deletion state from removing a
-// selected IP from policy control; namespace and labels define the peer set.
-func resolvePeers(ctx krt.HandlerContext, peers []agentsv1alpha1.TrafficPolicyPeer, policyNamespace string, inputs TrafficPolicyInputs) []*securityv1.Address {
+type peerPod struct {
+	name string
+	ips  []corev1.PodIP
+}
+
+func projectPeerPod(p *corev1.Pod) peerPod {
+	ips := p.Status.PodIPs
+	if len(ips) == 0 && p.Status.PodIP != "" {
+		ips = []corev1.PodIP{{IP: p.Status.PodIP}}
+	}
+	return peerPod{name: p.Name, ips: ips}
+}
+
+// Share lookups only within one compilation so each KRT context registers
+// its own dependencies, including selectors that currently match no Pods.
+type workloadPeerResult struct {
+	ref       *agentsv1alpha1.TrafficPolicyWorkloadRef
+	addresses []*securityv1.Address
+}
+
+type workloadPeerCache []workloadPeerResult
+
+func (cache *workloadPeerCache) resolve(
+	ctx krt.HandlerContext,
+	ref *agentsv1alpha1.TrafficPolicyWorkloadRef,
+	inputs TrafficPolicyInputs,
+) []*securityv1.Address {
+	for _, hit := range *cache {
+		if hit.ref.Namespace == ref.Namespace && maps.Equal(hit.ref.Selector, ref.Selector) {
+			return hit.addresses
+		}
+	}
+	// PartialFetch still invalidates when a Pod enters or leaves the selector.
+	pods := krt.PartialFetch(ctx, inputs.Pods, projectPeerPod, func(a, b peerPod) bool {
+		return a.name == b.name && slices.Equal(a.ips, b.ips)
+	}, krt.FilterLabel(ref.Selector), krt.FilterIndex(inputs.PodsByNamespace, ref.Namespace))
+	slices.SortFunc(pods, func(a, b peerPod) int { return cmp.Compare(a.name, b.name) })
+	var addresses []*securityv1.Address
+	for _, pod := range pods {
+		for _, ip := range pod.ips {
+			addresses = appendAddress(addresses, ip.IP)
+		}
+	}
+	*cache = append(*cache, workloadPeerResult{ref: ref, addresses: addresses})
+	return addresses
+}
+
+func appendAddress(addresses []*securityv1.Address, value string) []*securityv1.Address {
+	prefix, err := parsePrefix(value)
+	if err != nil {
+		return addresses
+	}
+	return append(addresses, &securityv1.Address{Address: prefix.Addr().AsSlice(), Length: uint32(prefix.Bits())})
+}
+
+func resolvePeers(
+	ctx krt.HandlerContext,
+	peers []agentsv1alpha1.TrafficPolicyPeer,
+	policyNamespace string,
+	inputs TrafficPolicyInputs,
+	cache *workloadPeerCache,
+) []*securityv1.Address {
 	result := make([]*securityv1.Address, 0)
 	add := func(value string) {
-		prefix, err := parsePrefix(value)
-		if err != nil {
-			return
-		}
-		result = append(result, &securityv1.Address{Address: prefix.Addr().AsSlice(), Length: uint32(prefix.Bits())})
+		result = appendAddress(result, value)
 	}
 	for _, peer := range peers {
 		switch {
@@ -87,19 +145,7 @@ func resolvePeers(ctx krt.HandlerContext, peers []agentsv1alpha1.TrafficPolicyPe
 				}
 			}
 		case peer.Workload != nil:
-			pods := krt.FetchSorted(ctx, inputs.Pods,
-				krt.FilterLabel(peer.Workload.Selector),
-				krt.FilterIndex(inputs.PodsByNamespace, peer.Workload.Namespace),
-			)
-			for _, pod := range pods {
-				if len(pod.Status.PodIPs) > 0 {
-					for _, address := range pod.Status.PodIPs {
-						add(address.IP)
-					}
-				} else if pod.Status.PodIP != "" {
-					add(pod.Status.PodIP)
-				}
-			}
+			result = append(result, cache.resolve(ctx, peer.Workload, inputs)...)
 		}
 	}
 	return result

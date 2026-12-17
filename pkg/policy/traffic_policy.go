@@ -125,10 +125,11 @@ func CompileTrafficPolicyRules(
 	}
 	result := &securityv1.TrafficPolicy{}
 	var err error
-	if result.Ingress, err = compileNativeDirection(ctx, rules.Ingress, namespace, inputs, true); err != nil {
+	var cache workloadPeerCache
+	if result.Ingress, err = compileNativeDirection(ctx, rules.Ingress, namespace, inputs, true, &cache); err != nil {
 		return nil, err
 	}
-	if result.Egress, err = compileNativeDirection(ctx, rules.Egress, namespace, inputs, false); err != nil {
+	if result.Egress, err = compileNativeDirection(ctx, rules.Egress, namespace, inputs, false, &cache); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -140,6 +141,7 @@ func compileNativeDirection(
 	namespace string,
 	inputs TrafficPolicyInputs,
 	ingress bool,
+	cache *workloadPeerCache,
 ) (*securityv1.TrafficPolicy_RuleSet, error) {
 	if direction == nil {
 		return nil, nil
@@ -172,7 +174,7 @@ func compileNativeDirection(
 		if result == nil {
 			result = &securityv1.TrafficPolicy_RuleSet{}
 		}
-		addresses := resolvePeers(ctx, peers, namespace, inputs)
+		addresses := resolvePeers(ctx, peers, namespace, inputs, cache)
 		if len(addresses) == 0 {
 			continue
 		}
