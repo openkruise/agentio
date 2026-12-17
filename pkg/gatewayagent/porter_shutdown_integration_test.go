@@ -453,12 +453,13 @@ func TestPorterPodTermination(t *testing.T) {
 		{Name: "config", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		{Name: "sds", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 	}
+	envoyStatusPort := freePort(t)
 	options, err := json.Marshal(
 		map[string]any{
 			"concurrency":                 1,
 			"adminPort":                   admin,
 			"statusPort":                  status,
-			"envoyStatusPort":             freePort(t),
+			"envoyStatusPort":             envoyStatusPort,
 			"prometheusPort":              freePort(t),
 			"drainDuration":               "1s",
 			"terminationDrainDuration":    "40s",
@@ -497,7 +498,7 @@ func TestPorterPodTermination(t *testing.T) {
 	proxy.Ports = nil
 	for _, probe := range []*corev1.Probe{proxy.ReadinessProbe, proxy.StartupProbe, proxy.LivenessProbe} {
 		if probe != nil && probe.HTTPGet != nil {
-			probe.HTTPGet.Port = intstr.FromInt(status)
+			probe.HTTPGet.Port = intstr.FromInt(envoyStatusPort)
 			probe.PeriodSeconds = 1
 		}
 	}

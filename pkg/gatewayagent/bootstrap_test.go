@@ -20,8 +20,10 @@ import (
 	"testing"
 	"time"
 
+	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	internallistener "github.com/envoyproxy/go-control-plane/envoy/extensions/bootstrap/internal_listener/v3"
 	validator "github.com/envoyproxy/go-control-plane/envoy/extensions/config/validators/dynamic_modules/v3"
+	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	httpupstreamv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
 	"google.golang.org/protobuf/encoding/protojson"
 )
@@ -107,6 +109,31 @@ func TestCommunityBootstrap(t *testing.T) {
 		if len(b.BootstrapExtensions) != 1 || b.BootstrapExtensions[0].Name != "envoy.bootstrap.internal_listener" {
 			t.Fatal("unexpected bootstrap extensions")
 		}
+	}
+}
+
+func TestGatewayHealthRoutes(t *testing.T) {
+	b, err := bootstrapConfig(testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := b.StaticResources.Listeners[0]
+	if listener.GetAddress().GetSocketAddress().GetPortValue() != 15021 {
+		t.Fatalf("unexpected status listener address %v", listener.GetAddress())
+	}
+	manager := &hcm.HttpConnectionManager{}
+	if err := listener.FilterChains[0].Filters[0].GetTypedConfig().UnmarshalTo(manager); err != nil {
+		t.Fatal(err)
+	}
+	routes := map[string]*routev3.Route{}
+	for _, route := range manager.GetRouteConfig().VirtualHosts[0].Routes {
+		routes[route.GetMatch().GetPath()] = route
+	}
+	if ready := routes["/healthz/ready"]; ready.GetRoute().GetCluster() != "agent" {
+		t.Errorf("expected readiness to reach the gateway agent, got %v", ready)
+	}
+	if live := routes["/healthz/live"]; live.GetDirectResponse().GetStatus() != 200 {
+		t.Errorf("expected Envoy to answer liveness directly with 200, got %v", live)
 	}
 }
 

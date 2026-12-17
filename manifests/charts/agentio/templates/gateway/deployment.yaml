@@ -100,6 +100,11 @@ spec:
           readinessProbe:
             httpGet: {path: /healthz/ready, port: 15021}
             periodSeconds: 15
+          livenessProbe:
+            httpGet: {path: /healthz/live, port: 15021}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 9
           startupProbe:
             httpGet: {path: /healthz/ready, port: 15021}
             failureThreshold: 60
