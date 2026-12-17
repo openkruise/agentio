@@ -111,7 +111,7 @@ func getCommonTestCases() []struct {
 			func(cfg *config.Config) {
 				cfg.NativeNftables = true
 				cfg.PreserveVirtualInterfaceLocalTraffic = true
-				cfg.RerouteVirtualInterfaces = "veth0,tap+,tap*"
+				cfg.RerouteVirtualInterfaces = "veth0,tap+,tap*,docker0,br-+"
 				cfg.OutboundIPRangesInclude = "*"
 				cfg.InboundPortsInclude = "*"
 				cfg.InboundPortsExclude = "15090,15021,15020"

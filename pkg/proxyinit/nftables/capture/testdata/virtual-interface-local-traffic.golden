@@ -6,8 +6,7 @@ add chain inet agentio-proxy-nat agentio-inbound
 add chain inet agentio-proxy-nat agentio-redirect
 add chain inet agentio-proxy-nat agentio-in-redirect
 add chain inet agentio-proxy-nat agentio-output
-add rule inet agentio-proxy-nat prerouting iifname "veth0" counter return
-insert rule inet agentio-proxy-nat prerouting index 0 iifname "tap*" counter return
+add rule inet agentio-proxy-nat prerouting iifname { "br-*", "docker0", "tap*", "veth0" } counter return
 add rule inet agentio-proxy-nat agentio-inbound meta l4proto tcp tcp dport 15008 counter return
 add rule inet agentio-proxy-nat agentio-redirect meta l4proto tcp counter redirect to :15001
 add rule inet agentio-proxy-nat agentio-in-redirect meta l4proto tcp counter redirect to :15006
@@ -25,14 +24,8 @@ add rule inet agentio-proxy-nat agentio-output oifname lo meta l4proto tcp ip da
 add rule inet agentio-proxy-nat agentio-output oifname lo skgid != 1337 counter return
 add rule inet agentio-proxy-nat agentio-output skgid 1337 counter return
 add rule inet agentio-proxy-nat agentio-output ip daddr 127.0.0.1/32 counter return
-add rule inet agentio-proxy-nat agentio-output meta l4proto tcp oifname "veth0" counter return
-add rule inet agentio-proxy-nat agentio-output meta l4proto tcp oifname "tap*" counter return
+add rule inet agentio-proxy-nat agentio-output meta l4proto tcp oifname { "br-*", "docker0", "tap*", "veth0" } counter return
 add rule inet agentio-proxy-nat agentio-output counter jump agentio-redirect
-insert rule inet agentio-proxy-nat prerouting index 0 iifname "veth0" counter jump agentio-redirect
-insert rule inet agentio-proxy-nat prerouting index 0 iifname "tap*" counter jump agentio-redirect
-insert rule inet agentio-proxy-nat prerouting index 0 meta l4proto tcp iifname "veth0" fib daddr type local counter return
-insert rule inet agentio-proxy-nat prerouting index 0 meta l4proto tcp iifname "veth0" fib daddr oifname "veth0" counter return
-insert rule inet agentio-proxy-nat prerouting index 0 meta l4proto tcp iifname "veth0" fib daddr oifname "tap*" counter return
-insert rule inet agentio-proxy-nat prerouting index 0 meta l4proto tcp iifname "tap*" fib daddr type local counter return
-insert rule inet agentio-proxy-nat prerouting index 0 meta l4proto tcp iifname "tap*" fib daddr oifname "veth0" counter return
-insert rule inet agentio-proxy-nat prerouting index 0 meta l4proto tcp iifname "tap*" fib daddr oifname "tap*" counter return
+insert rule inet agentio-proxy-nat prerouting index 0 iifname { "br-*", "docker0", "tap*", "veth0" } counter jump agentio-redirect
+insert rule inet agentio-proxy-nat prerouting index 0 meta l4proto tcp iifname { "br-*", "docker0", "tap*", "veth0" } fib daddr type local counter return
+insert rule inet agentio-proxy-nat prerouting index 0 meta l4proto tcp iifname { "br-*", "docker0", "tap*", "veth0" } fib daddr oifname { "br-*", "docker0", "tap*", "veth0" } counter return

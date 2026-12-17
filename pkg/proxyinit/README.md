@@ -133,6 +133,8 @@ For Docker-in-Docker, use `docker0,br-*` instead. The list supplied by `-k` or `
 
 For TCP arriving on a selected interface, nftables checks whether the destination belongs to the parent network namespace (including its Pod IP) or routes through any selected interface. These connections skip Agentio capture, as do parent connections routed through a selected interface. Normal kernel forwarding, firewall and network isolation rules still apply. Other destinations follow the configured outbound rules.
 
+Proxy-init groups the interface patterns in anonymous nftables sets. The two FIB rules cover the full list, so their counters aggregate matches across interfaces.
+
 **Only select trusted, local-facing interfaces.** This option covers all local TCP listeners and every destination routed through the selected interfaces. A tunnel or uplink can also route remote destinations. In managed environments the injector must restrict which interfaces a workload can select.
 
 In this mode Agentio runs NAT PREROUTING at priority `-101`, before standard destination NAT at `-100`. External connections remain subject to inbound capture while local connections can reach published ports. The configured OUTPUT priority is unchanged.
