@@ -15,7 +15,7 @@ Dry-run also follows upstream behavior: the iptables backend generates rules wit
 | Environment | Flag | Default | Behavior |
 | --- | --- | --- | --- |
 | `AGENTIO_NATIVE_NFTABLES` | `--native-nftables` | `false` | Use native nftables. Failure is reported without backend fallback. |
-| `AGENTIO_PRESERVE_BRIDGE_LOCAL_TRAFFIC` | `--preserve-bridge-local-traffic` | `false` | Leave local TCP connections on selected Docker bridges to the kernel and Docker. Requires native nftables and `-k`. |
+| `AGENTIO_PRESERVE_VIRTUAL_INTERFACE_LOCAL_TRAFFIC` | `--preserve-virtual-interface-local-traffic` | `false` | Keep local TCP on trusted virtual interfaces out of proxy capture. Requires native nftables and `-k`. |
 | `AGENTIO_FORCE_IPTABLES_BINARY` | `--force-iptables-binary` | empty | Select `legacy` or `nft` explicitly for the iptables backend. |
 | `AGENTIO_NATIVE_NFTABLES_OUTPUT_PRIORITY` | `--native-nftables-output-priority` | `-100` | Signed 32-bit priority greater than `-200`; custom values require native nftables. |
 | `AGENTIO_REJECT_NON_TCP` | `--reject-non-tcp` | `false` | Capture all TCP/UDP port 53 DNS and reject other non-TCP output, with the exceptions below. |
@@ -119,21 +119,23 @@ The earlier Agentio camelCase annotation spellings are no longer read. Helm valu
 
 The pinned external CNI still requires its legacy traffic/status annotations; the injector projects Agentio inputs into those keys only when CNI is enabled. That CNI owns traffic capture in its mode; proxy-init performs validation only. These proxy-init options therefore target init-container / guest-local capture. Existing ztunnel protocol environment variables remain governed by the pinned ztunnel binary and are not renamed by this migration.
 
-### Local TCP traffic on Docker bridges
+### Local TCP traffic on virtual interfaces
 
-For Docker-in-Docker, set these variables on the proxy-init container to keep local TCP connections out of the proxy.
+To preserve local TCP connections while capturing outbound traffic from guests or nested containers, set these variables on the proxy-init container. This example selects two routed interfaces.
 
 ```sh
 AGENTIO_NATIVE_NFTABLES=true
-AGENTIO_REROUTE_VIRTUAL_INTERFACES='docker0,br-*'
-AGENTIO_PRESERVE_BRIDGE_LOCAL_TRAFFIC=true
+AGENTIO_REROUTE_VIRTUAL_INTERFACES='veth0,tap*'
+AGENTIO_PRESERVE_VIRTUAL_INTERFACE_LOCAL_TRAFFIC=true
 ```
 
-With this option enabled, the interface list must contain at least one of `docker0` and `br-*`. The iptables spelling `br-+` also selects `br-*`. Other interfaces are rejected. Setting `-k` alone preserves the existing capture behavior.
+For Docker-in-Docker, use `docker0,br-*` instead. The list supplied by `-k` or `AGENTIO_REROUTE_VIRTUAL_INTERFACES` must contain at least one name or prefix. In this mode, a trailing `+` is equivalent to `*`. Patterns are limited to 15 bytes and accept letters, digits, dots, underscores and hyphens with an optional final wildcard. Bare wildcards are rejected. Setting `-k` alone keeps the existing capture behavior.
 
-For TCP arriving on a selected bridge, nftables checks whether the destination belongs to the parent network namespace (including its Pod IP) or routes through a selected bridge. These connections skip Agentio capture. This includes **all local TCP listeners**, even ports Docker has not published. Parent connections routed through a selected bridge also skip capture. Docker still enforces its own forwarding and isolation rules. Traffic to other destinations follows the configured outbound rules.
+For TCP arriving on a selected interface, nftables checks whether the destination belongs to the parent network namespace (including its Pod IP) or routes through any selected interface. These connections skip Agentio capture, as do parent connections routed through a selected interface. Normal kernel forwarding, firewall and network isolation rules still apply. Other destinations follow the configured outbound rules.
 
-In this mode Agentio runs NAT PREROUTING at priority `-101`, before Docker's usual DNAT priority of `-100`. This keeps external connections subject to inbound capture while allowing Docker to translate local connections to published ports. The configured OUTPUT priority is unchanged.
+**Only select trusted, local-facing interfaces.** This option covers all local TCP listeners and every destination routed through the selected interfaces. A tunnel or uplink can also route remote destinations. In managed environments the injector must restrict which interfaces a workload can select.
+
+In this mode Agentio runs NAT PREROUTING at priority `-101`, before standard destination NAT at `-100`. External connections remain subject to inbound capture while local connections can reach published ports. The configured OUTPUT priority is unchanged.
 
 ## Firewall ordering and verification
 

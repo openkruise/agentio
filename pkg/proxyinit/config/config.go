@@ -22,6 +22,7 @@ import (
 	"net/netip"
 	"os"
 	"os/user"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -94,8 +95,8 @@ type Config struct {
 	NativeNftables           bool       `json:"AGENTIO_NATIVE_NFTABLES"`
 	ForceIptablesBinary      string     `json:"AGENTIO_FORCE_IPTABLES_BINARY"`
 
-	NativeNftablesOutputPriority string `json:"AGENTIO_NATIVE_NFTABLES_OUTPUT_PRIORITY"`
-	PreserveBridgeLocalTraffic   bool   `json:"AGENTIO_PRESERVE_BRIDGE_LOCAL_TRAFFIC"`
+	NativeNftablesOutputPriority         string `json:"AGENTIO_NATIVE_NFTABLES_OUTPUT_PRIORITY"`
+	PreserveVirtualInterfaceLocalTraffic bool   `json:"AGENTIO_PRESERVE_VIRTUAL_INTERFACE_LOCAL_TRAFFIC"`
 }
 
 type NetworkRange struct {
@@ -142,7 +143,9 @@ func (c *Config) Print() {
 	b.WriteString(fmt.Sprintf("RESOLVER_SERVERS=%s,%s\n", c.DNSServersV4, c.DNSServersV6))
 	b.WriteString(fmt.Sprintf("AGENTIO_NETWORK_NAMESPACE=%s\n", c.NetworkNamespace))
 	b.WriteString(fmt.Sprintf("AGENTIO_CNI_MODE=%s\n", strconv.FormatBool(c.HostFilesystemPodNetwork)))
-	b.WriteString(fmt.Sprintf("AGENTIO_PRESERVE_BRIDGE_LOCAL_TRAFFIC=%t\n", c.PreserveBridgeLocalTraffic))
+	b.WriteString(
+		fmt.Sprintf("AGENTIO_PRESERVE_VIRTUAL_INTERFACE_LOCAL_TRAFFIC=%t\n", c.PreserveVirtualInterfaceLocalTraffic),
+	)
 	b.WriteString(fmt.Sprintf("AGENTIO_EXCLUDE_INTERFACES=%s\n", c.ExcludeInterfaces))
 	b.WriteString(fmt.Sprintf("AGENTIO_RECONCILE=%t\n", c.Reconcile))
 	b.WriteString(fmt.Sprintf("AGENTIO_CLEANUP_ONLY=%t\n", c.CleanupOnly))
@@ -152,6 +155,9 @@ func (c *Config) Print() {
 	b.WriteString(fmt.Sprintf("AGENTIO_FORCE_IPTABLES_BINARY=%s\n", c.ForceIptablesBinary))
 	log.Info(fmt.Sprintf("Agentio effective config:\n%s", b.String()))
 }
+
+// Match interface names or prefixes, never a wildcard that selects every interface.
+var virtualInterfacePattern = regexp.MustCompile(`^[a-zA-Z0-9_.-]+[+*]?$`)
 
 func (c *Config) Validate() error {
 	if c.InboundInterceptionMode != "" && c.InboundInterceptionMode != "REDIRECT" {
@@ -165,19 +171,17 @@ func (c *Config) Validate() error {
 			return err
 		}
 	}
-	if c.PreserveBridgeLocalTraffic {
+	if c.PreserveVirtualInterfaceLocalTraffic {
 		if !c.NativeNftables {
-			return fmt.Errorf("preserve-bridge-local-traffic requires native nftables")
+			return fmt.Errorf("preserve-virtual-interface-local-traffic requires native nftables")
 		}
-		bridges := Split(c.RerouteVirtualInterfaces)
-		if len(bridges) == 0 {
-			return fmt.Errorf("preserve-bridge-local-traffic requires at least one bridge in -k")
+		interfaces := Split(c.RerouteVirtualInterfaces)
+		if len(interfaces) == 0 {
+			return fmt.Errorf("preserve-virtual-interface-local-traffic requires at least one interface in -k")
 		}
-		for _, name := range bridges {
-			switch name {
-			case "docker0", "br-*", "br-+":
-			default:
-				return fmt.Errorf("unsupported Docker bridge %q", name)
+		for _, name := range interfaces {
+			if len(name) > 15 || name == "." || name == ".." || !virtualInterfacePattern.MatchString(name) {
+				return fmt.Errorf("invalid virtual interface pattern %q", name)
 			}
 		}
 	}

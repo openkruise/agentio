@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"slices"
 	"strconv"
+	"strings"
 
 	agentlog "github.com/openkruise/agentio/pkg/log"
 
@@ -76,18 +77,18 @@ func NewNftablesConfigurator(cfg *config.Config, nftProvider NftProviderFunc) (*
 	}
 
 	interfaces := config.Split(cfg.RerouteVirtualInterfaces)
-	if cfg.PreserveBridgeLocalTraffic {
-		var bridges []string
+	if cfg.PreserveVirtualInterfaceLocalTraffic {
+		var patterns []string
 		for _, name := range interfaces {
-			if name == "br-+" {
-				name = "br-*"
+			if prefix, ok := strings.CutSuffix(name, "+"); ok {
+				name = prefix + "*"
 			}
 			quoted := strconv.Quote(name)
-			if !slices.Contains(bridges, quoted) {
-				bridges = append(bridges, quoted)
+			if !slices.Contains(patterns, quoted) {
+				patterns = append(patterns, quoted)
 			}
 		}
-		interfaces = bridges
+		interfaces = patterns
 	}
 	return &NftablesConfigurator{
 		virtualInterfaces: interfaces,
@@ -598,21 +599,21 @@ func (cfg *NftablesConfigurator) Run() (*knftables.Transaction, error) {
 			"return")
 	}
 
-	if cfg.cfg.PreserveBridgeLocalTraffic {
-		for _, bridge := range cfg.virtualInterfaces {
+	if cfg.cfg.PreserveVirtualInterfaceLocalTraffic {
+		for _, iface := range cfg.virtualInterfaces {
 			cfg.ruleBuilder.AppendRule(constants.AgentioOutputChain, constants.AgentioProxyNatTable,
-				"meta l4proto tcp", "oifname", bridge, constants.Counter, "return")
+				"meta l4proto tcp", "oifname", iface, constants.Counter, "return")
 		}
 	}
 	cfg.handleOutboundPortsInclude()
 
 	cfg.handleOutboundIncludeRules(ipv4RangesInclude, ipv6RangesInclude)
 
-	// The outbound rules above insert at index zero. Put bridge-local TCP
-	// ahead of them so Docker can apply its own forwarding/isolation policy.
-	if cfg.cfg.PreserveBridgeLocalTraffic {
+	// The outbound rules above insert at index zero. Check local TCP
+	// destinations before redirecting traffic from a virtual interface.
+	if cfg.cfg.PreserveVirtualInterfaceLocalTraffic {
 		for _, in := range cfg.virtualInterfaces {
-			// A published port can target the bridge gateway or an address on another local interface.
+			// A local destination can belong to another interface, such as the Pod IP.
 			cfg.ruleBuilder.InsertRule(constants.PreroutingChain, constants.AgentioProxyNatTable, 0,
 				"meta l4proto tcp", "iifname", in, "fib daddr type local", constants.Counter, "return")
 			for _, out := range cfg.virtualInterfaces {
@@ -978,9 +979,9 @@ func (cfg *NftablesConfigurator) addAgentioNatTableRules(tx *knftables.Transacti
 	}
 
 	preroutingPriority := knftables.DNATPriority
-	if cfg.cfg.PreserveBridgeLocalTraffic {
-		// Capture external inbound TCP before Docker DNAT (-100). Local bridge
-		// connections return from our chain so Docker can publish ports.
+	if cfg.cfg.PreserveVirtualInterfaceLocalTraffic {
+		// Capture external inbound TCP before port publishing DNAT (-100).
+		// Local connections return from our chain and still reach DNAT.
 		preroutingPriority = "-101"
 	}
 	chains := []knftables.Chain{

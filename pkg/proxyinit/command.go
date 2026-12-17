@@ -165,9 +165,9 @@ func bindCmdlineFlags(cfg *config.Config, fs *pflag.FlagSet) {
 		"Comma separated list of virtual interfaces whose inbound traffic (from VM) will be treated as outbound.",
 		&cfg.RerouteVirtualInterfaces)
 
-	bind(fs, constants.PreserveBridgeLocalTraffic, "",
-		"Leave local TCP traffic on Docker bridges listed in -k to Docker (native nftables only).",
-		&cfg.PreserveBridgeLocalTraffic)
+	bind(fs, constants.PreserveVirtualInterfaceLocalTraffic, "",
+		"Preserve local TCP traffic on trusted virtual interfaces listed in -k (native nftables only).",
+		&cfg.PreserveVirtualInterfaceLocalTraffic)
 
 	bind(fs, constants.DryRun, "n", "Do not call any external dependencies like iptables.",
 		&cfg.DryRun)

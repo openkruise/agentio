@@ -107,11 +107,11 @@ func getCommonTestCases() []struct {
 			func(cfg *config.Config) {},
 		},
 		{
-			"dind-bridges",
+			"virtual-interface-local-traffic",
 			func(cfg *config.Config) {
 				cfg.NativeNftables = true
-				cfg.PreserveBridgeLocalTraffic = true
-				cfg.RerouteVirtualInterfaces = "docker0,br-+,br-*"
+				cfg.PreserveVirtualInterfaceLocalTraffic = true
+				cfg.RerouteVirtualInterfaces = "veth0,tap+,tap*"
 				cfg.OutboundIPRangesInclude = "*"
 				cfg.InboundPortsInclude = "*"
 				cfg.InboundPortsExclude = "15090,15021,15020"
