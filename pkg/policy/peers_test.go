@@ -31,28 +31,28 @@ import (
 	"github.com/openkruise/agentio/pkg/model"
 )
 
-type countingPodIndex struct {
-	krt.Index[string, *corev1.Pod]
+type countingPeerIndex[T any] struct {
+	krt.Index[string, T]
 	lookups int
 }
 
-func (i *countingPodIndex) Lookup(namespace string) []*corev1.Pod {
+func (i *countingPeerIndex[T]) Lookup(key string) []T {
 	i.lookups++
-	return i.Index.Lookup(namespace)
+	return i.Index.Lookup(key)
 }
 
 func TestWorkloadPeerCacheScope(t *testing.T) {
 	inputs := testTrafficPolicyInputs("root", nil, nil, nil, nil)
-	index := &countingPodIndex{Index: inputs.PodsByNamespace}
+	index := &countingPeerIndex[*corev1.Pod]{Index: inputs.PodsByNamespace}
 	inputs.PodsByNamespace = index
-	var cache workloadPeerCache
+	var cache peerCache
 	for _, ref := range []agentsv1alpha1.TrafficPolicyWorkloadRef{
 		{Namespace: "a", Selector: map[string]string{"role": "api", "app": "one"}},
 		{Namespace: "a", Selector: map[string]string{"app": "one", "role": "api"}},
 		{Namespace: "b", Selector: map[string]string{"role": "api", "app": "one"}},
 		{Namespace: "a", Selector: map[string]string{"role": "api", "app": "two"}},
 	} {
-		cache.resolve(krt.TestingDummyContext{}, &ref, inputs)
+		cache.resolveWorkload(krt.TestingDummyContext{}, &ref, inputs)
 	}
 	if index.lookups != 3 {
 		t.Fatalf("got %d lookups for three distinct empty selections", index.lookups)
@@ -68,7 +68,7 @@ func TestWorkloadPeerDependencies(t *testing.T) {
 		}
 		pods := krt.NewMutableCollection(nil, []*corev1.Pod{pod}, krt.WithStop(stop))
 		inputs := testTrafficPolicyInputs("root", nil, nil, pods.AsCollection(), nil)
-		index := &countingPodIndex{Index: inputs.PodsByNamespace}
+		index := &countingPeerIndex[*corev1.Pod]{Index: inputs.PodsByNamespace}
 		inputs.PodsByNamespace = index
 		peer := func() []agentsv1alpha1.TrafficPolicyPeer {
 			return []agentsv1alpha1.TrafficPolicyPeer{{Workload: &agentsv1alpha1.TrafficPolicyWorkloadRef{
@@ -85,54 +85,7 @@ func TestWorkloadPeerDependencies(t *testing.T) {
 				{Action: agentsv1alpha1.RuleActionAllow, To: peer()},
 			}},
 		}}
-		sources := krt.NewStaticCollection(nil, []model.TrafficPolicy{source}, krt.WithStop(stop))
-		compiled := krt.NewCollection(
-			sources,
-			func(ctx krt.HandlerContext, src model.TrafficPolicy) *CompiledTrafficPolicy {
-				p, err := CompileTrafficPolicy(ctx, src, inputs)
-				if err != nil {
-					t.Error(err)
-				}
-				return p
-			},
-			krt.WithStop(stop),
-		)
-		if !compiled.WaitUntilSynced(stop) {
-			t.Fatal("policy did not sync")
-		}
-		check := func(lookups int, ips ...string) {
-			t.Helper()
-			synctest.Wait()
-			if index.lookups != lookups {
-				t.Fatalf("got %d namespace lookups, want %d", index.lookups, lookups)
-			}
-			p := compiled.List()[0].Policy
-			for _, direction := range []*securityv1.TrafficPolicy_RuleSet{p.Ingress, p.Egress} {
-				if len(ips) == 0 {
-					if direction == nil || len(direction.Rules) != 0 {
-						t.Fatalf("expected empty default-deny direction, got %v", direction)
-					}
-					continue
-				}
-				if len(direction.Rules) != 2 {
-					t.Fatalf("missing rules: %v", direction)
-				}
-				for _, rule := range direction.Rules {
-					got := rule.Match.SourceIps
-					if direction == p.Egress {
-						got = rule.Match.DestinationIps
-					}
-					if len(got) != len(ips) {
-						t.Fatalf("got %v, want %v", got, ips)
-					}
-					for i, ip := range ips {
-						if addr, _ := netip.AddrFromSlice(got[i].Address); addr.String() != ip {
-							t.Fatalf("got %v, want %v", addr, ip)
-						}
-					}
-				}
-			}
-		}
+		check := peerChecker(t, source, inputs, &index.lookups)
 		check(1, "10.0.0.1")
 		pod = pod.DeepCopy()
 		pod.Annotations = map[string]string{"change": "true"}
@@ -157,6 +110,175 @@ func TestWorkloadPeerDependencies(t *testing.T) {
 		pods.UpdateObject(pod)
 		check(6, "10.0.0.2", "2001:db8::1")
 	})
+}
+
+func TestServicePeerDependencies(t *testing.T) {
+	for _, name := range []string{"api", "*"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				testServicePeerDependencies(t, name)
+			})
+		})
+	}
+}
+
+func testServicePeerDependencies(t *testing.T, name string) {
+	stop := t.Context().Done()
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "api"},
+		Spec:       corev1.ServiceSpec{ClusterIP: "10.0.0.1"},
+	}
+	slice := &discoveryv1.EndpointSlice{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "part", Labels: map[string]string{
+			discoveryv1.LabelServiceName: "api",
+		}},
+		AddressType: discoveryv1.AddressTypeIPv4,
+		Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"10.1.0.1"}}},
+	}
+	services := krt.NewMutableCollection(nil, []*corev1.Service{service}, krt.WithStop(stop))
+	parts := krt.NewMutableCollection(nil, []*discoveryv1.EndpointSlice{slice}, krt.WithStop(stop))
+	inputs := testTrafficPolicyInputs("root", services.AsCollection(), parts.AsCollection(), nil, nil)
+	index := &countingPeerIndex[*discoveryv1.EndpointSlice]{Index: inputs.EndpointSlicesByService}
+	inputs.EndpointSlicesByService = index
+	from := &agentsv1alpha1.TrafficPolicyServiceRef{Name: name}
+	to := &agentsv1alpha1.TrafficPolicyServiceRef{Name: name, Namespace: "ns"}
+	if name == "*" {
+		from.Name = ""
+	}
+	src := model.TrafficPolicy{Name: "policy", Namespace: "ns", Spec: agentsv1alpha1.TrafficPolicySpec{
+		Ingress: &agentsv1alpha1.TrafficPolicyDirection{Rules: []agentsv1alpha1.TrafficPolicyRule{{
+			Action: agentsv1alpha1.RuleActionAllow, From: []agentsv1alpha1.TrafficPolicyPeer{{Service: from}},
+		}}},
+		Egress: &agentsv1alpha1.TrafficPolicyDirection{Rules: []agentsv1alpha1.TrafficPolicyRule{{
+			Action: agentsv1alpha1.RuleActionAllow, To: []agentsv1alpha1.TrafficPolicyPeer{{Service: to}},
+		}}},
+	}}
+	check := peerChecker(t, src, inputs, &index.lookups)
+	check(1, "10.0.0.1", "10.1.0.1")
+	service = service.DeepCopy()
+	service.Annotations = map[string]string{"change": "yes"}
+	services.UpdateObject(service)
+	slice = slice.DeepCopy()
+	slice.Endpoints[0].Conditions.Ready = new(false)
+	slice.Ports = []discoveryv1.EndpointPort{{Port: new(int32(80))}}
+	parts.UpdateObject(slice)
+	check(1, "10.0.0.1", "10.1.0.1")
+	slice = slice.DeepCopy()
+	slice.Endpoints[0].Addresses[0] = "10.1.0.2"
+	parts.UpdateObject(slice)
+	check(2, "10.0.0.1", "10.1.0.2")
+	slice = slice.DeepCopy()
+	slice.Labels[discoveryv1.LabelServiceName] = "other"
+	parts.UpdateObject(slice)
+	check(3, "10.0.0.1")
+	slice = slice.DeepCopy()
+	slice.Labels[discoveryv1.LabelServiceName] = "api"
+	parts.UpdateObject(slice)
+	check(4, "10.0.0.1", "10.1.0.2")
+	services.DeleteObject("ns/api")
+	check(4)
+	service = service.DeepCopy()
+	service.Spec.ClusterIP = corev1.ClusterIPNone
+	services.UpdateObject(service)
+	check(5, "10.1.0.2")
+	parts.DeleteObject("ns/part")
+	check(6)
+	slice = slice.DeepCopy()
+	slice.AddressType = discoveryv1.AddressTypeFQDN
+	parts.UpdateObject(slice)
+	check(7)
+}
+
+func TestServicePeerCacheScope(t *testing.T) {
+	services := krt.NewStaticCollection(nil, []*corev1.Service{
+		{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "other", Name: "api"},
+			Spec:       corev1.ServiceSpec{ClusterIP: "10.0.0.1"},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "db"},
+			Spec:       corev1.ServiceSpec{ClusterIP: "10.0.0.2"},
+		},
+	}, krt.WithStop(t.Context().Done()))
+	inputs := testTrafficPolicyInputs("root", services, nil, nil, nil)
+	var cache peerCache
+	for _, tc := range []struct {
+		ref  agentsv1alpha1.TrafficPolicyServiceRef
+		want string
+	}{
+		{agentsv1alpha1.TrafficPolicyServiceRef{Name: "api"}, ""},
+		{agentsv1alpha1.TrafficPolicyServiceRef{Namespace: "other", Name: "api"}, "10.0.0.1"},
+		{agentsv1alpha1.TrafficPolicyServiceRef{Name: "db"}, "10.0.0.2"},
+	} {
+		got := cache.resolveService(krt.TestingDummyContext{}, &tc.ref, "ns", inputs)
+		if tc.want == "" && len(got) == 0 {
+			continue
+		}
+		if len(got) != 1 {
+			t.Fatalf("peer %v got %v, want %q", tc.ref, got, tc.want)
+		}
+		if ip, _ := netip.AddrFromSlice(got[0].Address); ip.String() != tc.want {
+			t.Fatalf("peer %v got %v, want %q", tc.ref, ip, tc.want)
+		}
+	}
+}
+
+func peerChecker(
+	t *testing.T,
+	source model.TrafficPolicy,
+	inputs TrafficPolicyInputs,
+	lookupCount *int,
+) func(int, ...string) {
+	t.Helper()
+	stop := t.Context().Done()
+	sources := krt.NewStaticCollection(nil, []model.TrafficPolicy{source}, krt.WithStop(stop))
+	compiled := krt.NewCollection(
+		sources,
+		func(ctx krt.HandlerContext, src model.TrafficPolicy) *CompiledTrafficPolicy {
+			p, err := CompileTrafficPolicy(ctx, src, inputs)
+			if err != nil {
+				t.Error(err)
+			}
+			return p
+		},
+		krt.WithStop(stop),
+	)
+	if !compiled.WaitUntilSynced(stop) {
+		t.Fatal("policy did not sync")
+	}
+	return func(lookups int, ips ...string) {
+		t.Helper()
+		synctest.Wait()
+		if *lookupCount != lookups {
+			t.Fatalf("got %d index lookups, want %d", *lookupCount, lookups)
+		}
+		p := compiled.List()[0].Policy
+		for _, direction := range []*securityv1.TrafficPolicy_RuleSet{p.Ingress, p.Egress} {
+			if len(ips) == 0 {
+				if direction == nil || len(direction.Rules) != 0 {
+					t.Fatalf("expected empty default-deny direction, got %v", direction)
+				}
+				continue
+			}
+			if len(direction.Rules) != len(source.Spec.Ingress.Rules) {
+				t.Fatalf("missing rules: %v", direction)
+			}
+			for _, rule := range direction.Rules {
+				got := rule.Match.SourceIps
+				if direction == p.Egress {
+					got = rule.Match.DestinationIps
+				}
+				if len(got) != len(ips) {
+					t.Fatalf("got %v, want %v", got, ips)
+				}
+				for i, ip := range ips {
+					if addr, _ := netip.AddrFromSlice(got[i].Address); addr.String() != ip {
+						t.Fatalf("got %v, want %v", addr, ip)
+					}
+				}
+			}
+		}
+	}
 }
 
 func TestTrafficPolicyPeerOrdering(t *testing.T) {
