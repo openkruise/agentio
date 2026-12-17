@@ -534,6 +534,7 @@ func startTLSEnvoy(t *testing.T, binary string, certificate pki.IssuedCertificat
 	bootstrapConfig := &bootstrap.Bootstrap{
 		Node: &core.Node{Id: "post-tls", Cluster: "gateway-test"},
 		BootstrapExtensions: []*core.TypedExtensionConfig{
+			dnsBootstrapExtension(),
 			{Name: "envoy.bootstrap.internal_listener", TypedConfig: b.pack(&internal.InternalListener{})},
 		},
 		StaticResources: &bootstrap.Bootstrap_StaticResources{

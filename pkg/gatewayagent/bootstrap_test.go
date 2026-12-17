@@ -21,6 +21,7 @@ import (
 	"time"
 
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
+	bootstrapmodule "github.com/envoyproxy/go-control-plane/envoy/extensions/bootstrap/dynamic_modules/v3"
 	internallistener "github.com/envoyproxy/go-control-plane/envoy/extensions/bootstrap/internal_listener/v3"
 	validator "github.com/envoyproxy/go-control-plane/envoy/extensions/config/validators/dynamic_modules/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
@@ -49,12 +50,26 @@ func TestCommunityBootstrap(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if len(b.BootstrapExtensions) != 2 || b.BootstrapExtensions[0].Name != "envoy.bootstrap.internal_listener" ||
+			b.BootstrapExtensions[1].Name != "envoy.bootstrap.dynamic_modules" {
+			t.Fatalf("unexpected bootstrap extensions %v", b.BootstrapExtensions)
+		}
 		internal := &internallistener.InternalListener{}
 		if err := b.GetBootstrapExtensions()[0].GetTypedConfig().UnmarshalTo(internal); err != nil {
 			t.Fatal(err)
 		}
 		if internal.GetBufferSizeKb().GetValue() != 64 {
 			t.Fatal("internal listener buffer must retain the 64 KiB backpressure threshold")
+		}
+		dns := &bootstrapmodule.DynamicModuleBootstrapExtension{}
+		if err := b.BootstrapExtensions[1].TypedConfig.UnmarshalTo(dns); err != nil {
+			t.Fatal(err)
+		}
+		module := dns.GetDynamicModuleConfig()
+		if dns.GetExtensionName() != "agentio.dns_lifecycle" || !module.GetDoNotClose() ||
+			module.GetName() != "envoy_agentio_connection_policy" ||
+			module.GetModule().GetLocal().GetFilename() != "/usr/local/lib/libenvoy_agentio_connection_policy.so" {
+			t.Fatalf("unexpected DNS bootstrap extension %v", dns)
 		}
 		validators := b.GetDynamicResources().GetAdsConfig().GetConfigValidators()
 		if len(validators) != 1 {
@@ -105,9 +120,6 @@ func TestCommunityBootstrap(t *testing.T) {
 			if strings.Contains(string(content), removed) {
 				t.Fatalf("bootstrap contains %s", removed)
 			}
-		}
-		if len(b.BootstrapExtensions) != 1 || b.BootstrapExtensions[0].Name != "envoy.bootstrap.internal_listener" {
-			t.Fatal("unexpected bootstrap extensions")
 		}
 	}
 }

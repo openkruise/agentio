@@ -10,7 +10,7 @@ import os
 import time
 
 import shared_dns_kind as base
-from smoke import typed
+from smoke import typed, dns_lifecycle
 
 VARIANT = 'candidate'
 CACHE = {'name': 'egress_dns', 'dns_lookup_family': 'V4_ONLY', 'max_hosts': 16384}
@@ -107,6 +107,8 @@ def initialize():
     bootstrap = {'node': {'id': 'egress-http', 'cluster': 'egress-http'}, 'admin': {'address': base.address(9901)},
         'dynamic_resources': {'lds_config': {'path_config_source': {'path': '/work/lds.json'}, 'resource_api_version': 'V3'}},
         'static_resources': {'clusters': [cluster, {'name': 'original', 'type': 'ORIGINAL_DST', 'lb_policy': 'CLUSTER_PROVIDED', 'connect_timeout': '1s'}]}}
+    if VARIANT == 'candidate':
+        bootstrap['bootstrap_extensions'] = [dns_lifecycle()]
     publish({}, 0)
     base.publish({}, 0, listeners)
     (base.ROOT / 'envoy.json').write_text(json.dumps(bootstrap))

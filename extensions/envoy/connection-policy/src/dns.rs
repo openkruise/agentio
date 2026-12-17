@@ -1,7 +1,7 @@
 // Copyright 2026 The Kruise Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use envoy_proxy_dynamic_modules_rust_sdk::envoy_log_error;
+use crate::lifecycle::Notifications;
 use hickory_resolver::{TokioResolver, config::LookupIpStrategy};
 use moka::sync::Cache;
 use serde::Deserialize;
@@ -12,7 +12,10 @@ use std::{
     task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
-use tokio::{runtime::Runtime, sync::Semaphore, task::JoinHandle};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore, oneshot},
+    task::AbortHandle,
+};
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -39,11 +42,13 @@ struct Answer {
 
 pub struct Resolver {
     runtime: Arc<Runtime>,
+    notifications: &'static Notifications,
     resolver: TokioResolver,
     // Reuse immutable answers without rebuilding queries or cloning DNS response messages.
     answers: Cache<String, Answer>,
     settings: Settings,
     pending: Arc<Semaphore>,
+    lookup_tasks: Arc<Semaphore>,
 }
 
 // Configuration snapshots own generations; the registry must not keep retired caches alive.
@@ -81,17 +86,22 @@ impl Resolver {
         {
             return Err("DNS cache limits must be positive and within supported capacity".into());
         }
+        let notifications = Notifications::registered()?;
         let guard = runtime.enter();
         let mut builder = TokioResolver::builder_tokio().map_err(|e| e.to_string())?;
         builder.options_mut().ip_strategy = LookupIpStrategy::Ipv4Only;
         builder.options_mut().cache_size = settings.max_hosts as u64;
         let resolver = builder.build().map_err(|e| e.to_string())?;
         drop(guard);
+        // Allow one full batch of replacements while Tokio reclaims cancelled lookups.
+        let max_tasks = (2 * settings.max_pending_requests).min(Semaphore::MAX_PERMITS);
         Ok(Self {
             runtime,
+            notifications,
             resolver,
             answers: Cache::new(settings.max_hosts as u64),
             pending: Arc::new(Semaphore::new(settings.max_pending_requests)),
+            lookup_tasks: Arc::new(Semaphore::new(max_tasks)),
             settings,
         })
     }
@@ -138,23 +148,69 @@ impl Resolver {
             Poll::Ready(result) => {
                 Lookup::Ready(result.map(|answer| socket_addresses(&answer, port)))
             }
-            Poll::Pending => {
-                let Ok(permit) = self.pending.clone().try_acquire_owned() else {
-                    return Lookup::Ready(Err("DNS pending request limit exceeded".into()));
-                };
-                Lookup::Pending(PendingResolution::spawn(
-                    self.runtime.clone(),
-                    async move {
-                        let _permit = permit;
-                        let answer = query.await?;
-                        let addresses = socket_addresses(&answer, port);
-                        answers.insert(name, answer);
-                        Ok(addresses)
-                    },
-                    make_notify(),
-                ))
-            }
+            Poll::Pending => match self.spawn(
+                async move {
+                    let answer = query.await?;
+                    let addresses = socket_addresses(&answer, port);
+                    answers.insert(name, answer);
+                    Ok(addresses)
+                },
+                make_notify,
+            ) {
+                Ok(pending) => Lookup::Pending(pending),
+                Err(error) => Lookup::Ready(Err(error)),
+            },
         }
+    }
+
+    pub(super) fn spawn<N: FnOnce() + Send + 'static>(
+        &self,
+        query: impl Future<Output = Resolution> + Send + 'static,
+        make_notify: impl FnOnce() -> N,
+    ) -> Result<PendingResolution, String> {
+        let permit = self
+            .pending
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| "DNS pending request limit exceeded".to_owned())?;
+        let task_permit = self
+            .lookup_tasks
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| "DNS lookup task limit exceeded".to_owned())?;
+        let notify = make_notify();
+        let notifications = self.notifications;
+        let (sender, result) = oneshot::channel();
+        let task = self.runtime.spawn(async move {
+            let answer = query.await;
+            drop(task_permit);
+            if sender.send(answer).is_ok() {
+                notifications.submit(notify);
+            }
+        });
+        Ok(PendingResolution {
+            result,
+            cancel: Some(task.abort_handle()),
+            _permit: permit,
+        })
+    }
+}
+
+// A worker or a scheduler callback can release the last resolver generation.
+// Never join Tokio threads there. Bootstrap separately drains scheduler commits.
+struct Runtime(Option<tokio::runtime::Runtime>);
+
+impl std::ops::Deref for Runtime {
+    type Target = tokio::runtime::Runtime;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        self.0.take().unwrap().shutdown_background();
     }
 }
 
@@ -163,7 +219,7 @@ fn new_runtime() -> Result<Arc<Runtime>, String> {
         .worker_threads(2)
         .enable_all()
         .build()
-        .map(Arc::new)
+        .map(|runtime| Arc::new(Runtime(Some(runtime))))
         .map_err(|e| e.to_string())
 }
 
@@ -181,67 +237,29 @@ pub enum Lookup {
     Pending(PendingResolution),
 }
 
-type Resolution = Arc<Mutex<Option<Result<Vec<SocketAddr>, String>>>>;
+type Resolution = Result<Vec<SocketAddr>, String>;
 
 pub struct PendingResolution {
-    runtime: Arc<Runtime>,
-    result: Resolution,
-    task: Option<JoinHandle<()>>,
+    result: oneshot::Receiver<Resolution>,
+    cancel: Option<AbortHandle>,
+    // Capacity tracks waiting requests, even if Tokio has yet to process abort().
+    _permit: OwnedSemaphorePermit,
 }
 
 impl PendingResolution {
-    pub(super) fn spawn(
-        runtime: Arc<Runtime>,
-        query: impl Future<Output = Result<Vec<SocketAddr>, String>> + Send + 'static,
-        notify: impl FnOnce() + Send + 'static,
-    ) -> Self {
-        let result = Arc::new(Mutex::new(None));
-        let output = result.clone();
-        let task = runtime.spawn(async move {
-            let answer = query.await;
-            *output.lock().expect("resolution lock") = Some(answer);
-            notify();
-        });
-        Self {
-            runtime,
-            result,
-            task: Some(task),
-        }
-    }
-
-    pub fn finish(mut self) -> Result<Vec<SocketAddr>, String> {
-        self.join(false)
-            .map_err(|error| format!("DNS task failed: {error}"))?;
+    pub fn finish(mut self) -> Resolution {
+        self.cancel.take();
+        // The task publishes the result before committing the scheduler event.
         self.result
-            .lock()
-            .expect("resolution lock")
-            .take()
-            .expect("DNS completion")
-    }
-
-    fn join(&mut self, cancel: bool) -> Result<(), tokio::task::JoinError> {
-        let Some(task) = self.task.take() else {
-            return Ok(());
-        };
-        if cancel {
-            // A scheduler commit can release the last filter reference inside
-            // notify(). The query has finished and this task cannot join itself.
-            if tokio::task::try_id() == Some(task.id()) {
-                return Ok(());
-            }
-            task.abort();
-        }
-        // Quiesce completion callbacks before the caller destroys their destination.
-        self.runtime.block_on(task)
+            .try_recv()
+            .expect("DNS result already published")
     }
 }
 
 impl Drop for PendingResolution {
     fn drop(&mut self) {
-        if let Err(error) = self.join(true)
-            && !error.is_cancelled()
-        {
-            envoy_log_error!("DNS task failed during close: {}", error);
+        if let Some(task) = self.cancel.take() {
+            task.abort();
         }
     }
 }
@@ -548,72 +566,142 @@ mod tests {
     fn lookup_errors_reach_the_caller() {
         let resolver = Resolver::new(Settings::default(), new_runtime().unwrap()).unwrap();
         let (notify, ready) = mpsc::channel();
-        let query = PendingResolution::spawn(
-            resolver.runtime.clone(),
-            async { Err("lookup failed".into()) },
-            move || notify.send(()).unwrap(),
-        );
+        let query = resolver
+            .spawn(async { Err("lookup failed".into()) }, || {
+                move || notify.send(()).unwrap()
+            })
+            .unwrap();
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(query.finish().unwrap_err(), "lookup failed");
     }
 
     #[test]
-    fn dropping_pending_resolution_aborts_and_joins_the_task() {
+    fn cancelling_aborts_the_lookup_without_waiting_for_cleanup() {
         let resolver = Resolver::new(Settings::default(), new_runtime().unwrap()).unwrap();
         let (started, running) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
         let (lifetime, finished) = mpsc::channel::<()>();
-        let query = PendingResolution::spawn(
-            resolver.runtime.clone(),
-            async move {
-                let _lifetime = lifetime;
-                started.send(()).unwrap();
-                std::future::pending().await
-            },
-            || panic!("cancelled query must not notify"),
-        );
+        let query = resolver
+            .spawn(
+                async move {
+                    let _lifetime = lifetime;
+                    started.send(()).unwrap();
+                    // Keep Tokio inside the current poll until the worker has cancelled.
+                    resume.recv_timeout(Duration::from_secs(5)).unwrap();
+                    std::future::pending().await
+                },
+                || || panic!("cancelled query must not notify"),
+            )
+            .unwrap();
         running.recv_timeout(Duration::from_secs(5)).unwrap();
         drop(query);
-        assert_eq!(finished.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        assert_eq!(
+            resolver.pending.available_permits(),
+            resolver.settings.max_pending_requests
+        );
+        release.send(()).unwrap();
+        assert_eq!(
+            finished.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn cancelled_lookups_are_bounded_until_tokio_reclaims_them() {
+        // A current-thread runtime leaves cancelled tasks queued until we drive it.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let resolver = Resolver::new(
+            Settings {
+                max_pending_requests: 1,
+                ..Settings::default()
+            },
+            Arc::new(Runtime(Some(runtime))),
+        )
+        .unwrap();
+        let lookup = || {
+            resolver.spawn(std::future::pending(), || {
+                || panic!("unexpected notification")
+            })
+        };
+        drop(lookup().unwrap());
+        drop(lookup().unwrap());
+        assert!(
+            resolver
+                .spawn(std::future::pending(), || -> fn() {
+                    panic!("overflow scheduler created")
+                })
+                .is_err()
+        );
+        assert_eq!(resolver.pending.available_permits(), 1);
+        assert_eq!(resolver.lookup_tasks.available_permits(), 0);
+
+        resolver.runtime.block_on(async {
+            let _permits = tokio::time::timeout(
+                Duration::from_secs(5),
+                resolver.lookup_tasks.acquire_many(2),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        });
+        drop(lookup().unwrap());
     }
 
     #[test]
     fn scheduler_can_release_its_own_pending_resolution() {
-        let runtime = new_runtime().unwrap();
+        let resolver = Resolver::new(Settings::default(), new_runtime().unwrap()).unwrap();
         let (owner, pending) = mpsc::channel();
         let (done, completed) = mpsc::channel();
-        let query =
-            PendingResolution::spawn(runtime.clone(), async { Ok(Vec::new()) }, move || {
-                // Releasing the scheduler's last filter reference can run Drop here.
-                drop(pending.recv_timeout(Duration::from_secs(5)).unwrap());
-                done.send(()).unwrap();
-            });
-        owner.send(query).unwrap();
+        let query = resolver
+            .spawn(async { Ok(Vec::new()) }, || {
+                move || {
+                    drop(pending.recv_timeout(Duration::from_secs(5)).unwrap());
+                    done.send(()).unwrap();
+                }
+            })
+            .unwrap();
+        // The last filter may release both the lookup and its resolver during commit.
+        owner.send((query, resolver)).unwrap();
         completed.recv_timeout(Duration::from_secs(5)).unwrap();
     }
 
     #[test]
-    fn dropping_resolution_waits_for_an_inflight_scheduler_callback() {
-        let resolver = Resolver::new(Settings::default(), new_runtime().unwrap()).unwrap();
-        let (entered, running) = mpsc::channel();
-        let (release, resume) = mpsc::channel();
-        let query = PendingResolution::spawn(
-            resolver.runtime.clone(),
-            async { Ok(Vec::new()) },
-            move || {
-                entered.send(()).unwrap();
-                resume.recv().unwrap();
+    fn finish_and_cancel_release_capacity_during_scheduler_commit() {
+        let resolver = Resolver::new(
+            Settings {
+                max_pending_requests: 1,
+                ..Settings::default()
             },
-        );
-        running.recv_timeout(Duration::from_secs(5)).unwrap();
-        let (done, stopped) = mpsc::channel();
-        let closer = std::thread::spawn(move || {
-            drop(query);
-            done.send(()).unwrap();
-        });
-        let early = stopped.recv_timeout(Duration::from_millis(20));
-        release.send(()).unwrap();
-        closer.join().unwrap();
-        assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
-        stopped.recv_timeout(Duration::from_secs(5)).unwrap();
+            new_runtime().unwrap(),
+        )
+        .unwrap();
+        for finish in [true, false] {
+            let (entered, running) = mpsc::channel();
+            let (release, resume) = mpsc::channel();
+            let (exited, done) = mpsc::channel();
+            let query = resolver
+                .spawn(async { Ok(Vec::new()) }, || {
+                    move || {
+                        entered.send(()).unwrap();
+                        resume.recv_timeout(Duration::from_secs(5)).unwrap();
+                        exited.send(()).unwrap();
+                    }
+                })
+                .unwrap();
+            running.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(resolver.pending.available_permits(), 0);
+            assert_eq!(resolver.lookup_tasks.available_permits(), 2);
+            if finish {
+                assert!(query.finish().unwrap().is_empty());
+            } else {
+                drop(query);
+            }
+            assert_eq!(resolver.pending.available_permits(), 1);
+            release.send(()).unwrap();
+            done.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
     }
 }
