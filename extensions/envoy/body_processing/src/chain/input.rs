@@ -29,6 +29,20 @@ struct Group {
     subscribers: Vec<Box<dyn BodyFilter>>,
 }
 
+// One synchronous dispatch shares an event (and its derived fields) across
+// subscribers, including events produced while finalizing the parser.
+fn dispatch(
+    subscribers: &mut [Box<dyn BodyFilter>],
+    event: BodyEvent<'_>,
+    bytes_seen: usize,
+) -> Decision {
+    subscribers
+        .iter_mut()
+        .fold(Decision::Continue, |decision, filter| {
+            decision.merge(filter.on_event(&event, bytes_seen))
+        })
+}
+
 impl Group {
     fn fail(&mut self, error: BodyError) {
         match &mut self.input {
@@ -45,13 +59,11 @@ impl Group {
 
     fn push(&mut self, bytes: &[u8], size: usize) -> Decision {
         let mut decision = Decision::Continue;
-        let mut emit = |event: BodyEvent<'_>| {
-            for filter in &mut self.subscribers {
-                decision = decision.merge(filter.on_event(&event, size));
-            }
-        };
         let result = match &mut self.input {
-            Input::Llm(parser) => parser.push(bytes, &mut |event| emit(BodyEvent::Llm(event))),
+            Input::Llm(parser) => parser.push(bytes, &mut |event| {
+                decision =
+                    decision.merge(dispatch(&mut self.subscribers, BodyEvent::Llm(event), size));
+            }),
             Input::Http(reader) => {
                 reader.push(bytes, size);
                 Ok(())
@@ -76,10 +88,11 @@ impl Group {
             Input::Failed(error) => Err(error),
             Input::Llm(parser) => parser
                 .finish(complete, &mut |event| {
-                    let event = BodyEvent::Llm(event);
-                    for filter in &mut self.subscribers {
-                        decision = decision.merge(filter.on_event(&event, wire_bytes));
-                    }
+                    decision = decision.merge(dispatch(
+                        &mut self.subscribers,
+                        BodyEvent::Llm(event),
+                        wire_bytes,
+                    ));
                 })
                 .map(BodyResult::Llm),
             _ if !complete => Err(BodyError::Incomplete),

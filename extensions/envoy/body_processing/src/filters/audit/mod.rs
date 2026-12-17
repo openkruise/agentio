@@ -484,6 +484,100 @@ mod tests {
     }
 
     #[test]
+    fn a_read_only_filter_sees_the_full_question_before_or_after_a_clipped_audit() {
+        use crate::{
+            filters::{BodyEnd, BodyResult},
+            parser::{
+                BodyEvent,
+                llm::{Event, ItemEvent, Outcome},
+            },
+        };
+
+        struct Probe(bool);
+        impl BodyFilter for Probe {
+            fn discard_body(&mut self) {
+                panic!("unexpected parse failure");
+            }
+
+            fn on_event(&mut self, event: &BodyEvent<'_>, _: usize) -> Decision {
+                if let BodyEvent::Llm(Event::RequestItem {
+                    item: ItemEvent::Message { message, .. },
+                    ..
+                }) = event
+                {
+                    assert_eq!(message.question(), Some("你好世界"));
+                    assert_eq!(message.normalized().unwrap()["content"][1]["text"], "世界");
+                    self.0 = true;
+                }
+                Decision::Continue
+            }
+
+            fn on_end(self: Box<Self>, end: &BodyEnd, _: &mut FilterOutput) -> Decision {
+                assert!(self.0);
+                assert!(matches!(
+                    end.result,
+                    BodyResult::Llm(Outcome::Document { .. })
+                ));
+                Decision::Continue
+            }
+        }
+
+        let body = json!({"messages":[{"role":"user","content":[
+            {"type":"text","text":"你好"},{"type":"text","text":"世界"}
+        ]}]})
+        .to_string();
+        let template = Audit::compile(BTreeMap::from([
+            ("q".into(), "%EVENT(llm.question):7%".into()),
+            ("status".into(), "%CAPTURE_STATUS(request)%".into()),
+        ]))
+        .unwrap()
+        .request
+        .unwrap();
+        for probe_index in [0, 1] {
+            let audit = capture::Capture::new(Side::Request, 0, template.clone(), false);
+            let mut filters: Vec<Box<dyn BodyFilter>> = vec![Box::new(audit)];
+            filters.insert(probe_index, Box::new(Probe(false)));
+            let mut stream = DirectionStream::new(
+                ParserDirection::Request(Default::default()),
+                Format::Llm(Protocol::OpenaiChatCompletions),
+                "application/json",
+                "",
+                filters,
+            );
+            for chunk in body.as_bytes().chunks(1) {
+                assert!(matches!(stream.push(chunk), Decision::Continue));
+            }
+            let mut logs = FilterOutput::default();
+            assert!(matches!(stream.finish(true, &mut logs), Decision::Continue));
+            assert_eq!(
+                read(&logs.into_json_lines().unwrap()),
+                json!({"q":"你好","status":"truncated"})
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_message_projection_does_not_change_model_only_audit() {
+        let rows = chat_records(
+            r#"{"model":"m","messages":[{"content":"missing role"}]}"#,
+            ParserDirection::Request(Default::default()),
+            &[
+                &[
+                    ("messages", "%EVENT(llm.request.messages)%"),
+                    ("s", "%CAPTURE_STATUS(request)%"),
+                ],
+                &[
+                    ("model", "%EVENT(llm.request.model)%"),
+                    ("s", "%CAPTURE_STATUS(request)%"),
+                ],
+            ],
+            "",
+        );
+        assert_eq!(read(&rows[0]), json!({"s":"invalid_content"}));
+        assert_eq!(read(&rows[1]), json!({"model":"m","s":"complete"}));
+    }
+
+    #[test]
     fn parser_compaction_only_truncates_the_selected_request_fields() {
         let side = ParserDirection::Request(LlmParserLimits {
             max_content_size: 1024,

@@ -9,22 +9,92 @@ use super::{
 };
 use crate::parser::{BodyError, llm};
 use serde_json::{Value, json};
+use std::{borrow::Cow, cell::OnceCell};
 
 // Root keys and metadata keep a separate budget from message and tool items.
 const ROOT_FIELD_LIMIT: usize = 1 << 20;
 
-pub(crate) enum ItemEvent {
+// A Responses string is shorthand for one user message. A string in an
+// input array is a different (invalid) item, so keep the two forms distinct.
+enum Source<'a> {
+    InputText(&'a str),
+    Item(&'a Value),
+}
+
+/// Derived fields are shared only for the duration of this item's dispatch.
+/// Each field caches its own result, including absence or a validation error.
+pub(crate) struct RequestMessage<'a> {
+    source: Source<'a>,
+    format: &'static str,
+    limit: usize,
+    loss: CaptureLoss,
+    normalized: OnceCell<Result<Value>>,
+    question: OnceCell<Option<Cow<'a, str>>>,
+    references: OnceCell<ToolReferences>,
+}
+
+impl<'a> RequestMessage<'a> {
+    fn new(request: &Request, source: Source<'a>, loss: CaptureLoss) -> Self {
+        Self {
+            source,
+            format: request.format,
+            limit: request.max_item_size,
+            loss,
+            normalized: OnceCell::new(),
+            question: OnceCell::new(),
+            references: OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn normalized(&self) -> Result<&Value> {
+        self.normalized
+            .get_or_init(|| match self.source {
+                Source::InputText(text) => Ok(llm::message("user", llm::plain(text))),
+                Source::Item(v) if self.format == llm::RESPONSES => llm::responses_item(v),
+                Source::Item(v) => llm::chat_message(v, self.format),
+            })
+            .as_ref()
+            .map_err(|e| *e)
+    }
+
+    pub(crate) fn question(&self) -> Option<&str> {
+        let text = self
+            .question
+            .get_or_init(|| match self.source {
+                Source::InputText(text) => (!text.is_empty()).then_some(Cow::Borrowed(text)),
+                Source::Item(v) => llm::user_question(v, self.format),
+            })
+            .as_deref()?;
+        Some(self.loss.question_prefix_bytes.map_or(text, |n| &text[..n]))
+    }
+
+    pub(crate) fn tool_references(&self) -> &ToolReferences {
+        self.references.get_or_init(|| {
+            if self.loss.references {
+                return ToolReferences {
+                    truncated: true,
+                    ..Default::default()
+                };
+            }
+            let mut summary = ToolSummary::new(self.limit);
+            if let Source::Item(v) = self.source {
+                summary.request_item(self.format, 0, v);
+            }
+            summary.finish()
+        })
+    }
+}
+
+pub(crate) enum ItemEvent<'a> {
     BeginMessages,
     BeginTools {
         legacy: bool,
     },
     NullTools,
     Message {
-        message: Result<Value>,
-        question: Option<String>,
+        message: RequestMessage<'a>,
         question_clipped: bool,
         text_clipped: bool,
-        references: ToolReferences,
     },
     Tool {
         definition: Result<Value>,
@@ -44,11 +114,8 @@ pub(crate) enum ItemEvent {
     },
 }
 
-fn emit_item(emit: &mut impl FnMut(Event<'_>), item: ItemEvent, clipped: bool) {
-    emit(Event::RequestItem {
-        item: &item,
-        clipped,
-    });
+fn emit_item<'a>(emit: &mut impl FnMut(Event<'_>), item: &'a ItemEvent<'a>, clipped: bool) {
+    emit(Event::RequestItem { item, clipped });
 }
 
 #[derive(Clone, Copy)]
@@ -163,7 +230,7 @@ impl Request {
                                         legacy: self.key == "functions",
                                     },
                                 };
-                                emit_item(events, event, true);
+                                emit_item(events, &event, true);
                             } else {
                                 self.item(value, loss, has_question, events);
                             }
@@ -187,7 +254,7 @@ impl Request {
                                     (llm::ANTHROPIC, "system") | (llm::RESPONSES, "instructions")
                                 )
                             {
-                                emit_item(events, ItemEvent::OmittedSystem, true);
+                                emit_item(events, &ItemEvent::OmittedSystem, true);
                             } else {
                                 self.value(value, clipped, events)?;
                             }
@@ -233,7 +300,7 @@ impl Request {
                         },
                         _ => ItemEvent::BeginMessages,
                     };
-                    emit_item(events, event, false);
+                    emit_item(events, &event, false);
                     State::Item(true)
                 }
                 (State::Item(true) | State::AfterItem, b']') => State::AfterValue,
@@ -283,7 +350,7 @@ impl Request {
         match self.key.as_str() {
             "tools" => emit_item(
                 events,
-                ItemEvent::Tool {
+                &ItemEvent::Tool {
                     definition: llm::tool_definition(&v, self.format),
                     legacy: false,
                 },
@@ -291,44 +358,21 @@ impl Request {
             ),
             "functions" => emit_item(
                 events,
-                ItemEvent::Tool {
+                &ItemEvent::Tool {
                     definition: Ok(v),
                     legacy: true,
                 },
                 clipped,
             ),
-            _ => {
-                let message = if self.format == llm::RESPONSES {
-                    llm::responses_item(&v)
-                } else {
-                    llm::chat_message(&v, self.format)
-                };
-                let mut question = llm::user_question(&v, self.format);
-                if let (Some(text), Some(n)) = (&mut question, loss.question_prefix_bytes) {
-                    text.truncate(n);
-                }
-                let references = if loss.references {
-                    ToolReferences {
-                        truncated: true,
-                        ..Default::default()
-                    }
-                } else {
-                    let mut summary = ToolSummary::new(self.max_item_size);
-                    summary.request_item(self.format, 0, &v);
-                    summary.finish()
-                };
-                emit_item(
-                    events,
-                    ItemEvent::Message {
-                        message,
-                        question,
-                        question_clipped: loss.text && has_question,
-                        text_clipped: loss.text,
-                        references,
-                    },
-                    clipped,
-                );
-            }
+            _ => emit_item(
+                events,
+                &ItemEvent::Message {
+                    message: RequestMessage::new(self, Source::Item(&v), loss),
+                    question_clipped: loss.text && has_question,
+                    text_clipped: loss.text,
+                },
+                clipped,
+            ),
         }
     }
 
@@ -340,16 +384,18 @@ impl Request {
     ) -> Result<()> {
         match self.key.as_str() {
             "input" if self.format == llm::RESPONSES && value.is_string() => {
-                emit_item(events, ItemEvent::BeginMessages, false);
+                emit_item(events, &ItemEvent::BeginMessages, false);
                 let text = value.as_str().unwrap();
                 emit_item(
                     events,
-                    ItemEvent::Message {
-                        message: Ok(json!({"role":"user","content":llm::plain(text)})),
-                        question: (!text.is_empty()).then(|| text.to_owned()),
+                    &ItemEvent::Message {
+                        message: RequestMessage::new(
+                            self,
+                            Source::InputText(text),
+                            CaptureLoss::default(),
+                        ),
                         question_clipped: clipped,
                         text_clipped: clipped,
-                        references: ToolReferences::default(),
                     },
                     clipped,
                 );
@@ -357,23 +403,23 @@ impl Request {
             }
             "system" if self.format == llm::ANTHROPIC => emit_item(
                 events,
-                ItemEvent::System(llm::blocks(&value, self.format).into()),
+                &ItemEvent::System(llm::blocks(&value, self.format).into()),
                 clipped,
             ),
             "instructions" if self.format == llm::RESPONSES => {
                 if let Some(s) = llm::optional_string(&value)? {
-                    emit_item(events, ItemEvent::System(llm::plain(s).into()), clipped)
+                    emit_item(events, &ItemEvent::System(llm::plain(s).into()), clipped)
                 }
             }
             "tools" if !value.is_null() => emit_item(
                 events,
-                ItemEvent::Tool {
+                &ItemEvent::Tool {
                     definition: Err(BodyError::InvalidContent),
                     legacy: false,
                 },
                 false,
             ),
-            "tools" => emit_item(events, ItemEvent::NullTools, false),
+            "tools" => emit_item(events, &ItemEvent::NullTools, false),
             "model"
             | "messages"
             | "input"
@@ -407,6 +453,50 @@ impl Request {
 mod tests {
     use super::*;
     use std::ops::Range;
+
+    #[test]
+    fn message_fields_are_lazy_and_shared_only_for_one_item() {
+        let body = json!({"messages":[
+            {"role":"user","content":[{"type":"text","text":"你好"}]},
+            {"role":"assistant","tool_calls":[{"id":"one","function":{"name":"search"}}]}
+        ]})
+        .to_string();
+        let mut parser = Request::new(llm::CHAT, 4096);
+        let mut seen = 0;
+        parser
+            .push(body.as_bytes(), &mut |event| {
+                let Event::RequestItem {
+                    item: ItemEvent::Message { message, .. },
+                    ..
+                } = event
+                else {
+                    return;
+                };
+                assert!(message.normalized.get().is_none());
+                assert!(message.question.get().is_none());
+                assert!(message.references.get().is_none());
+                if seen == 0 {
+                    assert_eq!(message.question(), Some("你好"));
+                    assert!(matches!(
+                        message.question.get(),
+                        Some(Some(Cow::Borrowed(_)))
+                    ));
+                    assert!(message.references.get().is_none());
+                } else {
+                    let refs = message.tool_references();
+                    assert_eq!(refs.entries.len(), 1);
+                    assert!(std::ptr::eq(refs, message.tool_references()));
+                    assert!(message.question.get().is_none());
+                }
+                assert!(message.normalized.get().is_none());
+                let first = message.normalized().unwrap();
+                assert!(std::ptr::eq(first, message.normalized().unwrap()));
+                seen += 1;
+            })
+            .unwrap();
+        assert_eq!(seen, 2);
+        parser.finish().unwrap();
+    }
 
     #[test]
     fn request_events_normalize_images_across_protocols() {
@@ -448,7 +538,7 @@ mod tests {
                             ..
                         } = event
                         {
-                            messages.push(message.as_ref().unwrap().clone());
+                            messages.push(message.normalized().unwrap().clone());
                         }
                     })
                     .unwrap();

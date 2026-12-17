@@ -158,6 +158,24 @@ fn benchmark_stream(
             b.iter(|| replay.capture(selected).into_json_lines().unwrap())
         });
     }
+    if matches!(direction, ParserDirection::Request(_)) {
+        let model = Audit::compile(BTreeMap::from([(
+            "model".into(),
+            "%EVENT(llm.request.model)%".into(),
+        )]))
+        .unwrap()
+        .request
+        .unwrap();
+        let run = || {
+            replay
+                .capture(std::slice::from_ref(&model))
+                .into_json_lines()
+                .unwrap()
+        };
+        let row: Value = serde_json::from_slice(&run()).unwrap();
+        assert_eq!(row["model"], "bench");
+        group.bench_function("model_only", |b| b.iter(run));
+    }
     if matches!(name, "request_text_8k" | "request_escaped_8k") {
         let audit = Audit::compile(BTreeMap::from([
             ("question".into(), "%EVENT(llm.question):2048%".into()),
@@ -203,19 +221,26 @@ fn benchmark_stream(
         group.bench_function("usage_only", |b| {
             b.iter(|| replay.capture(selected).into_json_lines().unwrap())
         });
+        let decode = |chunks: &[&[u8]]| {
+            let mut framer = Framer::new(protocol);
+            for chunk in chunks {
+                framer
+                    .push(chunk, |frame| {
+                        black_box(frame);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        };
         group.bench_function("framing_and_json_decode", |b| {
-            b.iter(|| {
-                let mut framer = Framer::new(protocol);
-                for chunk in &replay.chunks {
-                    framer
-                        .push(chunk, |frame| {
-                            black_box(frame);
-                            Ok(())
-                        })
-                        .unwrap();
-                }
-            })
+            b.iter(|| decode(&replay.chunks))
         });
+        if name == "sse_responses_frame_4m" {
+            let chunks: Vec<_> = body.as_bytes().chunks(16 << 10).collect();
+            group.bench_function("framing_and_json_decode_16k_chunks", |b| {
+                b.iter(|| decode(&chunks))
+            });
+        }
     }
     group.finish();
 
