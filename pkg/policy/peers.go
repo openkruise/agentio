@@ -24,7 +24,6 @@ import (
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
-	"k8s.io/apimachinery/pkg/types"
 
 	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/pkg/krt"
@@ -82,18 +81,15 @@ type workloadPeerResult struct {
 }
 
 // Share lookups only within one compilation so each KRT context registers
-// its own dependencies, including peers with no matches.
-type peerCache struct {
-	workloads []workloadPeerResult
-	services  map[types.NamespacedName][]*securityv1.Address
-}
+// its own dependencies, including selectors that currently match no Pods.
+type workloadPeerCache []workloadPeerResult
 
-func (cache *peerCache) resolveWorkload(
+func (cache *workloadPeerCache) resolve(
 	ctx krt.HandlerContext,
 	ref *agentsv1alpha1.TrafficPolicyWorkloadRef,
 	inputs TrafficPolicyInputs,
 ) []*securityv1.Address {
-	for _, hit := range cache.workloads {
+	for _, hit := range *cache {
 		if hit.ref.Namespace == ref.Namespace && maps.Equal(hit.ref.Selector, ref.Selector) {
 			return hit.addresses
 		}
@@ -109,7 +105,7 @@ func (cache *peerCache) resolveWorkload(
 			addresses = appendAddress(addresses, ip.IP)
 		}
 	}
-	cache.workloads = append(cache.workloads, workloadPeerResult{ref: ref, addresses: addresses})
+	*cache = append(*cache, workloadPeerResult{ref: ref, addresses: addresses})
 	return addresses
 }
 
@@ -126,7 +122,7 @@ func resolvePeers(
 	peers []agentsv1alpha1.TrafficPolicyPeer,
 	policyNamespace string,
 	inputs TrafficPolicyInputs,
-	cache *peerCache,
+	cache *workloadPeerCache,
 ) []*securityv1.Address {
 	result := make([]*securityv1.Address, 0)
 	for _, peer := range peers {
@@ -134,7 +130,7 @@ func resolvePeers(
 		case peer.CIDR != "":
 			result = appendAddress(result, peer.CIDR)
 		case peer.Service != nil:
-			result = append(result, cache.resolveService(ctx, peer.Service, policyNamespace, inputs)...)
+			result = appendServiceAddresses(ctx, result, peer.Service, policyNamespace, inputs)
 		case peer.FQDN != "":
 			resolved := []netip.Addr(nil)
 			if inputs.Resolve != nil {
@@ -146,7 +142,7 @@ func resolvePeers(
 				}
 			}
 		case peer.Workload != nil:
-			result = append(result, cache.resolveWorkload(ctx, peer.Workload, inputs)...)
+			result = append(result, cache.resolve(ctx, peer.Workload, inputs)...)
 		}
 	}
 	return result
@@ -186,33 +182,31 @@ func (a peerSlice) equal(b peerSlice) bool {
 	})
 }
 
-func (cache *peerCache) resolveService(
+func appendServiceAddresses(
 	ctx krt.HandlerContext,
+	addresses []*securityv1.Address,
 	ref *agentsv1alpha1.TrafficPolicyServiceRef,
 	policyNamespace string,
 	inputs TrafficPolicyInputs,
 ) []*securityv1.Address {
-	key := types.NamespacedName{Namespace: cmp.Or(ref.Namespace, policyNamespace), Name: cmp.Or(ref.Name, "*")}
-	if hit, ok := cache.services[key]; ok {
-		return hit
-	}
+	namespace := cmp.Or(ref.Namespace, policyNamespace)
+	name := cmp.Or(ref.Name, "*")
 	var filter krt.FetchOption
-	if key.Name == "*" {
-		filter = krt.FilterIndex(inputs.ServicesByNamespace, key.Namespace)
+	if name == "*" {
+		filter = krt.FilterIndex(inputs.ServicesByNamespace, namespace)
 	} else {
-		filter = krt.FilterKey(key.String())
+		filter = krt.FilterKey(namespace + "/" + name)
 	}
 	services := krt.PartialFetchComparable(ctx, inputs.Services, func(s *corev1.Service) peerService {
 		return peerService{name: s.Name, clusterIP: s.Spec.ClusterIP}
 	}, filter)
 	slices.SortFunc(services, func(a, b peerService) int { return cmp.Compare(a.name, b.name) })
-	var addresses []*securityv1.Address
 	for _, service := range services {
 		if service.clusterIP != "" && service.clusterIP != corev1.ClusterIPNone {
 			addresses = appendAddress(addresses, service.clusterIP)
 		}
 		parts := krt.PartialFetch(ctx, inputs.EndpointSlices, projectPeerSlice, peerSlice.equal,
-			krt.FilterIndex(inputs.EndpointSlicesByService, key.Namespace+"/"+service.name))
+			krt.FilterIndex(inputs.EndpointSlicesByService, namespace+"/"+service.name))
 		slices.SortFunc(parts, func(a, b peerSlice) int { return cmp.Compare(a.name, b.name) })
 		for _, part := range parts {
 			for _, endpoint := range part.endpoints {
@@ -222,9 +216,5 @@ func (cache *peerCache) resolveService(
 			}
 		}
 	}
-	if cache.services == nil {
-		cache.services = make(map[types.NamespacedName][]*securityv1.Address)
-	}
-	cache.services[key] = addresses
 	return addresses
 }

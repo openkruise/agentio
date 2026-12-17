@@ -125,7 +125,7 @@ func CompileTrafficPolicyRules(
 	}
 	result := &securityv1.TrafficPolicy{}
 	var err error
-	var cache peerCache
+	var cache workloadPeerCache
 	if result.Ingress, err = compileNativeDirection(ctx, rules.Ingress, namespace, inputs, true, &cache); err != nil {
 		return nil, err
 	}
@@ -141,7 +141,7 @@ func compileNativeDirection(
 	namespace string,
 	inputs TrafficPolicyInputs,
 	ingress bool,
-	cache *peerCache,
+	cache *workloadPeerCache,
 ) (*securityv1.TrafficPolicy_RuleSet, error) {
 	if direction == nil {
 		return nil, nil
