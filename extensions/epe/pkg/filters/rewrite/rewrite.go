@@ -45,24 +45,31 @@ func (f *Filter) OnRequestHeaders(_ context.Context, st *filter.Stream) (filter.
 		return filter.Stop(filter.Reply{Status: http.StatusForbidden, Details: "agentio_rewrite_connect_unsupported"}), nil
 	}
 
-	mutations := make([]filter.Mutation, 0, 2)
-	if f.cfg.Authority != "" {
-		mutations = append(mutations, filter.SetHeader(":authority", f.cfg.Authority))
-	}
+	var path string
 	if p := f.cfg.Path; p != nil {
-		path := p.Value
+		replacement, tail := p.Value, ""
 		if prefix := p.Prefix; prefix != nil {
-			tail, ok := strings.CutPrefix(req.Path, prefix.Match)
+			var ok bool
+			tail, ok = strings.CutPrefix(req.Path, prefix.Match)
 			if !ok {
 				return filter.Stop(filter.Reply{Status: http.StatusForbidden, Details: "agentio_rewrite_prefix_mismatch"}), nil
 			}
-			path = prefix.Replacement + tail
+			replacement = prefix.Replacement
 		}
 		// RawQuery preserves escaping and duplicate keys. Only :path can
 		// distinguish an empty query from an absent query.
 		if req.RawQuery != "" || strings.HasSuffix(req.Headers.Last(":path"), "?") {
-			path += "?" + req.RawQuery
+			path = replacement + tail + "?" + req.RawQuery
+		} else {
+			path = replacement + tail
 		}
+	}
+
+	mutations := make([]filter.Mutation, 0, 2)
+	if f.cfg.Authority != "" {
+		mutations = append(mutations, filter.SetHeader(":authority", f.cfg.Authority))
+	}
+	if f.cfg.Path != nil {
 		mutations = append(mutations, filter.SetPath(path, false))
 	}
 	return filter.Continue(mutations...), nil

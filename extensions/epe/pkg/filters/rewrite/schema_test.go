@@ -22,6 +22,7 @@ import (
 func TestParseRejectsInvalidRewrite(t *testing.T) {
 	for _, raw := range []string{
 		`{}`,
+		`{"authority":"","path":{"value":"/mcp"}}`,
 		`{"authority":"gateway.example", "sni":"other.example"}`,
 		`{"authority":"https://gateway.example"}`,
 		`{"authority":"*.example"}`,
@@ -32,6 +33,8 @@ func TestParseRejectsInvalidRewrite(t *testing.T) {
 		`{"authority":"gateway.example:0"}`,
 		`{"authority":"gateway.example:65536"}`,
 		`{"authority":"gateway.example", "path":{}}`,
+		`{"authority":"gateway.example","path":{"value":""}}`,
+		`{"path":{"value":"","prefix":{"match":"/","replacement":"/v1/"}}}`,
 		`{"path":{"value":"/mcp","prefix":{"match":"/","replacement":"/v1/"}}}`,
 		`{"path":{"value":"mcp"}}`,
 		`{"path":{"value":"/mcp?key=1"}}`,

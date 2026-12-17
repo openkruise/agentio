@@ -21,10 +21,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openkruise/agentio/extensions/epe/pkg/credential/credentialtest"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/egressauthz"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/rewrite"
+	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform"
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 	"github.com/openkruise/agentio/extensions/epe/pkg/testing/enginetest"
@@ -51,6 +53,10 @@ func TestRewriteRequestHeaders(t *testing.T) {
 		{
 			"replace leading prefix once", `{"path":{"prefix":{"match":"/v1/","replacement":"/v2/"}}}`,
 			"/v1/a%2Fb//v1/c", "", "/v2/a%2Fb//v1/c",
+		},
+		{
+			"literal prefix within a segment", `{"path":{"prefix":{"match":"/v1","replacement":"/v2"}}}`,
+			"/v1beta/models?", "", "/v2beta/models?",
 		},
 		{
 			"strip prefix", `{"path":{"prefix":{"match":"/openai/","replacement":"/"}}}`,
@@ -87,6 +93,7 @@ func TestRewriteRejectsTunnelAndPrefixMismatch(t *testing.T) {
 	})
 	for _, req := range []*enginetest.RequestBuilder{
 		enginetest.NewRequest("POST", "api.example", "/v10/chat"),
+		enginetest.NewRequest("POST", "api.example", "/V1/chat"),
 		enginetest.NewRequest("CONNECT", "api.example:443", "/v1/chat"),
 	} {
 		v := h.Run(t, req.Workload("default", "agent", nil))
@@ -97,15 +104,26 @@ func TestRewriteRejectsTunnelAndPrefixMismatch(t *testing.T) {
 	}
 }
 
-// A body check can defer header changes, but the gateway target must already
-// be authorized and pinned before Envoy starts buffering the request.
+// Authorize the gateway before buffering. Commit the credential and the
+// rewritten authority and path together after the body check.
 func TestMCPRewriteWithBodyCheck(t *testing.T) {
-	regs, err := filter.Build(enginetest.BodyGate(), rewrite.Definition())
+	provider := credentialtest.NewAPIKeyProvider(t, "mcp-key")
+	inject := tokentransform.NewDefinition(tokentransform.Deps{
+		ProviderSource: tokentransform.NewProviderSource(provider.Client(), nil),
+	})
+	regs, err := filter.Build(enginetest.BodyGate(), inject, rewrite.Definition())
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfgs, errs := filter.Project(regs, map[string]json.RawMessage{
-		"bodycheck":        json.RawMessage(`{}`),
+		"bodycheck": json.RawMessage(`{}`),
+		tokentransform.FilterName: json.RawMessage(`{
+			"credentialRef":{"credentialProvider":{"name":"mcp"}},
+			"apiKey":{
+				"targetHeaders":{"names":["authorization"]},
+				"value":{"template":"Bearer {{ .Token }}"}
+			}
+		}`),
 		rewrite.FilterName: json.RawMessage(`{"authority":"mcp.example","path":{"value":"/services/github/mcp"}}`),
 	})
 	for _, err := range errs {
@@ -127,7 +145,8 @@ func TestMCPRewriteWithBodyCheck(t *testing.T) {
 		AuthorizeRequest: egressauthz.NewAggregate(client).Authorize,
 	})
 	v := h.Run(t, enginetest.NewRequest("POST", "github.example:8443", "/mcp?session=a%2fb").
-		Scheme("https").Workload("default", "agent", nil).Body([]byte("payload")))
+		Scheme("https").Workload("default", "agent", nil).
+		SandboxToken("request-1", "sandbox-token", "sandbox-client").Body([]byte("payload")))
 	if v.Err != nil || len(v.Raw) != 2 {
 		t.Fatalf("expected buffered headers and body: %v, %v", v.Err, v.Raw)
 	}
@@ -137,6 +156,7 @@ func TestMCPRewriteWithBodyCheck(t *testing.T) {
 		t.Fatal("rewrite committed before body check")
 	}
 	body := enginetest.ParseVerdict(v.Raw[1:], nil)
+	body.RequireHeader(t, "authorization", "Bearer mcp-key")
 	body.RequireHeader(t, ":authority", "mcp.example")
 	body.RequireHeader(t, ":path", "/services/github/mcp?session=a%2fb")
 	if !v.Raw[1].GetRequestBody().GetResponse().GetClearRouteCache() {

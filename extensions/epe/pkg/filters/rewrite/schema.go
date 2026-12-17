@@ -27,6 +27,7 @@ import (
 )
 
 // Config changes the upstream authority, the request path, or both.
+// Authority is a DNS name with an optional port. The scheme is unchanged.
 type Config struct {
 	Authority string       `json:"authority,omitempty"`
 	Path      *PathRewrite `json:"path,omitempty"`
@@ -38,35 +39,47 @@ type PathRewrite struct {
 	Prefix *PrefixRewrite `json:"prefix,omitempty"`
 }
 
-// PrefixRewrite replaces the leading Match once, preserving the remaining bytes.
+// PrefixRewrite replaces the case-sensitive string prefix once, preserving
+// the remaining bytes. Include a trailing slash to match a directory.
 type PrefixRewrite struct {
 	Match       string `json:"match"`
 	Replacement string `json:"replacement"`
 }
 
 func parse(raw json.RawMessage) (Config, error) {
-	var cfg Config
+	// Distinguish omitted fields from empty strings before building the
+	// request-time config. An explicit value always selects the value branch.
+	var spec struct {
+		Authority *string `json:"authority"`
+		Path      *struct {
+			Value  *string        `json:"value"`
+			Prefix *PrefixRewrite `json:"prefix"`
+		} `json:"path"`
+	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&cfg); err != nil {
+	if err := decoder.Decode(&spec); err != nil {
 		return Config{}, err
 	}
-	if cfg.Authority == "" && cfg.Path == nil {
+	if spec.Authority == nil && spec.Path == nil {
 		return Config{}, fmt.Errorf("rewrite requires authority or path")
 	}
-	if cfg.Authority != "" {
-		if err := validateAuthority(cfg.Authority); err != nil {
+	var cfg Config
+	if spec.Authority != nil {
+		if err := validateAuthority(*spec.Authority); err != nil {
 			return Config{}, err
 		}
+		cfg.Authority = *spec.Authority
 	}
-	if p := cfg.Path; p != nil {
-		if (p.Value != "") == (p.Prefix != nil) {
+	if p := spec.Path; p != nil {
+		if (p.Value != nil) == (p.Prefix != nil) {
 			return Config{}, fmt.Errorf("rewrite.path requires exactly one of value or prefix")
 		}
-		if p.Prefix == nil {
-			if err := validatePath("value", p.Value); err != nil {
+		if p.Value != nil {
+			if err := validatePath("value", *p.Value); err != nil {
 				return Config{}, err
 			}
+			cfg.Path = &PathRewrite{Value: *p.Value}
 		} else {
 			if err := validatePath("prefix.match", p.Prefix.Match); err != nil {
 				return Config{}, err
@@ -74,6 +87,7 @@ func parse(raw json.RawMessage) (Config, error) {
 			if err := validatePath("prefix.replacement", p.Prefix.Replacement); err != nil {
 				return Config{}, err
 			}
+			cfg.Path = &PathRewrite{Prefix: p.Prefix}
 		}
 	}
 	return cfg, nil
