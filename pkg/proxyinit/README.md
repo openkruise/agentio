@@ -118,6 +118,21 @@ The earlier Agentio camelCase annotation spellings are no longer read. Helm valu
 
 The pinned external CNI still requires its legacy traffic/status annotations; the injector projects Agentio inputs into those keys only when CNI is enabled. That CNI owns traffic capture in its mode; proxy-init performs validation only. These proxy-init options therefore target init-container / guest-local capture. Existing ztunnel protocol environment variables remain governed by the pinned ztunnel binary and are not renamed by this migration.
 
+### Managed Docker-in-Docker on ACS
+
+Set both annotations on the Sandbox Pod template to select native nftables for Docker bridges.
+
+```yaml
+metadata:
+  annotations:
+    alibabacloud.com/dind-service-suite: "true"
+    traffic.sidecar.agentio.kruise.io/reroute-virtual-interfaces: "docker0,br-+"
+```
+
+The sandbox-controller template projects these values into `AGENTIO_DIND_SERVICE_SUITE` and `AGENTIO_DIND_INTERFACES`. With the suite enabled, an explicit `-k` or `AGENTIO_REROUTE_VIRTUAL_INTERFACES` takes precedence over the projected list. A nonempty list selects native nftables even when the chart sets `nativeNftables: false`. Supported entries are `docker0` and `br-*` (also accepted as `br-+`). Other Sandbox workloads retain their configured backend.
+
+Docker handles TCP connections within these bridges, including connections to the bridge gateway and from the parent container. Docker's network isolation still applies between bridges. The kernel looks up the destination route for each new connection, so bridges created after initialization are covered. Other destinations follow the configured outbound capture ranges. Verify ACS system traffic and port publishing on the target runtime before rollout.
+
 ## Firewall ordering and verification
 
 The pinned ztunnel firewall can install an OUTPUT filter at priority `-150`. An attached policy that rejects UDP DNS there can run before NAT at `-101`. Allow application UDP port 53 in that earlier policy. Changing NAT priority alone is insufficient: NAT lookup priorities do not necessarily move the surrounding NAT hook ahead of an independently registered filter on every supported kernel. The Linux 5.15 packet test confirms that an earlier rejecting filter still wins. OUTPUT may also carry the original interface before rerouting, so an `oif lo` exception is insufficient. Proxy-init matches the translated loopback address plus DNAT state. Check the actual ztunnel policy; proxy-init cannot override another chain's reject. The preserved ICMPv6 types also require permission in other firewalls. Guest DHCP renewal is not exempted by `AGENTIO_REJECT_NON_TCP`.

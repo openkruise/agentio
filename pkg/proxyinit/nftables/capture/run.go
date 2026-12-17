@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strconv"
 
 	agentlog "github.com/openkruise/agentio/pkg/log"
 
@@ -37,6 +38,7 @@ type NftProviderFunc func(family knftables.Family, table string) (builder.Nftabl
 // NftablesConfigurator is the main struct used to create nftables rules based on Agentio configuration.
 // It builds the necessary rules and applies them using a provided nftProvider function.
 type NftablesConfigurator struct {
+	bridgeIfaces     []string
 	cfg              *config.Config
 	NetworkNamespace string
 	ruleBuilder      *builder.NftablesRuleBuilder // Helper to construct nftables rules
@@ -72,7 +74,14 @@ func NewNftablesConfigurator(cfg *config.Config, nftProvider NftProviderFunc) (*
 		}
 	}
 
+	interfaces := config.Split(cfg.RerouteVirtualInterfaces)
+	if cfg.DinD {
+		for i, name := range interfaces {
+			interfaces[i] = strconv.Quote(name)
+		}
+	}
 	return &NftablesConfigurator{
+		bridgeIfaces:     interfaces,
 		cfg:              cfg,
 		NetworkNamespace: cfg.NetworkNamespace,
 		ruleBuilder:      builder.NewNftablesRuleBuilder(cfg),
@@ -137,7 +146,7 @@ func (cfg *NftablesConfigurator) handleOutboundIncludeRules(
 			constants.AgentioRedirectChain,
 		)
 		// Wildcard specified. Redirect all remaining outbound traffic to Envoy.
-		for _, internalInterface := range config.Split(cfg.cfg.RerouteVirtualInterfaces) {
+		for _, internalInterface := range cfg.bridgeIfaces {
 			cfg.ruleBuilder.InsertRule(
 				constants.PreroutingChain,
 				constants.AgentioProxyNatTable,
@@ -152,7 +161,7 @@ func (cfg *NftablesConfigurator) handleOutboundIncludeRules(
 	} else if len(ipv4NwRange.CIDRs) > 0 || len(ipv6NwRange.CIDRs) > 0 {
 		// User has specified a non-empty list of cidrs to be redirected to Envoy.
 		for _, cidr := range ipv4NwRange.CIDRs {
-			for _, internalInterface := range config.Split(cfg.cfg.RerouteVirtualInterfaces) {
+			for _, internalInterface := range cfg.bridgeIfaces {
 				cfg.ruleBuilder.InsertRule(
 					constants.PreroutingChain,
 					constants.AgentioProxyNatTable,
@@ -171,7 +180,7 @@ func (cfg *NftablesConfigurator) handleOutboundIncludeRules(
 		}
 
 		for _, cidr := range ipv6NwRange.CIDRs {
-			for _, internalInterface := range config.Split(cfg.cfg.RerouteVirtualInterfaces) {
+			for _, internalInterface := range cfg.bridgeIfaces {
 				cfg.ruleBuilder.InsertV6RuleIfSupported(
 					constants.PreroutingChain,
 					constants.AgentioProxyNatTable,
@@ -200,7 +209,7 @@ func (cfg *NftablesConfigurator) handleOutboundIncludeRules(
 
 // shortCircuitKubeInternalInterface adds a rule to skip traffic redirection for configured interfaces.
 func (cfg *NftablesConfigurator) shortCircuitKubeInternalInterface() {
-	for _, internalInterface := range config.Split(cfg.cfg.RerouteVirtualInterfaces) {
+	for _, internalInterface := range cfg.bridgeIfaces {
 		cfg.ruleBuilder.InsertRule(
 			constants.PreroutingChain,
 			constants.AgentioProxyNatTable,
@@ -580,9 +589,29 @@ func (cfg *NftablesConfigurator) Run() (*knftables.Transaction, error) {
 			"return")
 	}
 
+	if cfg.cfg.DinD {
+		for _, bridge := range cfg.bridgeIfaces {
+			cfg.ruleBuilder.AppendRule(constants.AgentioOutputChain, constants.AgentioProxyNatTable,
+				"meta l4proto tcp", "oifname", bridge, constants.Counter, "return")
+		}
+	}
 	cfg.handleOutboundPortsInclude()
 
 	cfg.handleOutboundIncludeRules(ipv4RangesInclude, ipv6RangesInclude)
+
+	// The outbound rules above insert at index zero. Put bridge-local TCP
+	// ahead of them so Docker can apply its own forwarding/isolation policy.
+	if cfg.cfg.DinD {
+		for _, in := range cfg.bridgeIfaces {
+			// The bridge's own gateway is local, with no outgoing bridge.
+			cfg.ruleBuilder.InsertRule(constants.PreroutingChain, constants.AgentioProxyNatTable, 0,
+				"meta l4proto tcp", "iifname", in, "fib daddr . iif type local", constants.Counter, "return")
+			for _, out := range cfg.bridgeIfaces {
+				cfg.ruleBuilder.InsertRule(constants.PreroutingChain, constants.AgentioProxyNatTable, 0,
+					"meta l4proto tcp", "iifname", in, "fib daddr oifname", out, constants.Counter, "return")
+			}
+		}
+	}
 
 	return cfg.executeCommands()
 }

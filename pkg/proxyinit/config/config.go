@@ -22,6 +22,7 @@ import (
 	"net/netip"
 	"os"
 	"os/user"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -67,6 +68,7 @@ type Config struct {
 	OutboundIPRangesInclude  string        `json:"AGENTIO_INCLUDE_OUTBOUND_IP_RANGES"`
 	OutboundIPRangesExclude  string        `json:"AGENTIO_EXCLUDE_OUTBOUND_IP_RANGES"`
 	RerouteVirtualInterfaces string        `json:"AGENTIO_REROUTE_VIRTUAL_INTERFACES"`
+	DinD                     bool          `json:"AGENTIO_DIND_SERVICE_SUITE"`
 	ExcludeInterfaces        string        `json:"AGENTIO_EXCLUDE_INTERFACES"`
 	IptablesProbePort        uint16        `json:"AGENTIO_IPTABLES_PROBE_PORT"`
 	ProbeTimeout             time.Duration `json:"AGENTIO_PROBE_TIMEOUT"`
@@ -175,6 +177,32 @@ func (c *Config) Validate() error {
 
 //nolint:errorlint // Preserve upstream resolver error identity.
 func (c *Config) FillConfigFromEnvironment() error {
+	// The sandbox template projects both annotations. Keep ordinary -k users
+	// (including KubeVirt) on their selected backend.
+	if os.Getenv("AGENTIO_DIND_SERVICE_SUITE") == "true" {
+		if c.RerouteVirtualInterfaces == "" {
+			c.RerouteVirtualInterfaces = os.Getenv("AGENTIO_DIND_INTERFACES")
+		}
+		var bridges []string
+		for _, name := range Split(c.RerouteVirtualInterfaces) {
+			name = strings.TrimSpace(name)
+			if name == "br-+" {
+				name = "br-*"
+			}
+			if name != "docker0" && name != "br-*" {
+				return fmt.Errorf("unsupported DinD bridge %q", name)
+			}
+			if !slices.Contains(bridges, name) {
+				bridges = append(bridges, name)
+			}
+		}
+		if len(bridges) != 0 {
+			c.RerouteVirtualInterfaces = strings.Join(bridges, ",")
+			c.DinD = true
+			c.NativeNftables = true
+		}
+	}
+
 	// Fill in env-var only options
 	if v, ok := os.LookupEnv("AGENTIO_INCLUDE_OUTBOUND_OWNER_GROUPS"); ok {
 		c.OwnerGroupsInclude = v

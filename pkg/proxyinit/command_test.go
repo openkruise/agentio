@@ -59,6 +59,42 @@ func TestNetworkFlags(t *testing.T) {
 	}
 }
 
+func TestDinDBridgeSelection(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		suite      string
+		annotation string
+		args       []string
+		want       string
+		native     bool
+	}{
+		{"ordinary Sandbox", "", "docker0,br-+", nil, "", false},
+		{"DinD without bridges", "true", "", nil, "", false},
+		{"DinD bridges", "true", "docker0,br-+", nil, "docker0,br-*", true},
+		{"native wildcard", "true", "br-*,br-+", nil, "br-*", true},
+		{"explicit interfaces", "true", "docker0,br-+", []string{"-k", "docker0"}, "docker0", true},
+		{"VM", "", "", []string{"-k", "tap0"}, "tap0", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("AGENTIO_DIND_SERVICE_SUITE", tt.suite)
+			t.Setenv("AGENTIO_DIND_INTERFACES", tt.annotation)
+			t.Setenv("AGENTIO_NATIVE_NFTABLES", "false")
+			cfg, err := loadConfig(tt.args, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.RerouteVirtualInterfaces != tt.want || cfg.NativeNftables != tt.native || cfg.DinD != tt.native {
+				t.Fatalf("unexpected bridge configuration: %s", cfg)
+			}
+		})
+	}
+	t.Setenv("AGENTIO_DIND_SERVICE_SUITE", "true")
+	t.Setenv("AGENTIO_DIND_INTERFACES", "docker0,eth0")
+	if _, err := loadConfig(nil, io.Discard); err == nil {
+		t.Fatal("accepted non-Docker interface as a DinD bridge")
+	}
+}
+
 func TestRejectInvalidConfiguration(t *testing.T) {
 	for _, args := range [][]string{
 		{"-m", "TPROXY"},
