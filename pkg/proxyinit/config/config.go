@@ -22,7 +22,6 @@ import (
 	"net/netip"
 	"os"
 	"os/user"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -68,7 +67,6 @@ type Config struct {
 	OutboundIPRangesInclude  string        `json:"AGENTIO_INCLUDE_OUTBOUND_IP_RANGES"`
 	OutboundIPRangesExclude  string        `json:"AGENTIO_EXCLUDE_OUTBOUND_IP_RANGES"`
 	RerouteVirtualInterfaces string        `json:"AGENTIO_REROUTE_VIRTUAL_INTERFACES"`
-	DinD                     bool          `json:"AGENTIO_DIND_SERVICE_SUITE"`
 	ExcludeInterfaces        string        `json:"AGENTIO_EXCLUDE_INTERFACES"`
 	IptablesProbePort        uint16        `json:"AGENTIO_IPTABLES_PROBE_PORT"`
 	ProbeTimeout             time.Duration `json:"AGENTIO_PROBE_TIMEOUT"`
@@ -97,6 +95,7 @@ type Config struct {
 	ForceIptablesBinary      string     `json:"AGENTIO_FORCE_IPTABLES_BINARY"`
 
 	NativeNftablesOutputPriority string `json:"AGENTIO_NATIVE_NFTABLES_OUTPUT_PRIORITY"`
+	PreserveBridgeLocalTraffic   bool   `json:"AGENTIO_PRESERVE_BRIDGE_LOCAL_TRAFFIC"`
 }
 
 type NetworkRange struct {
@@ -143,6 +142,7 @@ func (c *Config) Print() {
 	b.WriteString(fmt.Sprintf("RESOLVER_SERVERS=%s,%s\n", c.DNSServersV4, c.DNSServersV6))
 	b.WriteString(fmt.Sprintf("AGENTIO_NETWORK_NAMESPACE=%s\n", c.NetworkNamespace))
 	b.WriteString(fmt.Sprintf("AGENTIO_CNI_MODE=%s\n", strconv.FormatBool(c.HostFilesystemPodNetwork)))
+	b.WriteString(fmt.Sprintf("AGENTIO_PRESERVE_BRIDGE_LOCAL_TRAFFIC=%t\n", c.PreserveBridgeLocalTraffic))
 	b.WriteString(fmt.Sprintf("AGENTIO_EXCLUDE_INTERFACES=%s\n", c.ExcludeInterfaces))
 	b.WriteString(fmt.Sprintf("AGENTIO_RECONCILE=%t\n", c.Reconcile))
 	b.WriteString(fmt.Sprintf("AGENTIO_CLEANUP_ONLY=%t\n", c.CleanupOnly))
@@ -165,6 +165,22 @@ func (c *Config) Validate() error {
 			return err
 		}
 	}
+	if c.PreserveBridgeLocalTraffic {
+		if !c.NativeNftables {
+			return fmt.Errorf("preserve-bridge-local-traffic requires native nftables")
+		}
+		bridges := Split(c.RerouteVirtualInterfaces)
+		if len(bridges) == 0 {
+			return fmt.Errorf("preserve-bridge-local-traffic requires at least one bridge in -k")
+		}
+		for _, name := range bridges {
+			switch name {
+			case "docker0", "br-*", "br-+":
+			default:
+				return fmt.Errorf("unsupported Docker bridge %q", name)
+			}
+		}
+	}
 	if err := ValidateOwnerGroups(c.OwnerGroupsInclude, c.OwnerGroupsExclude); err != nil {
 		return err
 	}
@@ -177,32 +193,6 @@ func (c *Config) Validate() error {
 
 //nolint:errorlint // Preserve upstream resolver error identity.
 func (c *Config) FillConfigFromEnvironment() error {
-	// The sandbox template projects both annotations. Keep ordinary -k users
-	// (including KubeVirt) on their selected backend.
-	if os.Getenv("AGENTIO_DIND_SERVICE_SUITE") == "true" {
-		if c.RerouteVirtualInterfaces == "" {
-			c.RerouteVirtualInterfaces = os.Getenv("AGENTIO_DIND_INTERFACES")
-		}
-		var bridges []string
-		for _, name := range Split(c.RerouteVirtualInterfaces) {
-			name = strings.TrimSpace(name)
-			if name == "br-+" {
-				name = "br-*"
-			}
-			if name != "docker0" && name != "br-*" {
-				return fmt.Errorf("unsupported DinD bridge %q", name)
-			}
-			if !slices.Contains(bridges, name) {
-				bridges = append(bridges, name)
-			}
-		}
-		if len(bridges) != 0 {
-			c.RerouteVirtualInterfaces = strings.Join(bridges, ",")
-			c.DinD = true
-			c.NativeNftables = true
-		}
-	}
-
 	// Fill in env-var only options
 	if v, ok := os.LookupEnv("AGENTIO_INCLUDE_OUTBOUND_OWNER_GROUPS"); ok {
 		c.OwnerGroupsInclude = v

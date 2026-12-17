@@ -1,6 +1,6 @@
 add table inet agentio-proxy-nat
 flush table inet agentio-proxy-nat
-add chain inet agentio-proxy-nat prerouting { type nat hook prerouting priority -100 ; }
+add chain inet agentio-proxy-nat prerouting { type nat hook prerouting priority -101 ; }
 add chain inet agentio-proxy-nat output { type nat hook output priority -100 ; }
 add chain inet agentio-proxy-nat agentio-inbound
 add chain inet agentio-proxy-nat agentio-redirect
@@ -30,9 +30,9 @@ add rule inet agentio-proxy-nat agentio-output meta l4proto tcp oifname "br-*" c
 add rule inet agentio-proxy-nat agentio-output counter jump agentio-redirect
 insert rule inet agentio-proxy-nat prerouting index 0 iifname "docker0" counter jump agentio-redirect
 insert rule inet agentio-proxy-nat prerouting index 0 iifname "br-*" counter jump agentio-redirect
-insert rule inet agentio-proxy-nat prerouting index 0 meta l4proto tcp iifname "docker0" fib daddr . iif type local counter return
+insert rule inet agentio-proxy-nat prerouting index 0 meta l4proto tcp iifname "docker0" fib daddr type local counter return
 insert rule inet agentio-proxy-nat prerouting index 0 meta l4proto tcp iifname "docker0" fib daddr oifname "docker0" counter return
 insert rule inet agentio-proxy-nat prerouting index 0 meta l4proto tcp iifname "docker0" fib daddr oifname "br-*" counter return
-insert rule inet agentio-proxy-nat prerouting index 0 meta l4proto tcp iifname "br-*" fib daddr . iif type local counter return
+insert rule inet agentio-proxy-nat prerouting index 0 meta l4proto tcp iifname "br-*" fib daddr type local counter return
 insert rule inet agentio-proxy-nat prerouting index 0 meta l4proto tcp iifname "br-*" fib daddr oifname "docker0" counter return
 insert rule inet agentio-proxy-nat prerouting index 0 meta l4proto tcp iifname "br-*" fib daddr oifname "br-*" counter return

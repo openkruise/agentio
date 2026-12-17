@@ -648,17 +648,6 @@ func TestPreparedSandboxControllerBundleCreatesConsumableTrafficProxyConfig(t *t
 	if got := config.InitContainers[0]; got.Name != "agentio-init" || got.Image != "docker.io/openkruise/proxy-init:latest" {
 		t.Fatalf("first init container = %s (%s), want agentio-init (docker.io/openkruise/proxy-init:latest)", got.Name, got.Image)
 	}
-	for name, key := range map[string]string{
-		"AGENTIO_DIND_SERVICE_SUITE": "alibabacloud.com/dind-service-suite",
-		"AGENTIO_DIND_INTERFACES":    "traffic.sidecar.agentio.kruise.io/reroute-virtual-interfaces",
-	} {
-		if !slices.ContainsFunc(config.InitContainers[0].Env, func(v corev1.EnvVar) bool {
-			return v.Name == name && v.ValueFrom != nil && v.ValueFrom.FieldRef != nil &&
-				v.ValueFrom.FieldRef.FieldPath == "metadata.annotations['"+key+"']"
-		}) {
-			t.Errorf("missing Pod annotation projection for %s", name)
-		}
-	}
 	proxy := config.InitContainers[1]
 	if got := envValue(proxy.Env, "ENABLE_FIREWALL_RULES"); got != "true" {
 		t.Fatalf("ENABLE_FIREWALL_RULES = %q, want true", got)

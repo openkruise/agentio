@@ -85,6 +85,7 @@ const (
 	ForceIptablesBinary      = "force-iptables-binary"
 
 	NativeNftablesOutputPriority = "native-nftables-output-priority"
+	PreserveBridgeLocalTraffic   = "preserve-bridge-local-traffic"
 )
 
 // Defaults for environment-only settings.

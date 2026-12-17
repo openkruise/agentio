@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strconv"
 
 	agentlog "github.com/openkruise/agentio/pkg/log"
@@ -38,11 +39,11 @@ type NftProviderFunc func(family knftables.Family, table string) (builder.Nftabl
 // NftablesConfigurator is the main struct used to create nftables rules based on Agentio configuration.
 // It builds the necessary rules and applies them using a provided nftProvider function.
 type NftablesConfigurator struct {
-	bridgeIfaces     []string
-	cfg              *config.Config
-	NetworkNamespace string
-	ruleBuilder      *builder.NftablesRuleBuilder // Helper to construct nftables rules
-	nftProvider      NftProviderFunc
+	virtualInterfaces []string
+	cfg               *config.Config
+	NetworkNamespace  string
+	ruleBuilder       *builder.NftablesRuleBuilder // Helper to construct nftables rules
+	nftProvider       NftProviderFunc
 }
 
 // NewNftablesConfigurator initializes a new configurator instance.
@@ -75,17 +76,25 @@ func NewNftablesConfigurator(cfg *config.Config, nftProvider NftProviderFunc) (*
 	}
 
 	interfaces := config.Split(cfg.RerouteVirtualInterfaces)
-	if cfg.DinD {
-		for i, name := range interfaces {
-			interfaces[i] = strconv.Quote(name)
+	if cfg.PreserveBridgeLocalTraffic {
+		var bridges []string
+		for _, name := range interfaces {
+			if name == "br-+" {
+				name = "br-*"
+			}
+			quoted := strconv.Quote(name)
+			if !slices.Contains(bridges, quoted) {
+				bridges = append(bridges, quoted)
+			}
 		}
+		interfaces = bridges
 	}
 	return &NftablesConfigurator{
-		bridgeIfaces:     interfaces,
-		cfg:              cfg,
-		NetworkNamespace: cfg.NetworkNamespace,
-		ruleBuilder:      builder.NewNftablesRuleBuilder(cfg),
-		nftProvider:      nftProvider,
+		virtualInterfaces: interfaces,
+		cfg:               cfg,
+		NetworkNamespace:  cfg.NetworkNamespace,
+		ruleBuilder:       builder.NewNftablesRuleBuilder(cfg),
+		nftProvider:       nftProvider,
 	}, nil
 }
 
@@ -146,7 +155,7 @@ func (cfg *NftablesConfigurator) handleOutboundIncludeRules(
 			constants.AgentioRedirectChain,
 		)
 		// Wildcard specified. Redirect all remaining outbound traffic to Envoy.
-		for _, internalInterface := range cfg.bridgeIfaces {
+		for _, internalInterface := range cfg.virtualInterfaces {
 			cfg.ruleBuilder.InsertRule(
 				constants.PreroutingChain,
 				constants.AgentioProxyNatTable,
@@ -161,7 +170,7 @@ func (cfg *NftablesConfigurator) handleOutboundIncludeRules(
 	} else if len(ipv4NwRange.CIDRs) > 0 || len(ipv6NwRange.CIDRs) > 0 {
 		// User has specified a non-empty list of cidrs to be redirected to Envoy.
 		for _, cidr := range ipv4NwRange.CIDRs {
-			for _, internalInterface := range cfg.bridgeIfaces {
+			for _, internalInterface := range cfg.virtualInterfaces {
 				cfg.ruleBuilder.InsertRule(
 					constants.PreroutingChain,
 					constants.AgentioProxyNatTable,
@@ -180,7 +189,7 @@ func (cfg *NftablesConfigurator) handleOutboundIncludeRules(
 		}
 
 		for _, cidr := range ipv6NwRange.CIDRs {
-			for _, internalInterface := range cfg.bridgeIfaces {
+			for _, internalInterface := range cfg.virtualInterfaces {
 				cfg.ruleBuilder.InsertV6RuleIfSupported(
 					constants.PreroutingChain,
 					constants.AgentioProxyNatTable,
@@ -209,7 +218,7 @@ func (cfg *NftablesConfigurator) handleOutboundIncludeRules(
 
 // shortCircuitKubeInternalInterface adds a rule to skip traffic redirection for configured interfaces.
 func (cfg *NftablesConfigurator) shortCircuitKubeInternalInterface() {
-	for _, internalInterface := range cfg.bridgeIfaces {
+	for _, internalInterface := range cfg.virtualInterfaces {
 		cfg.ruleBuilder.InsertRule(
 			constants.PreroutingChain,
 			constants.AgentioProxyNatTable,
@@ -589,8 +598,8 @@ func (cfg *NftablesConfigurator) Run() (*knftables.Transaction, error) {
 			"return")
 	}
 
-	if cfg.cfg.DinD {
-		for _, bridge := range cfg.bridgeIfaces {
+	if cfg.cfg.PreserveBridgeLocalTraffic {
+		for _, bridge := range cfg.virtualInterfaces {
 			cfg.ruleBuilder.AppendRule(constants.AgentioOutputChain, constants.AgentioProxyNatTable,
 				"meta l4proto tcp", "oifname", bridge, constants.Counter, "return")
 		}
@@ -601,12 +610,12 @@ func (cfg *NftablesConfigurator) Run() (*knftables.Transaction, error) {
 
 	// The outbound rules above insert at index zero. Put bridge-local TCP
 	// ahead of them so Docker can apply its own forwarding/isolation policy.
-	if cfg.cfg.DinD {
-		for _, in := range cfg.bridgeIfaces {
-			// The bridge's own gateway is local, with no outgoing bridge.
+	if cfg.cfg.PreserveBridgeLocalTraffic {
+		for _, in := range cfg.virtualInterfaces {
+			// A published port can target the bridge gateway or an address on another local interface.
 			cfg.ruleBuilder.InsertRule(constants.PreroutingChain, constants.AgentioProxyNatTable, 0,
-				"meta l4proto tcp", "iifname", in, "fib daddr . iif type local", constants.Counter, "return")
-			for _, out := range cfg.bridgeIfaces {
+				"meta l4proto tcp", "iifname", in, "fib daddr type local", constants.Counter, "return")
+			for _, out := range cfg.virtualInterfaces {
 				cfg.ruleBuilder.InsertRule(constants.PreroutingChain, constants.AgentioProxyNatTable, 0,
 					"meta l4proto tcp", "iifname", in, "fib daddr oifname", out, constants.Counter, "return")
 			}
@@ -968,6 +977,12 @@ func (cfg *NftablesConfigurator) addAgentioNatTableRules(tx *knftables.Transacti
 		return tx
 	}
 
+	preroutingPriority := knftables.DNATPriority
+	if cfg.cfg.PreserveBridgeLocalTraffic {
+		// Capture external inbound TCP before Docker DNAT (-100). Local bridge
+		// connections return from our chain so Docker can publish ports.
+		preroutingPriority = "-101"
+	}
 	chains := []knftables.Chain{
 		{
 			Name:     constants.PreroutingChain,
@@ -975,7 +990,7 @@ func (cfg *NftablesConfigurator) addAgentioNatTableRules(tx *knftables.Transacti
 			Family:   knftables.InetFamily,
 			Type:     knftables.PtrTo(knftables.NATType),
 			Hook:     knftables.PtrTo(knftables.PreroutingHook),
-			Priority: knftables.PtrTo(knftables.DNATPriority),
+			Priority: &preroutingPriority,
 		},
 		{
 			Name:     constants.OutputChain,

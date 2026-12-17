@@ -20,6 +20,7 @@ import (
 	"io"
 	"net"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -59,39 +60,43 @@ func TestNetworkFlags(t *testing.T) {
 	}
 }
 
-func TestDinDBridgeSelection(t *testing.T) {
+func TestPreserveBridgeLocalTraffic(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
-		suite      string
-		annotation string
+		native     bool
+		preserve   bool
+		interfaces string
 		args       []string
 		want       string
-		native     bool
+		wantErr    string
 	}{
-		{"ordinary Sandbox", "", "docker0,br-+", nil, "", false},
-		{"DinD without bridges", "true", "", nil, "", false},
-		{"DinD bridges", "true", "docker0,br-+", nil, "docker0,br-*", true},
-		{"native wildcard", "true", "br-*,br-+", nil, "br-*", true},
-		{"explicit interfaces", "true", "docker0,br-+", []string{"-k", "docker0"}, "docker0", true},
-		{"VM", "", "", []string{"-k", "tap0"}, "tap0", false},
+		{"VM", false, false, "tap0", nil, "tap0", ""},
+		{"native without opt-in", true, false, "tap0", nil, "tap0", ""},
+		{"Docker bridges", true, true, "docker0,br-+", nil, "docker0,br-+", ""},
+		{"CLI overrides environment", true, true, "tap0", []string{"-k", "br-*"}, "br-*", ""},
+		{"iptables", false, true, "docker0", nil, "", "requires native nftables"},
+		{"missing interfaces", true, true, "", nil, "", "requires at least one bridge"},
+		{"external interface", true, true, "docker0,eth0", nil, "", "unsupported Docker bridge"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("AGENTIO_DIND_SERVICE_SUITE", tt.suite)
-			t.Setenv("AGENTIO_DIND_INTERFACES", tt.annotation)
-			t.Setenv("AGENTIO_NATIVE_NFTABLES", "false")
+			t.Setenv("AGENTIO_NATIVE_NFTABLES", strconv.FormatBool(tt.native))
+			t.Setenv("AGENTIO_PRESERVE_BRIDGE_LOCAL_TRAFFIC", strconv.FormatBool(tt.preserve))
+			t.Setenv("AGENTIO_REROUTE_VIRTUAL_INTERFACES", tt.interfaces)
 			cfg, err := loadConfig(tt.args, io.Discard)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("want error containing %q, got %v", tt.wantErr, err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.RerouteVirtualInterfaces != tt.want || cfg.NativeNftables != tt.native || cfg.DinD != tt.native {
+			if cfg.RerouteVirtualInterfaces != tt.want || cfg.NativeNftables != tt.native ||
+				cfg.PreserveBridgeLocalTraffic != tt.preserve {
 				t.Fatalf("unexpected bridge configuration: %s", cfg)
 			}
 		})
-	}
-	t.Setenv("AGENTIO_DIND_SERVICE_SUITE", "true")
-	t.Setenv("AGENTIO_DIND_INTERFACES", "docker0,eth0")
-	if _, err := loadConfig(nil, io.Discard); err == nil {
-		t.Fatal("accepted non-Docker interface as a DinD bridge")
 	}
 }
 

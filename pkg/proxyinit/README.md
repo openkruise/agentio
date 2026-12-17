@@ -15,6 +15,7 @@ Dry-run also follows upstream behavior: the iptables backend generates rules wit
 | Environment | Flag | Default | Behavior |
 | --- | --- | --- | --- |
 | `AGENTIO_NATIVE_NFTABLES` | `--native-nftables` | `false` | Use native nftables. Failure is reported without backend fallback. |
+| `AGENTIO_PRESERVE_BRIDGE_LOCAL_TRAFFIC` | `--preserve-bridge-local-traffic` | `false` | Leave local TCP connections on selected Docker bridges to the kernel and Docker. Requires native nftables and `-k`. |
 | `AGENTIO_FORCE_IPTABLES_BINARY` | `--force-iptables-binary` | empty | Select `legacy` or `nft` explicitly for the iptables backend. |
 | `AGENTIO_NATIVE_NFTABLES_OUTPUT_PRIORITY` | `--native-nftables-output-priority` | `-100` | Signed 32-bit priority greater than `-200`; custom values require native nftables. |
 | `AGENTIO_REJECT_NON_TCP` | `--reject-non-tcp` | `false` | Capture all TCP/UDP port 53 DNS and reject other non-TCP output, with the exceptions below. |
@@ -118,20 +119,21 @@ The earlier Agentio camelCase annotation spellings are no longer read. Helm valu
 
 The pinned external CNI still requires its legacy traffic/status annotations; the injector projects Agentio inputs into those keys only when CNI is enabled. That CNI owns traffic capture in its mode; proxy-init performs validation only. These proxy-init options therefore target init-container / guest-local capture. Existing ztunnel protocol environment variables remain governed by the pinned ztunnel binary and are not renamed by this migration.
 
-### Managed Docker-in-Docker on ACS
+### Local TCP traffic on Docker bridges
 
-Set both annotations on the Sandbox Pod template to select native nftables for Docker bridges.
+For Docker-in-Docker, set these variables on the proxy-init container to keep local TCP connections out of the proxy.
 
-```yaml
-metadata:
-  annotations:
-    alibabacloud.com/dind-service-suite: "true"
-    traffic.sidecar.agentio.kruise.io/reroute-virtual-interfaces: "docker0,br-+"
+```sh
+AGENTIO_NATIVE_NFTABLES=true
+AGENTIO_REROUTE_VIRTUAL_INTERFACES='docker0,br-*'
+AGENTIO_PRESERVE_BRIDGE_LOCAL_TRAFFIC=true
 ```
 
-The sandbox-controller template projects these values into `AGENTIO_DIND_SERVICE_SUITE` and `AGENTIO_DIND_INTERFACES`. With the suite enabled, an explicit `-k` or `AGENTIO_REROUTE_VIRTUAL_INTERFACES` takes precedence over the projected list. A nonempty list selects native nftables even when the chart sets `nativeNftables: false`. Supported entries are `docker0` and `br-*` (also accepted as `br-+`). Other Sandbox workloads retain their configured backend.
+With this option enabled, the interface list must contain at least one of `docker0` and `br-*`. The iptables spelling `br-+` also selects `br-*`. Other interfaces are rejected. Setting `-k` alone preserves the existing capture behavior.
 
-Docker handles TCP connections within these bridges, including connections to the bridge gateway and from the parent container. Docker's network isolation still applies between bridges. The kernel looks up the destination route for each new connection, so bridges created after initialization are covered. Other destinations follow the configured outbound capture ranges. Verify ACS system traffic and port publishing on the target runtime before rollout.
+For TCP arriving on a selected bridge, nftables checks whether the destination belongs to the parent network namespace (including its Pod IP) or routes through a selected bridge. These connections skip Agentio capture. This includes **all local TCP listeners**, even ports Docker has not published. Parent connections routed through a selected bridge also skip capture. Docker still enforces its own forwarding and isolation rules. Traffic to other destinations follows the configured outbound rules.
+
+In this mode Agentio runs NAT PREROUTING at priority `-101`, before Docker's usual DNAT priority of `-100`. This keeps external connections subject to inbound capture while allowing Docker to translate local connections to published ports. The configured OUTPUT priority is unchanged.
 
 ## Firewall ordering and verification
 

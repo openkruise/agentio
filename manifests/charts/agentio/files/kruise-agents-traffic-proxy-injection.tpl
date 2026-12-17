@@ -43,8 +43,6 @@
       "env": [
         { "name": "AGENTIO_REDIRECT_DNS", "value": {{ .Values.agentio.trafficProxy.dnsCapture | toString | quote }} },
         { "name": "AGENTIO_NATIVE_NFTABLES", "value": {{ .Values.agentio.trafficProxy.nativeNftables | toString | quote }} },
-        { "name": "AGENTIO_DIND_SERVICE_SUITE", "valueFrom": { "fieldRef": { "fieldPath": "metadata.annotations['alibabacloud.com/dind-service-suite']" } } },
-        { "name": "AGENTIO_DIND_INTERFACES", "valueFrom": { "fieldRef": { "fieldPath": "metadata.annotations['traffic.sidecar.agentio.kruise.io/reroute-virtual-interfaces']" } } },
         { "name": "AGENTIO_NATIVE_NFTABLES_OUTPUT_PRIORITY", "value": {{ .Values.agentio.trafficProxy.natOutputPriority | quote }} },
         { "name": "AGENTIO_REJECT_NON_TCP", "value": {{ .Values.agentio.trafficProxy.rejectNonTCP | toString | quote }} }
       ],
