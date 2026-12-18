@@ -21,10 +21,9 @@ import (
 	"io"
 
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
+	"google.golang.org/protobuf/proto"
 
 	"k8s.io/apimachinery/pkg/labels"
-
-	"google.golang.org/protobuf/proto"
 
 	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
@@ -72,11 +71,10 @@ func FromXDS(value *securityv1.SecurityProfile, sandboxUID string, regs []filter
 	profile.Selector = labels.Nothing()
 	profile.SNIPolicy = value.SniPolicy
 	if value.TcpPolicy != nil {
-		tcp := proto.Clone(value.TcpPolicy).(*securityv1.TCPPolicy)
-		if err := policy.NormalizeTCPPolicy(tcp); err != nil {
+		profile.TCPMatcher, err = policy.NewTCPMatcher(proto.CloneOf(value.TcpPolicy))
+		if err != nil {
 			return nil, err
 		}
-		profile.TCPPolicy = tcp
 	}
 	if err := profile.Project(regs); err != nil {
 		return nil, err

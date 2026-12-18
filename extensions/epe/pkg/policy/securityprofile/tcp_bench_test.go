@@ -16,6 +16,7 @@ package securityprofile
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"strconv"
 	"testing"
@@ -32,6 +33,68 @@ import (
 	"github.com/openkruise/agentio/pkg/dns"
 )
 
+// BenchmarkTCPProfileMatch separates the cost of scanning CIDRs in one rule
+// from walking the same addresses spread across ordered rules.
+func BenchmarkTCPProfileMatch(b *testing.B) {
+	for _, size := range []struct {
+		rules   int
+		perRule int
+	}{
+		{1, 1}, {1, 1_000}, {1_000, 1}, {1, 10_000}, {10_000, 1},
+	} {
+		rules := make([]*securityv1.TCPRule, size.rules)
+		for i := range rules {
+			cidrs := make([]string, size.perRule)
+			for j := range cidrs {
+				ip := i*size.perRule + j
+				cidrs[j] = fmt.Sprintf("10.2.%d.%d/32", ip/256, ip%256)
+			}
+			rules[i] = &securityv1.TCPRule{
+				Name:   strconv.Itoa(i),
+				Action: securityv1.TCPAction_TCP_ACTION_DENY,
+				Match:  []*securityv1.TCPMatch{{Cidrs: cidrs, Ports: []uint32{443}}},
+			}
+		}
+		wire := &securityv1.SecurityProfile{
+			Name:       "test",
+			PolicyJson: []byte("{}"),
+			TcpPolicy:  &securityv1.TCPPolicy{Rules: rules},
+		}
+		profile, err := FromXDS(wire, "", nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		profiles := []*Profile{profile}
+		name := fmt.Sprintf("rules=%d/cidrsPerRule=%d", size.rules, size.perRule)
+		b.Run(name+"/load", func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := FromXDS(wire, "", nil); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+		for _, tc := range []struct {
+			name   string
+			target string
+			allow  bool
+		}{
+			{"miss", "192.0.2.1:443", true},
+			{"first", "10.2.0.0:443", false},
+		} {
+			b.Run(name+"/"+tc.name, func(b *testing.B) {
+				target := netip.MustParseAddrPort(tc.target)
+				b.ReportAllocs()
+				for b.Loop() {
+					if decision := matchTCPProfiles(profiles, target); decision.allow != tc.allow {
+						b.Fatal("unexpected TCP decision")
+					}
+				}
+			})
+		}
+	}
+}
+
 // BenchmarkTCPPolicyRequest includes binding, ordered HTTP/TCP execution and
 // final authorization. DNS is either a literal or a warmed in-memory cache.
 func BenchmarkTCPPolicyRequest(b *testing.B) {
@@ -42,21 +105,23 @@ func BenchmarkTCPPolicyRequest(b *testing.B) {
 			for _, host := range []string{"203.0.113.8", "cached.example"} {
 				b.Run("profiles="+strconv.Itoa(count)+"/"+outcome+"/"+host, func(b *testing.B) {
 					profiles := benchProfiles(b, regs, count, 4)
-					for _, profile := range profiles {
-						profile.TCPPolicy = &securityv1.TCPPolicy{Rules: []*securityv1.TCPRule{{
-							Name:   "deny-private",
-							Action: securityv1.TCPAction_TCP_ACTION_DENY,
-							Match:  []*securityv1.TCPMatch{{Cidrs: []string{"10.0.0.0/8"}}},
-						}}}
-					}
 					want := engine.DispositionPassthrough
-					if outcome == "allow-last" {
-						profiles[count-1].TCPPolicy.Rules[0].Action = securityv1.TCPAction_TCP_ACTION_ALLOW
-						profiles[count-1].TCPPolicy.Rules[0].Match[0].Cidrs = []string{"0.0.0.0/0"}
-						want = engine.DispositionBypassed
-					} else if outcome == "deny-first" {
-						profiles[0].TCPPolicy.Rules[0].Match[0].Cidrs = []string{"0.0.0.0/0"}
-						want = engine.DispositionBlocked
+					for i, profile := range profiles {
+						action := securityv1.TCPAction_TCP_ACTION_DENY
+						cidr := "10.0.0.0/8"
+						if outcome == "allow-last" && i == count-1 {
+							action = securityv1.TCPAction_TCP_ACTION_ALLOW
+							cidr = "0.0.0.0/0"
+							want = engine.DispositionBypassed
+						} else if outcome == "deny-first" && i == 0 {
+							cidr = "0.0.0.0/0"
+							want = engine.DispositionBlocked
+						}
+						profile.TCPMatcher = testTCPMatcher(b, &securityv1.TCPRule{
+							Name:   "deny-private",
+							Action: action,
+							Match:  []*securityv1.TCPMatch{{Cidrs: []string{cidr}}},
+						})
 					}
 					client := dns.NewClient(
 						dns.LookupFunc(func(context.Context, string, dns.Family) (dns.LookupResult, error) {

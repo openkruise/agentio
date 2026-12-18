@@ -49,7 +49,6 @@ import (
 	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/model"
-	"github.com/openkruise/agentio/pkg/policy"
 	controlxds "github.com/openkruise/agentio/pkg/xds"
 	controlstore "github.com/openkruise/agentio/pkg/xds/store"
 	"github.com/openkruise/agentio/pkg/xdsclient"
@@ -313,7 +312,7 @@ func testDemandDiscovery(t *testing.T, capacity int, sandboxMode bool) {
 		if err != nil || len(profiles) != 1 {
 			t.Fatalf("resolve profile: %v %v", profiles, err)
 		}
-		got, _ := policy.MatchTCPRules(profiles[0].TCPPolicy.GetRules(), target)
+		got, _ := profiles[0].MatchTCP(target)
 		if got != want {
 			t.Fatalf("allowed=%v, want %v", got, want)
 		}
@@ -335,7 +334,7 @@ func testDemandDiscovery(t *testing.T, capacity int, sandboxMode bool) {
 						failures <- err
 						return
 					}
-					if allowed, _ := policy.MatchTCPRules(profiles[0].TCPPolicy.GetRules(), target); !allowed {
+					if allowed, _ := profiles[0].MatchTCP(target); !allowed {
 						t.Error("pinned policy denied")
 					}
 				}
@@ -441,7 +440,7 @@ func testDemandDiscovery(t *testing.T, capacity int, sandboxMode bool) {
 	apply(model.ResourceChange{Key: denied.Key, New: &denied})
 	await(func() bool {
 		profiles, err := profileStore.ResolveProfiles(ctx, subject.Subject{Workload: resolved})
-		return err == nil && len(profiles) == 1 && len(profiles[0].TCPPolicy.GetRules()) == 1
+		return err == nil && len(profiles) == 1 && profiles[0].TCPRuleCount() == 1
 	})
 	checkAction(false)
 	apply(model.ResourceChange{Key: requestedWorkload.Key, Old: &requestedWorkload})
@@ -455,7 +454,7 @@ func testDemandDiscovery(t *testing.T, capacity int, sandboxMode bool) {
 	)
 	await(func() bool {
 		profiles, err := profileStore.ResolveProfiles(ctx, subject.Subject{Workload: resolved})
-		return err == nil && len(profiles) == 1 && len(profiles[0].TCPPolicy.GetRules()) == 0
+		return err == nil && len(profiles) == 1 && profiles[0].TCPRuleCount() == 0
 	})
 	checkAction(true)
 	// A new binding must demand a previously uncached policy before authorizing.

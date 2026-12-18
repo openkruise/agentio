@@ -47,11 +47,23 @@ func TestTCPRulesConformance(t *testing.T) {
 			if err := protojson.Unmarshal(tc.Policy, p); err != nil {
 				t.Fatal(err)
 			}
-			if err := NormalizeTCPPolicy(p); err != nil {
+			matcher, err := NewTCPMatcher(p)
+			if err != nil {
 				t.Fatal(err)
 			}
 			for _, target := range tc.Targets {
-				allow, index := MatchTCPRules(p.Rules, netip.MustParseAddrPort(target.Address))
+				addr := netip.MustParseAddrPort(target.Address)
+				allow, index := matcher.MatchTCP(addr)
+				if direct, i := MatchTCPRules(p.Rules, addr); direct != allow || i != index {
+					t.Errorf(
+						"%s: compiled decision (%v, %d) differs from direct (%v, %d)",
+						addr,
+						allow,
+						index,
+						direct,
+						i,
+					)
+				}
 				got := "no_match"
 				if index >= 0 {
 					if allow {

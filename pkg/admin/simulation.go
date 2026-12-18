@@ -197,7 +197,7 @@ func (p *inspection) simulate(req httpreq.HTTPRequest, sandboxUID string) httpTr
 			}
 			trace.Steps = append(trace.Steps, step)
 		}
-		if len(profile.TCPPolicy.GetRules()) > 0 {
+		if profile.TCPRuleCount() > 0 {
 			// EPE interleaves destination checkpoints with profile actions.
 			step := traceStep{Policy: i, Rule: "tcpRules", Outcome: "runtime"}
 			switch trace.Outcome {

@@ -58,10 +58,10 @@ func TestResolverRejectsOnlyEffectiveTLSConnectionDeny(t *testing.T) {
 	passthroughRule.Name = "passthrough"
 	passthroughRule.Actions.TLS = &v1alpha1.TLSAction{Action: v1alpha1.TLSActionPassthrough}
 	passthrough := compile(t, regs, "passthrough", "ns", "1", []v1alpha1.SecurityRule{passthroughRule, denyRule})
-	tcpAllow := &Profile{TCPPolicy: &securityv1.TCPPolicy{Rules: []*securityv1.TCPRule{{
+	tcpAllow := &Profile{TCPMatcher: testTCPMatcher(t, &securityv1.TCPRule{
 		Match:  []*securityv1.TCPMatch{{}},
 		Action: securityv1.TCPAction_TCP_ACTION_ALLOW,
-	}}}}
+	})}
 	terminated := &httpreq.TLSConnection{
 		ServerName:  "API.example.com.",
 		Destination: netip.MustParseAddrPort("192.0.2.1:8443"),
@@ -158,9 +158,10 @@ func TestResolverInterleavesTCPCheckpointsAndPreservesAuditIDs(t *testing.T) {
 		compile(t, regs, "c", "ns", "1", []v1alpha1.SecurityRule{matchAllRule("last")}),
 	}
 	for _, profile := range profiles {
-		profile.TCPPolicy = &securityv1.TCPPolicy{
-			Rules: []*securityv1.TCPRule{{Action: securityv1.TCPAction_TCP_ACTION_DENY}},
-		}
+		profile.TCPMatcher = testTCPMatcher(t, &securityv1.TCPRule{
+			Action: securityv1.TCPAction_TCP_ACTION_DENY,
+			Match:  []*securityv1.TCPMatch{{Ports: []uint32{8443}}},
+		})
 	}
 	resolve := NewResolver(benchStore{profiles: profiles}, regs, nil, nil)
 	res, err := resolve(t.Context(), subject.Subject{}, testRequest("example.com"))

@@ -29,6 +29,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/headermutation"
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
 	"github.com/openkruise/agentio/pkg/model"
+	"github.com/openkruise/agentio/pkg/policy"
 	"github.com/openkruise/agentio/pkg/registry/kubernetes/kruise"
 )
 
@@ -66,12 +67,16 @@ func TestSandboxHeaderTransformsRunInMergedOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tcp, err := policy.CompileTCPRules(spec.TCPRules)
+	if err != nil {
+		t.Fatal(err)
+	}
 	xds, err := FromXDS(
 		&securityv1.SecurityProfile{
 			Name:       obj.Name,
 			Namespace:  obj.Namespace,
 			PolicyJson: data,
-			TcpPolicy:  local.TCPPolicy,
+			TcpPolicy:  tcp,
 		},
 		"kruise:one",
 		regs,
