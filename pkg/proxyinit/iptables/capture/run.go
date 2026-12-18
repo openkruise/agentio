@@ -239,7 +239,26 @@ func (cfg *IptablesConfigurator) Run() error {
 	cfg.ruleBuilder.AppendVersionedRule("127.0.0.6/32", "::6/128", constants.AGENTIOOUTPUT, "nat",
 		"-o", "lo", "-s", constants.IPVersionSpecific, "-j", "RETURN")
 
-	for _, uid := range config.Split(cfg.cfg.ProxyUID) {
+	cgroups, err := cfg.cfg.OutboundCgroups()
+	if err != nil {
+		return err
+	}
+	proxyUID, proxyGID := cfg.cfg.ProxyUID, cfg.cfg.ProxyGID
+	if cgroups.Enabled() {
+		// Cgroups replace proxy owner matches. Preserve local application traffic
+		// without relying on the proxy UID or GID.
+		proxyUID, proxyGID = "", ""
+		if !ipv4RangesInclude.HasLoopBackIP && !ipv6RangesInclude.HasLoopBackIP {
+			if redirectDNS {
+				cfg.ruleBuilder.AppendRule(constants.AGENTIOOUTPUT, "nat", "-o", "lo",
+					"-p", "tcp", "!", "--dport", "53", "-j", "RETURN")
+			} else {
+				cfg.ruleBuilder.AppendRule(constants.AGENTIOOUTPUT, "nat", "-o", "lo", "-j", "RETURN")
+			}
+		}
+	}
+
+	for _, uid := range config.Split(proxyUID) {
 		// Redirect app calls back to itself via Envoy when using the service VIP
 		// e.g. appN => Envoy (client) => Envoy (server) => appN.
 		// nolint: lll
@@ -290,7 +309,7 @@ func (cfg *IptablesConfigurator) Run() error {
 			"-m", "owner", "--uid-owner", uid, "-j", "RETURN")
 	}
 
-	for _, gid := range config.Split(cfg.cfg.ProxyGID) {
+	for _, gid := range config.Split(proxyGID) {
 		// Redirect app calls back to itself via Envoy when using the service VIP
 		// e.g. appN => Envoy (client) => Envoy (server) => appN.
 		cfg.ruleBuilder.AppendVersionedRule(cfg.cfg.HostIPv4LoopbackCidr, "::1/128", constants.AGENTIOOUTPUT, "nat",
@@ -333,7 +352,7 @@ func (cfg *IptablesConfigurator) Run() error {
 
 	if redirectDNS {
 		SetupDNSRedir(
-			cfg.ruleBuilder, cfg.cfg.ProxyUID, cfg.cfg.ProxyGID,
+			cfg.ruleBuilder, proxyUID, proxyGID,
 			cfg.cfg.DNSServersV4, cfg.cfg.DNSServersV6, captureAllDNS,
 			ownerGroupsFilter, cfg.cfg.RejectNonTCP)
 	}
@@ -372,7 +391,7 @@ func (cfg *IptablesConfigurator) Run() error {
 			"-j",
 			"RETURN",
 		)
-		for _, uid := range config.Split(cfg.cfg.ProxyUID) {
+		for _, uid := range config.Split(proxyUID) {
 			cfg.ruleBuilder.AppendRule(constants.AGENTIOOUTPUT, "filter", "-p", "udp", "--dport", "53",
 				"-m", "owner", "--uid-owner", uid, "-j", "RETURN")
 			cfg.ruleBuilder.AppendRule(
@@ -390,7 +409,7 @@ func (cfg *IptablesConfigurator) Run() error {
 				"RETURN",
 			)
 		}
-		for _, gid := range config.Split(cfg.cfg.ProxyGID) {
+		for _, gid := range config.Split(proxyGID) {
 			cfg.ruleBuilder.AppendRule(constants.AGENTIOOUTPUT, "filter", "-p", "udp", "--dport", "53",
 				"-m", "owner", "--gid-owner", gid, "-j", "RETURN")
 			cfg.ruleBuilder.AppendRule(
@@ -429,6 +448,9 @@ func (cfg *IptablesConfigurator) Run() error {
 	cfg.handleOutboundIncludeRules(ipv4RangesInclude, cfg.ruleBuilder.AppendRuleV4, cfg.ruleBuilder.InsertRuleV4)
 	cfg.handleOutboundIncludeRules(ipv6RangesInclude, cfg.ruleBuilder.AppendRuleV6, cfg.ruleBuilder.InsertRuleV6)
 
+	if cgroups.Enabled() {
+		cfg.applyCgroupFilter(cgroups, redirectDNS, captureAllDNS)
+	}
 	return cfg.executeCommands(&cfg.iptV, &cfg.ipt6V)
 }
 
@@ -713,6 +735,17 @@ func (cfg *IptablesConfigurator) tryExecuteIptablesCommands(iptVer *dep.Iptables
 	}
 }
 
+// A previous configuration may own chains that the new configuration never generates.
+func (cfg *IptablesConfigurator) cleanupRules(ver *dep.IptablesVersion, planned [][]string) error {
+	cfg.tryExecuteIptablesCommands(ver, planned)
+	saved, err := cfg.ext.Run(log.With(), true, constants.IPTablesSave, ver, nil)
+	if err != nil {
+		return err
+	}
+	leftovers := HasAgentioLeftovers(cfg.ruleBuilder.GetStateFromSave(saved.String()))
+	return cfg.executeIptablesCommands(ver, builder.BuildCleanupFromState(leftovers))
+}
+
 func (cfg *IptablesConfigurator) executeIptablesRestoreCommand(iptVer *dep.IptablesVersion, data string) error {
 	log.Info(
 		fmt.Sprintf(
@@ -741,6 +774,14 @@ func (cfg *IptablesConfigurator) executeCommands(iptVer, ipt6Ver *dep.IptablesVe
 	}()
 
 	residueExists, deltaExists := VerifyIptablesState(log.With(), cfg.ext, cfg.ruleBuilder, iptVer, ipt6Ver)
+	// xt_cgroup resolves v2 paths at install time. Rebind after a caller
+	// recreates a subtree under the same name, even if the text matches.
+	if residueExists && !deltaExists && !cfg.cfg.CleanupOnly && cfg.cfg.UsesCgroupPath() {
+		if !cfg.cfg.Reconcile {
+			return fmt.Errorf("existing cgroup v2 rules require --reconcile to refresh subtree bindings")
+		}
+		deltaExists = true
+	}
 	if residueExists && deltaExists && !cfg.cfg.Reconcile {
 		log.Info(
 			"reconcile is recommended but no-reconcile flag is set. Unexpected behavior may occur due to preexisting iptables rules",
@@ -767,9 +808,13 @@ func (cfg *IptablesConfigurator) executeCommands(iptVer, ipt6Ver *dep.IptablesVe
 		}
 		// Remove old iptables
 		log.Info("Performing cleanup of existing iptables")
-		cfg.tryExecuteIptablesCommands(iptVer, cfg.ruleBuilder.BuildCleanupV4())
+		if err := cfg.cleanupRules(iptVer, cfg.ruleBuilder.BuildCleanupV4()); err != nil {
+			return err
+		}
 		if cfg.cfg.EnableIPv6 {
-			cfg.tryExecuteIptablesCommands(ipt6Ver, cfg.ruleBuilder.BuildCleanupV6())
+			if err := cfg.cleanupRules(ipt6Ver, cfg.ruleBuilder.BuildCleanupV6()); err != nil {
+				return err
+			}
 		}
 	}
 

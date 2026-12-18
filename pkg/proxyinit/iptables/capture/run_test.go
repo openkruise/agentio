@@ -362,3 +362,115 @@ func TestRejectNonTCP(t *testing.T) {
 		}
 	}
 }
+
+func TestOutboundCgroupDispatch(t *testing.T) {
+	cfg := constructTestConfig()
+	cfg.EnableIPv6 = true
+	cfg.OutboundIPRangesInclude = "*"
+	cfg.ProxyUID, cfg.ProxyGID = "1001,1002", "1003"
+	cfg.RejectNonTCP = true
+	cfg.OutboundCgroupsInclude = "path:pod/app,pod/job,pod/app"
+	cfg.OutboundCgroupsExclude = "path:pod/app/system"
+	ipt, err := NewIptablesConfigurator(cfg, &dep.DependenciesStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ipt.Run(); err != nil {
+		t.Fatal(err)
+	}
+	for _, rules := range []string{ipt.ruleBuilder.BuildV4Restore(), ipt.ruleBuilder.BuildV6Restore()} {
+		if strings.Contains(rules, "--uid-owner") || strings.Contains(rules, "--gid-owner") {
+			t.Fatalf("proxy owners must not be exempted in cgroup mode:\n%s", rules)
+		}
+		for _, table := range []string{"nat", "raw", "filter"} {
+			_, section, ok := strings.Cut(rules, "* "+table+"\n")
+			section, _, _ = strings.Cut(section, "COMMIT")
+			if !ok {
+				t.Fatalf("missing table %s", table)
+			}
+			chains := []string{"AGENTIO_OUTPUT"}
+			direct := "-j RETURN"
+			if table == "nat" {
+				chains = append(chains, "AGENTIO_OUTPUT_DNS")
+			}
+			if table == "raw" {
+				chains = []string{"AGENTIO_OUTPUT_DNS"}
+				direct = "-g AGENTIO_DIRECT_DNS"
+			}
+			for _, chain := range chains {
+				prefix := "-A " + chain + " "
+				want := strings.Join([]string{
+					prefix + "-m cgroup --path pod/app/system " + direct,
+					prefix + "-m cgroup --path pod/app -g " + chain + "_CAPTURE",
+					prefix + "-m cgroup --path pod/job -g " + chain + "_CAPTURE",
+					prefix + direct,
+				}, "\n")
+				if !strings.Contains(section, want) {
+					t.Fatalf("incorrect %s/%s dispatch:\n%s", table, chain, section)
+				}
+			}
+		}
+		if !strings.Contains(rules, "-A AGENTIO_DIRECT_DNS -p udp --dport 53 -j CT --zone 1") {
+			t.Error("direct DNS query missing conntrack zone")
+		}
+	}
+}
+
+type savedCgroupRules struct {
+	dep.DependenciesStub
+	saved string
+}
+
+func (ext *savedCgroupRules) Run(
+	logger *agentlog.Logger, quiet bool, command constants.IptablesCmd,
+	version *dep.IptablesVersion, input io.ReadSeeker, args ...string,
+) (*bytes.Buffer, error) {
+	if command == constants.IPTablesSave && version.DetectedBinary == "iptables" {
+		return bytes.NewBufferString(ext.saved), nil
+	}
+	return ext.DependenciesStub.Run(logger, quiet, command, version, input, args...)
+}
+
+func TestReconcileCgroups(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, after                        string
+		reconcile, cleanup, wantError, wantRestore bool
+	}{
+		{"equivalent IDs", "classid:1,2", "classid:1,0x1", true, false, false, true},
+		{"unchanged IDs", "classid:1,2", "classid:1,2", true, false, false, false},
+		{"path requires reconcile", "path:system", "path:system", false, false, true, false},
+		{"refresh path", "path:system", "path:system", true, false, false, true},
+		{"cleanup path", "path:system", "path:system", false, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := constructTestConfig()
+			cfg.OutboundCgroupsExclude = tc.before
+			initial, err := NewIptablesConfigurator(cfg, &dep.DependenciesStub{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := initial.Run(); err != nil {
+				t.Fatal(err)
+			}
+			ext := &savedCgroupRules{saved: initial.ruleBuilder.BuildV4Restore()}
+			cfg.OutboundCgroupsExclude, cfg.Reconcile, cfg.CleanupOnly = tc.after, tc.reconcile, tc.cleanup
+			next, err := NewIptablesConfigurator(cfg, ext)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = next.Run()
+			if tc.wantError {
+				if err == nil || !strings.Contains(err.Error(), "--reconcile") {
+					t.Fatalf("expected a reconcile error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if restored := len(ext.ExecutedStdin) > 0; restored != tc.wantRestore {
+				t.Errorf("restored = %v, want %v", restored, tc.wantRestore)
+			}
+		})
+	}
+}
