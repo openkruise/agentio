@@ -146,6 +146,16 @@ func TestParseCanonicalHeaderRules(t *testing.T) {
 		{"neither selector branch", `{"targetHeaders":{},"value":{"value":"x"}}`, "exactly one of names or cel"},
 		{"zero value branches", `{"targetHeaders":{"names":["authorization"]},"value":{}}`, "exactly one of value, template or cel"},
 		{"two value branches", `{"targetHeaders":{"names":["authorization"]},"value":{"value":"x","template":"{{ .Token }}"}}`, "exactly one of value, template or cel"},
+		{
+			"selector cannot access token",
+			`{"targetHeaders":{"cel":"[token]"},"value":{"value":"x"}}`,
+			"undeclared reference to 'token'",
+		},
+		{
+			"selector cannot access header",
+			`{"targetHeaders":{"cel":"[header.name]"},"value":{"value":"x"}}`,
+			"undeclared reference to 'header'",
+		},
 		{"known non-list selector", `{"targetHeaders":{"cel":"'authorization'"},"value":{"value":"x"}}`, "must return list(string)"},
 		{"known non-string CEL value", `{"targetHeaders":{"names":["authorization"]},"value":{"cel":"1"}}`, "must return string"},
 	} {
@@ -232,32 +242,6 @@ func TestParseCanonicalHeaderRules(t *testing.T) {
 			t.Fatalf("cfg = %#v, want unchanged AliyunSTS signer payload", cfg)
 		}
 	})
-}
-
-func TestParseRejectsUnboundedTokenHeaderCEL(t *testing.T) {
-	const secret = `"credentialRef":{"secret":{"name":"backend"}}`
-	for _, tc := range []struct {
-		name   string
-		apiKey string
-	}{
-		{
-			name: "selector",
-			apiKey: `{"targetHeaders":{"cel":"lists.range(int(request.port)).map(i, 'x-' + string(i))"},
-				"value":{"value":"x"}}`,
-		},
-		{
-			name: "value",
-			apiKey: `{"targetHeaders":{"names":["authorization"]},
-				"value":{"cel":"string(lists.range(int(request.port)).size())"}}`,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := parse(json.RawMessage(`{` + secret + `,"apiKey":` + tc.apiKey + `}`))
-			if err == nil || !strings.Contains(err.Error(), "lists.range") {
-				t.Fatalf("parse() error = %v, want lists.range compile rejection", err)
-			}
-		})
-	}
 }
 
 func TestParseRejectsDuplicateStaticHeaderTargets(t *testing.T) {

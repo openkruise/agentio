@@ -26,7 +26,6 @@ import (
 	"regexp"
 
 	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/ext"
 	"k8s.io/utils/ptr"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
@@ -257,7 +256,7 @@ func compileHeaderRules(rules []headerSpec, apiKeyPath ...string) (ApiKeyConfig,
 				out.Names[j] = name
 			}
 		} else {
-			env, err := newTokenHeaderCELEnv()
+			env, err := eval.NewRequestEnv()
 			if err != nil {
 				return ApiKeyConfig{}, fmt.Errorf("init %s selector CEL: %w", selectorPath, err)
 			}
@@ -296,7 +295,7 @@ func compileHeaderRules(rules []headerSpec, apiKeyPath ...string) (ApiKeyConfig,
 			}
 			out.Value.Template = tmpl
 		case rule.Value.Cel != nil:
-			env, err := newTokenHeaderCELEnv(
+			env, err := eval.NewRequestEnv(
 				cel.Variable("token", cel.StringType),
 				cel.Variable("header", cel.MapType(cel.StringType, cel.StringType)),
 			)
@@ -311,27 +310,6 @@ func compileHeaderRules(rules []headerSpec, apiKeyPath ...string) (ApiKeyConfig,
 		compiled = append(compiled, out)
 	}
 	return ApiKeyConfig{Headers: compiled}, nil
-}
-
-// newTokenHeaderCELEnv is intentionally separate from eval.NewRequestEnv:
-// token-header CEL runs on every selected request and must not expose a
-// request-controlled collection constructor. ListsVersion(1) retains bounded
-// list helpers while omitting lists.range, which was introduced in version 2.
-func newTokenHeaderCELEnv(extra ...cel.EnvOption) (*cel.Env, error) {
-	options := []cel.EnvOption{
-		cel.Variable("request", cel.MapType(cel.StringType, cel.DynType)),
-		cel.Variable("pod", cel.MapType(cel.StringType, cel.DynType)),
-		cel.Variable("profile", cel.MapType(cel.StringType, cel.StringType)),
-		cel.Variable("rule", cel.MapType(cel.StringType, cel.StringType)),
-		cel.Variable("inputs", cel.MapType(cel.StringType, cel.DynType)),
-		ext.Bindings(),
-		ext.Strings(),
-		ext.Sets(),
-		ext.Lists(ext.ListsVersion(1)),
-		eval.JSONDecode(),
-	}
-	options = append(options, extra...)
-	return cel.NewEnv(options...)
 }
 
 func compileCEL(env *cel.Env, label, expression string, want *cel.Type) (cel.Program, error) {

@@ -442,7 +442,7 @@ Path matching excludes the query string. Query matching uses the first percent-d
 
 ### CEL variables
 
-Audit conditions and provider parameter values compile in separate CEL environments that share these request-time variables:
+Audit conditions, credential provider parameters, and API key header expressions share the same request variables and CEL extensions. The table also lists variables specific to each expression type.
 
 | Variable | CEL type | Values |
 | --- | --- | --- |
@@ -451,6 +451,8 @@ Audit conditions and provider parameter values compile in separate CEL environme
 | `profile` | `map<string, string>` | `name`, `namespace` (empty for a global profile). |
 | `rule` | `map<string, string>` | `name`. |
 | `inputs` | `map<string, dyn>` | Named inline/ConfigMap inputs; nil when none are configured. Any read fails when the profile's inputs are unavailable. |
+| `token` | string | `apiKey.value.cel` only. The resolved credential. |
+| `header` | `map<string, string>` | `apiKey.value.cel` only. The target header's lowercase `name` and original `value`. |
 | `result` | string | Audit only: final disposition. A provider parameter that references it is rejected during compilation. |
 | `reasons` | `list<string>` | Audit only. Reason codes for the final stream result. |
 
@@ -459,6 +461,18 @@ Audit `when` expressions must return `bool`; an empty `when` is true. Provider `
 CEL receives ordinary maps, so indexing a missing header, label, query parameter, or input key raises a `no such key` error rather than returning an empty string. Guard membership before indexing, for example, `"content-type" in request.headers && request.headers["content-type"].startsWith("application/json")`. An audit CEL runtime error drops that audit event; a provider-parameter CEL runtime error follows the matched token transformation's `failStrategy`.
 
 `json.decode(string)` parses one JSON value: objects become string-keyed maps, arrays become lists, numbers become doubles, and strings, booleans, and null retain their types. Invalid or empty JSON, including trailing data, raises an evaluation error rather than falling back to the original string.
+
+### CEL regular expressions
+
+Audit conditions, credential provider parameters, and API key header selectors and values support the following CEL functions.
+
+| Expression | Result |
+| --- | --- |
+| `regex.extract(request.path, '^/v([0-9]+)').orValue('unknown')` | Returns `'1'` for `/v1/chat` and `'unknown'` for `/chat`. Use `.hasValue()` for a boolean condition. |
+| `regex.extractAll(request.host, '[^.]+')` | Returns `['api', 'example', 'com']` for `api.example.com`. |
+| `regex.replace(request.path, '^/v([0-9]+)/', r'/versions/\1/')` | Maps `/v1/chat` to `/versions/1/chat`. The raw CEL string preserves the backslash in the capture reference. |
+
+The extraction functions accept at most one capture group. With no capture group they return the whole match. Use a fixed pattern and keep the input short when collecting all matches, since the result list grows with the number of matches.
 
 ### Go templates
 
