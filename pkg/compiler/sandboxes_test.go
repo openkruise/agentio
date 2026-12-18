@@ -94,6 +94,44 @@ func TestSandboxAnnotationsCompileIntoOneProfile(t *testing.T) {
 	}
 }
 
+func TestHostMoveReusesCompiledSandboxPolicy(t *testing.T) {
+	stop := t.Context().Done()
+	builder := krt.NewOptionsBuilder(stop, "", nil)
+	sources := krt.NewMutableCollection[model.Sandbox](nil, nil, builder.WithName("sandboxes")...)
+	inputs := validCompilerInputs(stop)
+	inputs.Sandboxes = sources.AsCollection()
+	compiled := newCompiledSandboxes(inputs, newFailureRecorder(), builder.WithName)
+
+	spec := compatibilitySecurity("first.example")
+	sandbox := model.Sandbox{
+		UID:            "sandbox",
+		SourceIdentity: model.SourceIdentity{UID: "instance"},
+		Attester:       &model.Attester{WorkloadUID: "first-host"},
+		Policies:       &model.SandboxPolicies{SecurityProfile: &spec},
+	}
+	sources.UpdateObject(sandbox)
+	testutil.Eventually(t, func() bool { return compiled.GetKey(sandbox.UID) != nil }, "initial policy")
+	first := compiled.GetKey(sandbox.UID)
+	if len(first.Payload.Extensions) == 0 {
+		t.Fatal("expected an inline policy")
+	}
+	sandbox.Attester = &model.Attester{WorkloadUID: "second-host"}
+	sources.UpdateObject(sandbox)
+	testutil.Eventually(t, func() bool {
+		return compiled.GetKey(sandbox.UID).Payload.GetAttester().GetWorkloadUid() == "second-host"
+	}, "updated host binding")
+	moved := compiled.GetKey(sandbox.UID)
+	if len(moved.Payload.Extensions) == 0 || moved.Payload.Extensions[0] != first.Payload.Extensions[0] {
+		t.Fatal("moving the Sandbox recompiled its policy")
+	}
+	sandbox.Policies = nil
+	sources.UpdateObject(sandbox)
+	testutil.Eventually(t, func() bool {
+		c := compiled.GetKey(sandbox.UID)
+		return len(c.Payload.Extensions) == 0
+	}, "removing the last rule clears the inline policy")
+}
+
 func manifestAt(t *testing.T, compiler *Compiler, uid string) *sandboxv1.Sandbox {
 	t.Helper()
 	r, ok := currentSnapshot(t, compiler).Get(model.ResourceKey{TypeURL: model.SandboxType, Name: uid})
