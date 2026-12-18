@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from smoke import Origin, Echo, address, config, typed
+from smoke import Origin, Echo, address, config, dns_lifecycle, typed
 
 
 class CountedOrigin(Origin):
@@ -68,6 +68,7 @@ def network(resolve_sni=False):
 
 def fixture(port, legacy_port, plain_port, tls_port, cert, key):
     result = config(port, legacy_port, plain_port, tls_port, cert, key)
+    result["bootstrap_extensions"].append(dns_lifecycle())
     resources = result["static_resources"]
     outer, _, inner = resources["listeners"]
     hcm = outer["filter_chains"][0]["filters"][0]["typed_config"]
@@ -165,9 +166,15 @@ def main():
             port, legacy_port = a.getsockname()[1], b.getsockname()[1]
         data = fixture(port, legacy_port, plain.server_address[1], tls_origin.server_address[1],
                        (root / "cert.pem").read_text(), (root / "key.pem").read_text())
-        (root / "envoy.json").write_text(json.dumps(data))
         base = ["docker", "run", "--rm", "--network", "host", "-v", f"{root}:/config:ro", args.image,
                 "envoy", "-c", "/config/envoy.json", "--concurrency", "2", "--log-level", "error"]
+        path = root / "envoy.json"
+        missing = copy.deepcopy(data)
+        missing["bootstrap_extensions"].remove(dns_lifecycle())
+        path.write_text(json.dumps(missing))
+        rejected = subprocess.run(base + ["--mode", "validate"], capture_output=True, text=True)
+        assert rejected.returncode != 0 and "agentio.dns_lifecycle" in rejected.stderr, rejected.stderr
+        path.write_text(json.dumps(data))
         subprocess.run(base + ["--mode", "validate"], check=True)
         container = subprocess.check_output(base[:2] + ["-d"] + base[2:], text=True).strip()
         try:

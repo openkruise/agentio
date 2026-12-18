@@ -23,6 +23,13 @@ def address(port):
     return {"socket_address": {"address": "127.0.0.1", "port_value": port}}
 
 
+def dns_lifecycle():
+    return {"name": "envoy.bootstrap.dynamic_modules", "typed_config": typed(
+        "envoy.extensions.bootstrap.dynamic_modules.v3.DynamicModuleBootstrapExtension",
+        dynamic_module_config={"name": "envoy_agentio_connection_policy", "do_not_close": True},
+        extension_name="agentio.dns_lifecycle")}
+
+
 def policy_store():
     return {"name": "agentio.connection_policy_store", "typed_config": typed(
         "envoy.extensions.filters.http.dynamic_modules.v3.DynamicModuleFilter",

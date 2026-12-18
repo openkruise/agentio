@@ -6,6 +6,7 @@ mod destination;
 mod dns;
 mod egress_http;
 mod http;
+mod lifecycle;
 mod network;
 mod policy;
 mod store;
@@ -173,7 +174,7 @@ impl<ELF: EnvoyListenerFilter> ListenerFilter<ELF> for Filter {
     }
 }
 
-declare_all_init_functions!(init, http: http::new_config, http_per_route: egress_http::new_route_config, listener: new_config, network: network::new_config);
+declare_all_init_functions!(init, bootstrap: lifecycle::new_config, http: http::new_config, http_per_route: egress_http::new_route_config, listener: new_config, network: network::new_config);
 
 fn init() -> bool {
     true

@@ -16,7 +16,7 @@ import struct
 import time
 import urllib.request
 
-from smoke import typed, policy_store, policy_hash
+from smoke import typed, policy_store, policy_hash, dns_lifecycle
 from tcp_smoke import network
 
 SLOTS = 16
@@ -90,6 +90,8 @@ def initialize(variant='candidate'):
         'dynamic_resources': {'lds_config': {'path_config_source': {'path': '/work/lds.json'}, 'resource_api_version': 'V3'}},
         'static_resources': {'listeners': [{'name': 'connect', 'address': address(18000), 'filter_chains': [{'filters': [
             {'name': 'envoy.filters.network.http_connection_manager', 'typed_config': hcm}]}]}], 'clusters': clusters}}
+    if variant != 'baseline':
+        bootstrap['bootstrap_extensions'].append(dns_lifecycle())
     (ROOT / 'envoy.json').write_text(json.dumps(bootstrap))
 
 

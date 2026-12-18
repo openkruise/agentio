@@ -277,7 +277,7 @@ mod tests {
     fn close_retires_dns_before_filter_destruction_and_ignores_queued_completion() {
         use std::{sync::mpsc, time::Duration};
 
-        let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let resolver = dns::Resolver::shared(&dns::Settings::default()).unwrap();
         for close in [ConnectionEvent::LocalClose, ConnectionEvent::RemoteClose] {
             let mut filter = filter();
             let mut envoy = MockEnvoyNetworkFilter::new();
@@ -285,11 +285,13 @@ mod tests {
             let policy = store::SharedPolicy::intern(br#"{"profiles":[]}"#).unwrap();
             let hash = policy.hash().to_string();
             filter.policy = Some(policy.tcp_view(None).unwrap());
-            filter.resolution = Some(dns::PendingResolution::spawn(
-                runtime.clone(),
-                async { Ok(vec!["192.0.2.1:443".parse().unwrap()]) },
-                move || posted.send(()).unwrap(),
-            ));
+            filter.resolution = Some(
+                resolver
+                    .spawn(async { Ok(vec!["192.0.2.1:443".parse().unwrap()]) }, || {
+                        move || posted.send(()).unwrap()
+                    })
+                    .unwrap(),
+            );
             ready.recv_timeout(Duration::from_secs(5)).unwrap();
             filter.on_event(&mut envoy, ConnectionEvent::Connected);
             assert!(filter.resolution.is_some());

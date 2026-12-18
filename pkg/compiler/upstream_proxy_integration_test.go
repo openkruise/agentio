@@ -1615,6 +1615,20 @@ func nativeEnvoyFixture(
 		},
 		"bootstrapExtensions": []any{
 			map[string]any{
+				"name": "envoy.bootstrap.dynamic_modules",
+				"typedConfig": map[string]any{
+					"@type":         "type.googleapis.com/envoy.extensions.bootstrap.dynamic_modules.v3.DynamicModuleBootstrapExtension",
+					"extensionName": "agentio.dns_lifecycle",
+					"dynamicModuleConfig": map[string]any{
+						"name":       "envoy_agentio_connection_policy",
+						"doNotClose": true,
+						"module": map[string]any{
+							"local": map[string]any{"filename": "/usr/local/lib/libenvoy_agentio_connection_policy.so"},
+						},
+					},
+				},
+			},
+			map[string]any{
 				"name": "envoy.bootstrap.internal_listener",
 				"typedConfig": map[string]any{
 					"@type": "type.googleapis.com/envoy.extensions.bootstrap.internal_listener.v3.InternalListener",

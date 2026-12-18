@@ -34,6 +34,8 @@ import (
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
+	bootstrapmodule "github.com/envoyproxy/go-control-plane/envoy/extensions/bootstrap/dynamic_modules/v3"
+	module "github.com/envoyproxy/go-control-plane/envoy/extensions/dynamic_modules/v3"
 	common "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/common/set_filter_state/v3"
 	routerv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/router/v3"
 	httpstate "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/set_filter_state/v3"
@@ -49,6 +51,24 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/extproc"
 	"github.com/openkruise/agentio/pkg/model"
 )
+
+func dnsBootstrapExtension() *corev3.TypedExtensionConfig {
+	return typedCoreExtension(
+		"envoy.bootstrap.dynamic_modules",
+		mustPack(&bootstrapmodule.DynamicModuleBootstrapExtension{
+			ExtensionName: "agentio.dns_lifecycle",
+			DynamicModuleConfig: &module.DynamicModuleConfig{
+				Name:       "envoy_agentio_connection_policy",
+				DoNotClose: true,
+				Module: &corev3.AsyncDataSource{Specifier: &corev3.AsyncDataSource_Local{
+					Local: &corev3.DataSource{Specifier: &corev3.DataSource_Filename{
+						Filename: "/usr/local/lib/libenvoy_agentio_connection_policy.so",
+					}},
+				}},
+			},
+		}),
+	)
+}
 
 // Exercise the production destination filters with real Envoy, including an EPE
 // that deliberately pins an address denied only by the gateway configuration.
@@ -210,7 +230,8 @@ func TestEnvoyEgressAuthorizationUpdate(t *testing.T) {
 			}
 			update("1", nil, port)
 			cfg := &bootstrapv3.Bootstrap{
-				Node: &corev3.Node{Id: "egress-test", Cluster: "egress-test"},
+				Node:                &corev3.Node{Id: "egress-test", Cluster: "egress-test"},
+				BootstrapExtensions: []*corev3.TypedExtensionConfig{dnsBootstrapExtension()},
 				DynamicResources: &bootstrapv3.Bootstrap_DynamicResources{
 					CdsConfig: &corev3.ConfigSource{ConfigSourceSpecifier: &corev3.ConfigSource_Path{Path: cdsPath}},
 					LdsConfig: &corev3.ConfigSource{ConfigSourceSpecifier: &corev3.ConfigSource_Path{Path: ldsPath}},

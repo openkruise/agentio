@@ -618,6 +618,7 @@ func endpointServiceEntryConfig(
 	data, err := protojson.Marshal(&bootstrap.Bootstrap{
 		Node: &core.Node{Id: "service-entry", Cluster: "gateway-test"},
 		BootstrapExtensions: []*core.TypedExtensionConfig{
+			dnsBootstrapExtension(),
 			typedCoreExtension("envoy.bootstrap.internal_listener", b.pack(&internal.InternalListener{})),
 		},
 		StaticResources: &bootstrap.Bootstrap_StaticResources{Listeners: listeners, Clusters: clusters},
