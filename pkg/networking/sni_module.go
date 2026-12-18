@@ -19,10 +19,13 @@ import (
 	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/pkg/features"
 )
 
-func (b *resourceBuilder) sniPolicyListenerFilter() *listenerv3.ListenerFilter {
+func (b *resourceBuilder) sniPolicyListenerFilter(
+	termination *configv1.TlsTerminationConfig,
+) *listenerv3.ListenerFilter {
 	settings := map[string]any{
 		"dynamic_module_config": map[string]any{
 			"name": "envoy_agentio_connection_policy",
@@ -32,9 +35,23 @@ func (b *resourceBuilder) sniPolicyListenerFilter() *listenerv3.ListenerFilter {
 		},
 		"filter_name": "envoy_agentio_sni_policy",
 	}
+	config := map[string]any{"policy_enabled": features.EnableSNITrafficPolicy}
+	for field, names := range map[string][]string{
+		"include_hosts": termination.GetIncludeHosts(),
+		"exclude_hosts": termination.GetExcludeHosts(),
+	} {
+		if len(names) == 0 || (field == "include_hosts" && features.EnableSNITrafficPolicy) {
+			continue
+		}
+		hosts := make([]any, len(names))
+		for i, name := range names {
+			hosts[i] = name
+		}
+		config[field] = hosts
+	}
 	settings["filter_config"] = map[string]any{
 		"@type": "type.googleapis.com/google.protobuf.Struct",
-		"value": map[string]any{"policy_enabled": features.EnableSNITrafficPolicy},
+		"value": config,
 	}
 	fields := b.structure(settings)
 	return &listenerv3.ListenerFilter{

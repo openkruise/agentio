@@ -149,8 +149,8 @@ spec:
 					if err := json.Compact(&compact, []byte(dump)); err != nil {
 						return err
 					}
-					if !strings.Contains(compact.String(), `"domain_matchers":[{"domains":["*"]`) {
-						return fmt.Errorf("gateway has not applied the TLS exclusion")
+					if !strings.Contains(compact.String(), `"exclude_hosts":["*"]`) {
+						return fmt.Errorf("SNI listener has not applied the wildcard TLS exclusion")
 					}
 					return nil
 				})

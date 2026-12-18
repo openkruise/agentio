@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -65,6 +66,8 @@ func TestSandboxHTTPSResponseSurvivesTunnelCleanup(t *testing.T) {
 	origin.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
 	origin.StartTLS()
 	defer origin.Close()
+	var uploads sync.WaitGroup
+	t.Cleanup(uploads.Wait)
 	gateway := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upstream, err := (&net.Dialer{}).DialContext(r.Context(), "tcp", r.Host)
 		if err != nil {
@@ -78,11 +81,11 @@ func TestSandboxHTTPSResponseSurvivesTunnelCleanup(t *testing.T) {
 		}()
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
-		go func() {
+		uploads.Go(func() {
 			if _, err := io.Copy(upstream, r.Body); err != nil {
 				t.Logf("CONNECT upload ended: %v", err)
 			}
-		}()
+		})
 		buffer := make([]byte, 4096)
 		for {
 			n, readErr := upstream.Read(buffer)

@@ -91,7 +91,7 @@ func TestEnvoyEndpointServiceEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	test.SetForTest(t, &features.GatewayRootCAPath, rootPath)
-	for _, mode := range []string{"http", "http_no_epe", "passthrough", "terminate", "terminate_no_epe", "passthrough_policy", "terminate_policy"} {
+	for _, mode := range []string{"http", "http_no_epe", "passthrough", "terminate", "terminate_no_epe", "passthrough_policy", "terminate_policy", "passthrough_excluded_policy"} {
 		t.Run(mode, func(t *testing.T) {
 			test.SetForTest(t, &features.EnableSNITrafficPolicy, strings.HasSuffix(mode, "policy"))
 			var originCalls, originHandshakes, originConnections, dnsQueries, epeCalls atomic.Int64
@@ -480,7 +480,9 @@ func endpointServiceEntryConfig(
 		{Hosts: []string{"other.invalid"}, Endpoints: []*configv1.EgressServiceEntryEndpoint{{Address: "127.0.0.2"}}},
 		{Hosts: []string{"shared.invalid"}, Endpoints: []*configv1.EgressServiceEntryEndpoint{{Address: "127.0.0.1"}}},
 	}}}
-	if strings.HasPrefix(mode, "terminate") {
+	if mode == "passthrough_excluded_policy" {
+		config.gateway.TlsTermination = &configv1.TlsTerminationConfig{ExcludeHosts: []string{"*"}}
+	} else if strings.HasPrefix(mode, "terminate") {
 		config.gateway.TlsTermination = &configv1.TlsTerminationConfig{IncludeHosts: []string{"*"}}
 	}
 	if epePort != 0 {
@@ -517,7 +519,7 @@ func endpointServiceEntryConfig(
 	policyJSON := `{"profiles":[]}`
 	if features.EnableSNITrafficPolicy {
 		action := "SNI_ACTION_PASSTHROUGH"
-		if strings.HasPrefix(mode, "terminate") {
+		if strings.HasPrefix(mode, "terminate") || mode == "passthrough_excluded_policy" {
 			action = "SNI_ACTION_TLS_TERMINATION"
 		}
 		allow := fmt.Sprintf(
