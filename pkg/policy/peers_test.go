@@ -120,19 +120,24 @@ func TestWorkloadPeerDependencies(t *testing.T) {
 		inputs.PodsByNamespace = index
 		peer := func() []agentsv1alpha1.TrafficPolicyPeer {
 			return []agentsv1alpha1.TrafficPolicyPeer{{Workload: &agentsv1alpha1.TrafficPolicyWorkloadRef{
-				Namespace: "ns", Selector: map[string]string{"role": "api"},
+				Namespace: "ns",
+				Selector:  map[string]string{"role": "api"},
 			}}}
 		}
-		source := model.TrafficPolicy{Name: "api", Namespace: "ns", Spec: agentsv1alpha1.TrafficPolicySpec{
-			Ingress: &agentsv1alpha1.TrafficPolicyDirection{Rules: []agentsv1alpha1.TrafficPolicyRule{
-				{Action: agentsv1alpha1.RuleActionReject, From: peer()},
-				{Action: agentsv1alpha1.RuleActionAllow, From: peer()},
-			}},
-			Egress: &agentsv1alpha1.TrafficPolicyDirection{Rules: []agentsv1alpha1.TrafficPolicyRule{
-				{Action: agentsv1alpha1.RuleActionReject, To: peer()},
-				{Action: agentsv1alpha1.RuleActionAllow, To: peer()},
-			}},
-		}}
+		source := model.TrafficPolicy{
+			Name:      "api",
+			Namespace: "ns",
+			Spec: agentsv1alpha1.TrafficPolicySpec{
+				Ingress: &agentsv1alpha1.TrafficPolicyDirection{Rules: []agentsv1alpha1.TrafficPolicyRule{
+					{Action: agentsv1alpha1.RuleActionReject, From: peer()},
+					{Action: agentsv1alpha1.RuleActionAllow, From: peer()},
+				}},
+				Egress: &agentsv1alpha1.TrafficPolicyDirection{Rules: []agentsv1alpha1.TrafficPolicyRule{
+					{Action: agentsv1alpha1.RuleActionReject, To: peer()},
+					{Action: agentsv1alpha1.RuleActionAllow, To: peer()},
+				}},
+			},
+		}
 		check := peerChecker(t, source, inputs, &index.lookups)
 		check(1, "10.0.0.1")
 		pod = pod.DeepCopy()
@@ -177,9 +182,13 @@ func testServicePeerDependencies(t *testing.T, name string) {
 		Spec:       corev1.ServiceSpec{ClusterIP: "10.0.0.1"},
 	}
 	slice := &discoveryv1.EndpointSlice{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "part", Labels: map[string]string{
-			discoveryv1.LabelServiceName: "api",
-		}},
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "ns",
+			Name:      "part",
+			Labels: map[string]string{
+				discoveryv1.LabelServiceName: "api",
+			},
+		},
 		AddressType: discoveryv1.AddressTypeIPv4,
 		Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"10.1.0.1"}}},
 	}
@@ -193,14 +202,20 @@ func testServicePeerDependencies(t *testing.T, name string) {
 	if name == "*" {
 		from.Name = ""
 	}
-	src := model.TrafficPolicy{Name: "policy", Namespace: "ns", Spec: agentsv1alpha1.TrafficPolicySpec{
-		Ingress: &agentsv1alpha1.TrafficPolicyDirection{Rules: []agentsv1alpha1.TrafficPolicyRule{{
-			Action: agentsv1alpha1.RuleActionAllow, From: []agentsv1alpha1.TrafficPolicyPeer{{Service: from}},
-		}}},
-		Egress: &agentsv1alpha1.TrafficPolicyDirection{Rules: []agentsv1alpha1.TrafficPolicyRule{{
-			Action: agentsv1alpha1.RuleActionAllow, To: []agentsv1alpha1.TrafficPolicyPeer{{Service: to}},
-		}}},
-	}}
+	src := model.TrafficPolicy{
+		Name:      "policy",
+		Namespace: "ns",
+		Spec: agentsv1alpha1.TrafficPolicySpec{
+			Ingress: &agentsv1alpha1.TrafficPolicyDirection{Rules: []agentsv1alpha1.TrafficPolicyRule{{
+				Action: agentsv1alpha1.RuleActionAllow,
+				From:   []agentsv1alpha1.TrafficPolicyPeer{{Service: from}},
+			}}},
+			Egress: &agentsv1alpha1.TrafficPolicyDirection{Rules: []agentsv1alpha1.TrafficPolicyRule{{
+				Action: agentsv1alpha1.RuleActionAllow,
+				To:     []agentsv1alpha1.TrafficPolicyPeer{{Service: to}},
+			}}},
+		},
+	}
 	// Ingress and egress each look up the Service endpoints on every compilation.
 	check := peerChecker(t, src, inputs, &index.lookups)
 	check(2, "10.0.0.1", "10.1.0.1")

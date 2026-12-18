@@ -179,7 +179,8 @@ func parsePrefix(value string) (netip.Prefix, error) {
 }
 
 type peerService struct {
-	name, clusterIP string
+	name      string
+	clusterIP string
 }
 
 type peerSlice struct {
