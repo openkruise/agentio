@@ -34,6 +34,7 @@ type annotationValidationFunc func(value string) error
 
 // per-sidecar policy and status
 var AnnotationValidation = map[string]annotationValidationFunc{
+	"traffic.sidecar.agentio.kruise.io/dind":                validateBool,
 	"traffic.sidecar.agentio.kruise.io/reject-non-tcp":      validateBool,
 	"traffic.sidecar.agentio.kruise.io/native-nftables":     validateBool,
 	"traffic.sidecar.agentio.kruise.io/nat-output-priority": proxyinitconfig.ValidateNATOutputPriority,
