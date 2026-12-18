@@ -50,10 +50,7 @@ func (f *Filter) OnRequestHeaders(_ context.Context, st *filter.Stream) (filter.
 	if len(f.cfg.destinations) > 1 {
 		selected = f.cfg.pick(rand.Uint64N(f.cfg.total))
 	}
-	mutation := &filter.RouteMutation{Destination: &selected.target}
-	if selected.address.IsValid() {
-		mutation.Upstream = &filter.UpstreamTarget{Address: &selected.address}
-	}
+	mutation := &filter.RouteMutation{Selection: &selected.selection}
 	return filter.Continue(filter.Mutation{Route: mutation}), nil
 }
 

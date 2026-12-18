@@ -34,7 +34,7 @@ func (s *Stream) AuthorizationView(ops []HeaderOp, route *RouteMutation) *Stream
 	if route != nil {
 		if route.HasTarget() {
 			// Discard the original endpoint even if only the route changed.
-			view.Destination = route.Destination
+			view.Route = route.Selection
 			view.Upstream = route.Upstream
 		}
 		view.Proxy = route.Proxy

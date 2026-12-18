@@ -48,9 +48,6 @@ func resolveDNS(
 	host string,
 	port int32,
 ) ([]netip.Addr, error) {
-	if client == nil {
-		return nil, fmt.Errorf("DNS client is required")
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -64,6 +61,9 @@ func resolveDNS(
 			return nil, fmt.Errorf("scoped upstream address is not supported")
 		}
 	} else {
+		if client == nil {
+			return nil, fmt.Errorf("DNS client is required")
+		}
 		result, err := client.Resolve(ctx, host, dns.IPv4Only)
 		if err != nil {
 			return nil, err

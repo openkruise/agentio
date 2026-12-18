@@ -163,7 +163,10 @@ func TestRouteAuthorizesAllAddressesOfSelectedHost(t *testing.T) {
 		StreamRuntime: filter.StreamRuntime{Upstream: &filter.UpstreamTarget{Address: &original}},
 	}
 	view := stream.AuthorizationView(nil, &filter.RouteMutation{
-		Destination: &filter.RouteDestination{Host: "gateway.internal", Port: 8443},
+		Selection: &filter.RouteSelection{
+			Destination: filter.RouteDestination{Host: "gateway.internal", Port: 8443},
+			Weight:      20,
+		},
 	})
 	for _, deny := range []bool{false, true} {
 		view.Policies.DestinationAuthorizer = authorizerFunc(

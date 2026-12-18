@@ -35,15 +35,15 @@ func TestWeightedDestinations(t *testing.T) {
 		t.Fatalf("total = %d, want 11", cfg.total)
 	}
 	for i := range cfg.total {
-		want := filter.RouteDestination{Host: "a.example", Port: 443}
+		want, weight := filter.RouteDestination{Host: "a.example", Port: 443}, uint32(8)
 		if i >= 8 {
-			want = filter.RouteDestination{Host: "b.example", Port: 8443}
+			want, weight = filter.RouteDestination{Host: "b.example", Port: 8443}, 2
 		}
 		if i == 10 {
-			want = filter.RouteDestination{Host: "192.0.2.1", Port: 80}
+			want, weight = filter.RouteDestination{Host: "192.0.2.1", Port: 80}, 1
 		}
-		if got := cfg.pick(i).target; got != want {
-			t.Fatalf("pick(%d) = %v, want %v", i, got, want)
+		if got := cfg.pick(i).selection; got.Destination != want || got.Weight != weight {
+			t.Fatalf("pick(%d) = %v, want %v with weight %d", i, got, want, weight)
 		}
 	}
 	f := New(filter.RuleConfig[Config]{Cfg: cfg})
@@ -51,21 +51,38 @@ func TestWeightedDestinations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	selected := act.Mutations()[0].Route.Destination
+	selected := act.Mutations()[0].Route.Selection
 	found := false
 	for _, d := range cfg.destinations {
-		if d.target == *selected {
+		if d.selection == *selected {
 			found = true
 		}
 	}
 	if !found {
 		t.Fatalf("unexpected destination %v", selected)
 	}
-	selected.Host = "mutated"
+	selected.Destination.Host = "mutated"
 	for _, d := range cfg.destinations {
-		if d.target.Host == "mutated" {
+		if d.selection.Destination.Host == "mutated" {
 			t.Fatal("requests share mutable route state")
 		}
+	}
+}
+
+func TestLiteralRouteDefersAddressSelection(t *testing.T) {
+	cfg, err := parse(json.RawMessage(`{"destinations":[{"host":"::ffff:192.0.2.1","port":443}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := New(filter.RuleConfig[Config]{Cfg: cfg})
+	act, err := f.OnRequestHeaders(t.Context(), &filter.Stream{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := act.Mutations()[0].Route
+	want := filter.RouteDestination{Host: "192.0.2.1", Port: 443}
+	if r.Upstream != nil || r.Selection.Destination != want || r.Selection.Weight != 1 {
+		t.Fatalf("literal route must only select a logical destination: %+v", r)
 	}
 }
 

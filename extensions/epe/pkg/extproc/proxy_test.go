@@ -76,7 +76,6 @@ func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			eng := engine.NewEngine(regs, 0)
 			units := []filter.Unit{{Cfgs: []any{mcp, cfg}}, {Cfgs: []any{nil, secondProxy}}}
 			if tc.laterMCP {
 				units[0].Cfgs[0], units[1].Cfgs[0] = nil, mcp
@@ -90,17 +89,18 @@ func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 			_, request := attributes.Extract(t.Context(), headers, nil)
 			st := &filter.Stream{RequestContext: filter.RequestContext{Request: request}}
 			st.Caller.Subject.Workload.UID = "workload"
-			h, err := eng.EvalRequestHeaders(t.Context(), st, units)
+			pipeline := engine.RequestPipeline{
+				Rules: engine.NewEngine(regs, 0),
+				ResolvePolicy: func(context.Context, subject.Subject, *httpreq.HTTPRequest) (engine.Resolution, error) {
+					return engine.Resolution{Units: units}, nil
+				},
+				Authorize: egressauthz.NewAggregate(dns.NewClient(nil, 0)).Authorize,
+			}
+			h, err := pipeline.ProcessHeaders(t.Context(), st)
 			if err != nil || h.Disposition != engine.DispositionBypassed || h.NeedsBody() == tc.laterMCP ||
 				h.Route == nil || h.Route.Proxy == nil || h.Route.Proxy.Endpoint != cfg {
 				t.Fatalf("headers=%+v err=%v", h, err)
 			}
-			server := NewServer(ServerDeps{AuthorizeRequest: egressauthz.NewAggregate(dns.NewClient(nil, 0)).Authorize})
-			route, reply := server.authorize(t.Context(), st, h.HeaderOps, h.Route)
-			if reply != nil {
-				t.Fatalf("proxy authorization failed: %+v", reply)
-			}
-			h.Route = route
 			response := translateRequestHeadersResult(h, logr.Discard(), st.Caller)[0]
 			if tc.laterMCP {
 				fields := response.GetDynamicMetadata().GetFields()[proxyMetadataNamespace].GetStructValue().GetFields()
@@ -114,7 +114,7 @@ func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 				t.Fatalf("decision published before body: %v", response)
 			}
 			body := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec"}}`)
-			b, err := eng.EvalRequestBody(t.Context(), st, h, filter.Body{Complete: true, Bytes: body})
+			b, err := pipeline.ProcessBody(t.Context(), st, h, body)
 			if err != nil {
 				t.Fatal(err)
 			}

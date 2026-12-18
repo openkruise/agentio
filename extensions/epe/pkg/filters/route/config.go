@@ -33,9 +33,8 @@ type Config struct {
 }
 
 type destination struct {
-	target  filter.RouteDestination
-	address netip.AddrPort
-	end     uint64
+	selection filter.RouteSelection
+	end       uint64
 }
 
 func parse(raw json.RawMessage) (Config, error) {
@@ -56,13 +55,11 @@ func parse(raw json.RawMessage) (Config, error) {
 		if d.Port == 0 {
 			return Config{}, fmt.Errorf("route.destinations[%d].port must be between 1 and 65535", i)
 		}
-		var address netip.AddrPort
 		if ip, err := netip.ParseAddr(d.Host); err == nil {
 			if ip.Zone() != "" {
 				return Config{}, fmt.Errorf("route.destinations[%d].host must not include a zone", i)
 			}
-			address = netip.AddrPortFrom(ip.Unmap(), d.Port)
-			d.Host = address.Addr().String()
+			d.Host = ip.Unmap().String()
 		} else {
 			if err := dns.ValidateHost(d.Host); err != nil {
 				return Config{}, fmt.Errorf("route.destinations[%d].host: %w", i, err)
@@ -78,9 +75,11 @@ func parse(raw json.RawMessage) (Config, error) {
 		}
 		cfg.total += uint64(weight)
 		cfg.destinations = append(cfg.destinations, destination{
-			target:  filter.RouteDestination{Host: d.Host, Port: d.Port},
-			address: address,
-			end:     cfg.total,
+			selection: filter.RouteSelection{
+				Destination: filter.RouteDestination{Host: d.Host, Port: d.Port},
+				Weight:      weight,
+			},
+			end: cfg.total,
 		})
 	}
 	if cfg.total == 0 {

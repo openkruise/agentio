@@ -15,7 +15,6 @@ package extproc
 
 import (
 	"context"
-	"errors"
 	"maps"
 	"slices"
 	"strconv"
@@ -23,6 +22,7 @@ import (
 
 	extProcV3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	"github.com/go-logr/logr"
 	"github.com/google/uuid"
 
 	"google.golang.org/grpc/codes"
@@ -52,17 +52,14 @@ const (
 	responseBodyMode = extProcV3.ProcessingMode_BUFFERED
 )
 
-// HandleRequestHeaders resolves the caller identity, matches profiles into
-// ordered units, and runs the ordered engine. All observations land in
-// state.stream.Info; the stream loggers consume it once at stream end.
+// HandleRequestHeaders decodes the gateway context, runs the request pipeline
+// and translates its decision into ext_proc responses and stream obligations.
 func (s *Server) HandleRequestHeaders(
 	ctx context.Context,
 	headers *extProcPb.HttpHeaders,
 	attrs map[string]*structpb.Struct,
 	state *streamState,
 ) ([]*extProcPb.ProcessingResponse, error) {
-	ctx, cancel := s.requestContext(ctx)
-	defer cancel()
 	// Tag every log line in this request's ext-proc path with the request
 	// ID, and propagate it through ctx so downstream filters inherit it.
 	requestID := extractRequestID(headers)
@@ -95,7 +92,6 @@ func (s *Server) HandleRequestHeaders(
 		return invalidRouteUpstreamDeny, nil
 	}
 	st.Upstream = target
-	isConnect := strings.EqualFold(req.Method, "CONNECT")
 
 	if !caller.Subject.HasIdentity() {
 		// Static destination authorization does not require a workload identity.
@@ -109,113 +105,24 @@ func (s *Server) HandleRequestHeaders(
 		}
 	}
 
-	// Resolve identity-dependent profiles only when a source identity is known.
-	// Empty resolution still passes through the independent authorizer below.
-	if caller.Subject.Workload.HasIdentity() &&
-		s.resolveContext != nil {
-		resolved, err := s.resolveContext(ctx, st.RequestContext)
-		if err != nil {
-			return policyUnavailableDeny, err
-		}
-		st.RequestContext = resolved
-		caller = resolved.Caller
+	var opts []engine.RequestOption
+	if headers.GetEndOfStream() {
+		opts = append(opts, engine.WithAvailableRequestBody(filter.Body{Complete: true}))
 	}
-	var res engine.Resolution
-	if caller.Subject.HasIdentity() {
-		res, err = s.resolve(ctx, caller.Subject, &req)
-	}
-	// Installed before the error is honoured: a resolver that fails may still
-	// have matched rules worth recording, and finishStream promotes the error
-	// to the disposition the logger reports. Without this, a resolve failure
-	// is the one error class audit never sees. Guarded so a resolution that
-	// carries no logger cannot erase one an earlier resolution installed.
-	if res.StreamLogger != nil {
-		state.stream.Policies.StreamLogger = res.StreamLogger
-	}
-	if err != nil {
-		// A policy lookup failure must not become an ext_proc transport fail-open.
-		return policyUnavailableDeny, err
-	}
-	// Single DEBUG summary line per request — subject identity, request
-	// identity, and resolved unit count.
-	if loggerV := logger.V(logging.DEBUG); loggerV.Enabled() {
-		loggerV.Info("handling request",
-			"workload", caller.Subject.Workload.String(), "sandbox", caller.Subject.Sandbox.String(),
-			"method", req.Method, "host", req.Host, "port", req.Port, "path", req.Path,
-			"units", len(res.Units))
-	}
-
-	if len(res.Units) == 0 && s.authorizeRequest == nil {
-		if loggerD.Enabled() {
-			loggerD.Info("no policy applies to this subject",
-				"workload", caller.Subject.Workload.String(), "sandbox", caller.Subject.Sandbox.String())
-		}
-		return defaultPassThrough, nil
-	}
-
-	// Record the resolved units only after the early returns, so a resolution
-	// that yields nothing cannot erase a previous one. The stream logger was
-	// already installed above, before the resolve error was honoured.
-	state.stream.Policies.FilterRules = res.Units
-	state.stream.Policies.DestinationAuthorizer = res.DestinationAuthorizer
-	subscriptions, err := s.eng.ValidateSubscriptions(state.stream.Policies.FilterRules)
-	if err != nil {
+	result, err := s.pipeline.ProcessHeaders(ctx, st, opts...)
+	if result == nil {
 		return nil, err
 	}
-
-	reqHeadersRes, evalErr := s.eng.EvalRequestHeaders(ctx, st, state.stream.Policies.FilterRules)
-	if evalErr != nil {
-		if authErr, ok := errors.AsType[*engine.RequestAuthorizationError](evalErr); ok {
-			reply := authorizationFailure(ctx, st, authErr.Err)
-			return []*extProcPb.ProcessingResponse{immediateFromReply(*reply)}, nil
-		}
-		return nil, evalErr
-	}
-	// Upgrade payload is not an HTTP message body. Buffering a CONNECT body
-	// would either wait for tunnel EOF or hit Envoy's buffer limit, so a policy
-	// that requires request payload inspection is unsupported and fails closed
-	// before the CONNECT reaches the proxy. Do this even when Envoy marked the
-	// headers end-of-stream: satisfying NeedBody with a synthetic empty body
-	// would silently claim the policy ran against the tunnel payload.
-	if isConnect && reqHeadersRes.NeedsBody() {
-		reqHeadersRes.Disposition = engine.DispositionBlocked
-		reqHeadersRes.Reply = connectRequestBodyUnsupportedReply
-	}
-	// A bypass in this walk bounds the response-phase dispatch;
-	// HandleRequestBody records the asynchronous case.
-	state.responseScope = reqHeadersRes.ResponseScope
-
-	return s.requestHeadersResponse(ctx, state, reqHeadersRes, subscriptions, headers.GetEndOfStream() && !isConnect)
+	return requestHeadersResponse(state, result, loggerD), err
 }
 
-// requestHeadersResponse authorizes the current target before requesting a body
-// or emitting completed rule mutations.
-func (s *Server) requestHeadersResponse(
-	ctx context.Context,
+// requestHeadersResponse records only the obligations created by the wire response.
+func requestHeadersResponse(
 	state *streamState,
 	reqHeadersRes *engine.RequestHeadersResult,
-	subscriptions filter.Phase,
-	bodyAvailable bool,
-) ([]*extProcPb.ProcessingResponse, error) {
-	loggerD := log.FromContext(ctx).V(logging.DEBUG)
-
-	// Authorization pins the approved target but does not itself rewrite policy traffic.
+	loggerD logr.Logger,
+) []*extProcPb.ProcessingResponse {
 	state.upstreamMutation = !reqHeadersRes.AuthorizationPin && reqHeadersRes.Route.HasTarget()
-	if s.authorizeRequest != nil && reqHeadersRes.Disposition != engine.DispositionBlocked {
-		route, reply := s.authorize(ctx, state.stream, reqHeadersRes.HeaderOps, reqHeadersRes.Route)
-		if reply != nil {
-			reqHeadersRes.Disposition, reqHeadersRes.Reply = engine.DispositionBlocked, *reply
-		} else {
-			reqHeadersRes.Route = route
-		}
-	}
-	if bodyAvailable && reqHeadersRes.NeedsBody() {
-		bodyResult, err := s.eng.EvalRequestBody(ctx, state.stream, reqHeadersRes, filter.Body{Complete: true})
-		if err != nil {
-			return nil, err
-		}
-		reqHeadersRes = bodyResult.HeadersResult()
-	}
 	state.responseScope = reqHeadersRes.ResponseScope
 	responses := translateRequestHeadersResult(reqHeadersRes, loggerD, state.stream.Caller)
 	if len(responses) == 1 && responses[0].GetImmediateResponse() != nil {
@@ -225,7 +132,7 @@ func (s *Server) requestHeadersResponse(
 	// ModeOverride must restate both body modes because Envoy copies them
 	// unconditionally. A blocked result must not carry an override.
 	if reqHeadersRes.Disposition != engine.DispositionBlocked {
-		wantResponse := subscriptions&filter.PhaseResponseHeaders != 0
+		wantResponse := reqHeadersRes.Subscriptions&filter.PhaseResponseHeaders != 0
 		wantBody := reqHeadersRes.NeedsBody()
 		if wantBody || wantResponse {
 			override := &extProcV3.ProcessingMode{
@@ -254,7 +161,7 @@ func (s *Server) requestHeadersResponse(
 	// no-op it performs for a passthrough or mutated result leaves teardown to
 	// stream end, mirroring the body phase.
 	state.armFinalization(reqHeadersRes.Disposition)
-	return responses, nil
+	return responses
 }
 
 // HandleResponseHeaders records the upstream status into the stream and
@@ -296,7 +203,7 @@ func (s *Server) HandleResponseHeaders(
 		evalOpts = append(evalOpts, engine.WithAvailableResponseBody(filter.Body{Complete: true}))
 	}
 	// Dispatch only to subscribed pairs within the request walk's response scope.
-	respHeadersRes, evalErr := s.eng.EvalResponseHeaders(
+	respHeadersRes, evalErr := s.pipeline.Rules.EvalResponseHeaders(
 		ctx,
 		state.stream,
 		state.stream.Policies.FilterRules,

@@ -8,7 +8,7 @@ The `tokenTransformation` action can fetch short-lived credentials from an exter
 
 EPE resolves HTTP targets, evaluates ordered SecurityProfile HTTP/TCP rules, and selects a numeric upstream. EPE reads extension providers from AgentioConfig. The native gateway enforces `AgentioConfig.egressAuthorization` after EPE. EPE always connects to WDS for Workload SecurityProfile bindings; TrafficPolicy enforcement remains independent on the sandbox side. Its reusable Delta ADS client lives in [`pkg/xdsclient`](../../pkg/xdsclient). See [destination selection and gateway restrictions](../../docs/reference/epe-configuration.md#destination-selection-and-gateway-restrictions).
 
-`egressauthz.Aggregate` resolves targets for ordered SecurityProfile TCP rule checkpoints and final selection. Hostname lookup is IPv4-only; literal IPv4/IPv6 and explicit targets skip DNS. The request-bound authorizer filters candidates, and an empty subset or error stops forwarding. Selection is random within the surviving address family. Matching original and explicit targets remain fixed, so denial never falls back to another endpoint. Global CIDR checks run afterward in the gateway.
+The [request pipeline](../../docs/design/epe-request-pipeline.md) binds policies, evaluates rules and finalizes forwarding before any request body callbacks. `egressauthz.Aggregate` resolves targets for ordered SecurityProfile TCP checkpoints and final authorization. Hostname lookup is IPv4-only. IPv4 and IPv6 literals and pinned addresses skip DNS. The request-bound authorizer filters candidates, and an empty subset or error stops forwarding. Selection is random within the surviving address family. Denial of a fixed target ends the request. Global CIDR checks run afterward in the gateway.
 
 Native xDS watches start empty. Every identified request resolves its Workload through WDS and reads its ordered SecurityProfile references and metadata. `--security-profile-source=kubernetes` (default) loads profile bodies and Sandbox rules through the existing informers. With `--security-profile-source=xds`, EPE demands referenced profiles through Delta ADS; Sandbox inline profiles arrive atomically with their host binding in a Sandbox resource. The `agentio.security.SecurityProfile` envelope carries source `name`, `namespace`, `uid`, and `policy_json`; the subscription name is carried by the outer xDS resource. EPE takes the inline profile’s Sandbox identity from the enclosing `Sandbox.uid`. Sandbox lookup uses an explicit request Sandbox UID, or the Workload namespace/name when absent; it does not select an arbitrary Sandbox hosted by the Workload. The HTTP JSON contains only `rules`, `audit`, and unchanged `inputs`; typed SNI and TCP policies accompany the HTTP JSON in the same SecurityProfile, with legacy SNI projections also retained in Workload/Sandbox resources. EPE consumes the HTTP and TCP views and follows control-plane binding order without local selector matching. `/debug/profiles` is omitted in xDS mode. EPE validates and compiles candidates before acknowledging them. Accepted candidates feed the same KRT dependency collection as informer profiles. Separate stores consume its output: informer mode retains local selection and deletion grace; xDS mode retains demand leases and waits for admitted revisions without a selector index. ConfigMap inputs are resolved on collection updates and shared read-only by requests. Cache eviction removes the source and its derived profile. Missing references fail closed; an explicit empty list selects no administrator profiles. Porter supplies the canonical Workload UID, name and namespace without labels.
 
@@ -117,7 +117,9 @@ Each destination requires an exact DNS name or IP literal in `host` and a
 `port` from 1 to 65535. Relative integer weights default to 1. A zero weight
 disables a destination. At least one weight must be positive. EPE picks a
 destination once per matched action at request headers. Later filters can
-read `Stream.Destination`. For a DNS name, destination authorization considers
+read `Stream.Route.Destination` and `Stream.Route.Weight`. The filter leaves
+numeric address selection to the forwarding stage, including for IP literals.
+For a DNS name, destination authorization considers
 the selected host's IPv4 addresses and pins an allowed IP and port before
 body inspection. A denial or resolution failure never switches backends.
 
@@ -180,11 +182,10 @@ extensions/epe/
 │   └── epe/                 # Process entrypoint, flags, Kubernetes clients,
 │                            # health, admin, metrics, and TLS setup.
 ├── pkg/
-│   ├── engine/              # Evaluates rules in policy order and actions within each
-│   │   │                    # rule in registration order within each phase. Owns body
-│   │   │                    # callbacks, the per-invocation budget/metrics wrapper,
-│   │   │                    # and net-effect mutation folding. Its dependency closure
-│   │   │                    # is guarded free of the policy API and ext_proc protos.
+│   ├── engine/              # RequestPipeline binds policies and finalizes forwarding.
+│   │   │                    # Engine evaluates ordered rules, folds mutations and owns
+│   │   │                    # phase budgets, filter metrics and body continuations.
+│   │   │                    # Both are independent of the policy API and ext_proc protos.
 │   │   └── filter/          # Filter contract: interface, actions, mutations,
 │   │                        # registry, stream info, peer identity.
 │   ├── extproc/             # The protocol edge: ext_proc stream handling, body

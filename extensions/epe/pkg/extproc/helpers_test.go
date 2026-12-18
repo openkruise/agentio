@@ -86,7 +86,7 @@ func pendingBodyState(t *testing.T, regs []filter.Registration, auditLogger *cap
 	for i := range regs {
 		unit.Cfgs[i] = struct{}{}
 	}
-	er, err := s.eng.EvalRequestHeaders(context.Background(), state.stream, []engine.Unit{unit})
+	er, err := s.pipeline.Rules.EvalRequestHeaders(context.Background(), state.stream, []engine.Unit{unit})
 	if err != nil {
 		t.Fatalf("engine.EvalRequestHeaders: %v", err)
 	}

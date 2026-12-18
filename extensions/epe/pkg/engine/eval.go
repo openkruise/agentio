@@ -216,7 +216,9 @@ type RequestHeadersResult struct {
 	// Route is the folded request routing change. The result owns its nested
 	// values; modifying it cannot change filter data or a continuation.
 	Route *filter.RouteMutation
-	// AuthorizationPin is true when a checkpoint supplied the target without a preceding route override.
+	// Subscriptions is the response demand bound by RequestPipeline before the rule walk.
+	Subscriptions filter.Phase
+	// AuthorizationPin distinguishes an authorization-only pin from a policy routing change.
 	AuthorizationPin bool
 	// Body: nil = unchanged; non-nil (including empty) = replace, the same
 	// sentinel as filter.Mutation.Body. The last executed action to set one
@@ -330,12 +332,22 @@ func (e *Engine) EvalRequestHeaders(
 	if err := e.validateUnits(units); err != nil {
 		return &RequestHeadersResult{}, err
 	}
-	var o requestOptions
-	for _, opt := range opts {
-		opt(&o)
-	}
 	ctx, cancel := e.withBudget(ctx)
 	defer cancel()
+	res, err := e.evalRequestHeaders(ctx, st, units)
+	if err != nil {
+		return res, err
+	}
+	return e.completeRequestHeaders(ctx, st, res, opts)
+}
+
+// evalRequestHeaders walks validated units under the caller's phase budget.
+// The request pipeline finalizes forwarding before any inline body callbacks.
+func (e *Engine) evalRequestHeaders(
+	ctx context.Context,
+	st *filter.Stream,
+	units []Unit,
+) (*RequestHeadersResult, error) {
 	walk, err := e.walkRequest(ctx, st, units)
 	reduced, routeErr := walk.result()
 	if err == nil {
@@ -353,13 +365,30 @@ func (e *Engine) EvalRequestHeaders(
 		units:            units,
 		pending:          walk.pending,
 	}
-	if err == nil && o.body != nil && res.NeedsBody() {
-		br, bodyErr := e.EvalRequestBody(ctx, st, res, *o.body)
-		completed := br.HeadersResult()
-		completed.AuthorizationPin = res.AuthorizationPin
-		return completed, bodyErr
-	}
 	return res, err
+}
+
+func (e *Engine) completeRequestHeaders(
+	ctx context.Context,
+	st *filter.Stream,
+	res *RequestHeadersResult,
+	opts []RequestOption,
+) (*RequestHeadersResult, error) {
+	if len(opts) == 0 || !res.NeedsBody() {
+		return res, nil
+	}
+	var o requestOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if o.body == nil {
+		return res, nil
+	}
+	br, err := e.evalRequestBody(ctx, st, res, *o.body)
+	completed := br.HeadersResult()
+	completed.AuthorizationPin = res.AuthorizationPin
+	completed.Subscriptions = res.Subscriptions
+	return completed, err
 }
 
 // HeadersResult renders a completed body phase in a headers response when the
@@ -591,7 +620,7 @@ func (w *requestWalk) streamView() (*filter.Stream, error) {
 		w.view = w.st
 		if route.HasTarget() {
 			view := *w.st
-			view.Destination = route.Destination
+			view.Route = route.Selection
 			view.Upstream = route.Upstream
 			w.view = &view
 		}
@@ -662,6 +691,15 @@ func (e *Engine) EvalRequestBody(
 ) (*RequestBodyResult, error) {
 	ctx, cancel := e.withBudget(ctx)
 	defer cancel()
+	return e.evalRequestBody(ctx, st, prior, body)
+}
+
+func (e *Engine) evalRequestBody(
+	ctx context.Context,
+	st *filter.Stream,
+	prior *RequestHeadersResult,
+	body filter.Body,
+) (*RequestBodyResult, error) {
 	res := &RequestBodyResult{Disposition: DispositionPassthrough}
 	if prior == nil || !prior.NeedsBody() {
 		return res, nil
@@ -670,7 +708,7 @@ func (e *Engine) EvalRequestBody(
 	walk.pending = append([]filter.Mutation(nil), prior.pending...)
 	view := *st
 	if prior.Route.HasTarget() {
-		view.Destination = prior.Route.Destination
+		view.Route = prior.Route.Selection
 		view.Upstream = prior.Route.Upstream
 	}
 	var err error

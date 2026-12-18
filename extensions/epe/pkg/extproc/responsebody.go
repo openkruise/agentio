@@ -42,7 +42,7 @@ func (s *Server) HandleResponseBody(ctx context.Context, body *extProcPb.HttpBod
 
 	prior := state.responseBodyContinuation
 	state.responseBodyContinuation = nil
-	result, err := s.eng.EvalResponseBody(ctx, state.stream, prior, filter.Body{
+	result, err := s.pipeline.Rules.EvalResponseBody(ctx, state.stream, prior, filter.Body{
 		Bytes:    body.Body,
 		Complete: true,
 	})

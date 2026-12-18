@@ -355,12 +355,15 @@ func TestRequestStreamViewPreservesGatewayTarget(t *testing.T) {
 	}
 }
 
-func TestRouteDestinationAndCheckpointPin(t *testing.T) {
-	d := &filter.RouteDestination{Host: "gateway.internal", Port: 8443}
-	first := filter.Mutation{Route: &filter.RouteMutation{Destination: d}}
+func TestRouteSelectionAndCheckpointPin(t *testing.T) {
+	d := filter.RouteDestination{Host: "gateway.internal", Port: 8443}
+	selection := &filter.RouteSelection{Destination: d, Weight: 20}
+	first := filter.Mutation{Route: &filter.RouteMutation{Selection: selection}}
+	again := filter.Mutation{Route: &filter.RouteMutation{Selection: &filter.RouteSelection{Destination: d, Weight: 1}}}
 	pin := routeMutation("192.0.2.10:8443", false)
-	r, err := foldRoute([]filter.Mutation{first, pin})
-	if err != nil || r.Destination == d || *r.Destination != *d || *r.Upstream.Address != *pin.Route.Upstream.Address {
+	r, err := foldRoute([]filter.Mutation{first, again, pin})
+	if err != nil || r.Selection == selection || *r.Selection != *selection ||
+		*r.Upstream.Address != *pin.Route.Upstream.Address {
 		t.Fatalf("route lost destination or checkpoint pin: %v, %v", r, err)
 	}
 	proxy := filter.Mutation{Route: &filter.RouteMutation{Proxy: &filter.ProxySelection{}}}

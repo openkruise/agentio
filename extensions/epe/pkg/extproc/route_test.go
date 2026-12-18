@@ -130,7 +130,10 @@ func TestRouteTranslationMergesWithoutAliasing(t *testing.T) {
 	if applyRouteMutation(original, invalid, filter.CallerContext{}).GetImmediateResponse() == nil {
 		t.Fatal("invalid target accepted")
 	}
-	unresolved := &filter.RouteMutation{Destination: &filter.RouteDestination{Host: "a.example", Port: 8443}}
+	unresolved := &filter.RouteMutation{Selection: &filter.RouteSelection{
+		Destination: filter.RouteDestination{Host: "a.example", Port: 8443},
+		Weight:      1,
+	}}
 	if applyRouteMutation(original, unresolved, filter.CallerContext{}).GetImmediateResponse() == nil {
 		t.Fatal("unresolved route accepted")
 	}

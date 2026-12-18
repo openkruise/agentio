@@ -218,7 +218,7 @@ func TestProcess_ResponseBodyObligationAtEOFIsAnError(t *testing.T) {
 	reg := responseBodyReg("response-body", p, filter.FailClosed)
 	base, _ := wantsServer(t, []filter.Registration{reg}, []string{"r"})
 	base = NewServer(ServerDeps{
-		Resolve:       base.resolve,
+		Resolve:       base.pipeline.ResolvePolicy,
 		Registrations: []filter.Registration{reg},
 		AuditLogger:   cap,
 	})

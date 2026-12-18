@@ -128,7 +128,8 @@ func resolveCandidates(
 	}
 	host, port := stream.Request.Host, stream.Request.Port
 	original := stream.Request.OriginalDestination
-	if d := stream.Destination; d != nil {
+	if stream.Route != nil {
+		d := stream.Route.Destination
 		host, port = d.Host, int32(d.Port)
 		// The original endpoint belongs to the incoming request, not this route.
 		original = netip.AddrPort{}
