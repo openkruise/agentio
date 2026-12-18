@@ -118,7 +118,6 @@ func TestWorkloadResourceGenerate(t *testing.T) {
 	extensions := []*workloadv1.Extension{
 		{Name: "other", Config: &anypb.Any{TypeUrl: "test/Other", Value: []byte("keep")}},
 		{Name: "security-profile-reference", Config: &anypb.Any{TypeUrl: "test/Reference", Value: []byte("profile")}},
-		{Name: "sni-traffic-policy", Config: &anypb.Any{TypeUrl: SniTrafficPolicyType, Value: []byte("policy")}},
 	}
 	original := proto.Clone(workload)
 	resource, err := NewResource(
@@ -136,7 +135,6 @@ func TestWorkloadResourceGenerate(t *testing.T) {
 	}
 	classes := []ClientClass{
 		ClientAgentioEgress,
-		ClientEgressGateway,
 		ClientEPE,
 		ClientSharedZTunnel,
 		ClientDedicatedZTunnel,
@@ -149,8 +147,8 @@ func TestWorkloadResourceGenerate(t *testing.T) {
 	for client := range clients {
 		wg.Go(func() {
 			got[client], errs[client] = resource.Encode(
-				ClientScope{Class: classes[client%5], WorkloadUID: fmt.Sprint(client)},
-				types[client/5%2],
+				ClientScope{Class: classes[client%len(classes)], WorkloadUID: fmt.Sprint(client)},
+				types[client/len(classes)%len(types)],
 			)
 		})
 	}
@@ -159,12 +157,11 @@ func TestWorkloadResourceGenerate(t *testing.T) {
 		if errs[client] != nil {
 			t.Fatal(errs[client])
 		}
-		class, typeURL := classes[client%5], types[client/5%2]
+		class, typeURL := classes[client%len(classes)], types[client/len(classes)%len(types)]
 		want := proto.Clone(workload).(*workloadv1.Workload)
 		for _, extension := range extensions {
-			if extension.Name == "sni-traffic-policy" && class != ClientEgressGateway ||
-				extension.Name == "security-profile-reference" &&
-					(class == ClientSharedZTunnel || class == ClientDedicatedZTunnel) {
+			if extension.Name == "security-profile-reference" &&
+				(class == ClientSharedZTunnel || class == ClientDedicatedZTunnel) {
 				continue
 			}
 			want.Extensions = append(want.Extensions, extension)
@@ -178,11 +175,11 @@ func TestWorkloadResourceGenerate(t *testing.T) {
 		if err := got[client].Value.UnmarshalTo(decoded); err != nil {
 			t.Fatal(err)
 		}
-		if !proto.Equal(decoded, message) || got[client].Value != got[client%10].Value {
+		if !proto.Equal(decoded, message) || got[client].Value != got[client%(len(classes)*len(types))].Value {
 			t.Fatalf("client %d: wrong contents or cache", client)
 		}
 	}
-	if got[0].Value != got[2].Value || got[3].Value != got[4].Value {
+	if got[0].Value != got[1].Value || got[2].Value != got[3].Value {
 		t.Fatal("identical outputs not shared")
 	}
 	if !proto.Equal(workload, original) {

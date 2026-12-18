@@ -16,6 +16,8 @@ syntax = "proto3";
 
 package agentio.extensions;
 
+import "google/protobuf/any.proto";
+
 option go_package = "github.com/openkruise/agentio/api/extensions/v1;extensionsv1";
 
 // TrafficPolicyExtension provides traffic policy priority and protocol information.
@@ -46,4 +48,27 @@ message WorkloadMetadata {
 enum TrafficPolicyMode {
   SERVER = 0;  // Inbound traffic (PREROUTING hook)
   CLIENT = 1;  // Outbound traffic (OUTPUT hook)
+}
+
+// PolicyResourceReference identifies one policy and its reference-specific metadata.
+message PolicyResourceReference {
+  string name = 1;
+  // UID is the source object's identity. Consumers currently resolve by name.
+  string uid = 2;
+  // Typed, policy-specific metadata; policy bodies are distributed separately.
+  repeated google.protobuf.Any extensions = 3;
+}
+
+// PolicyReference carries ordered bindings for one policy type on a Workload
+// or Sandbox. The enclosing resource supplies the target identity.
+message PolicyReference {
+  // TypeURL identifies the referenced resource type; it does not guarantee that
+  // the server supports xDS subscriptions for that type. Consumers resolve
+  // bodies through the source supported for that type.
+  string type_url = 1;
+
+  // Ordered according to the source policy API. The data plane evaluates the
+  // referenced resources in this order and does not apply its own tie-breaks.
+  // An empty list means no policies apply; an unresolved reference does not.
+  repeated PolicyResourceReference resources = 2;
 }

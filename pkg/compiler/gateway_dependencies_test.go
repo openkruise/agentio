@@ -149,7 +149,7 @@ func TestGatewayExtProcDependenciesFollowOverrides(t *testing.T) {
 				resource := resources.GetKey(
 					gatewayResourceName(
 						model.RouteType,
-						gateway.ResourceName()+"|agentio-egress",
+						gateway.ResourceName(),
 						networking.HTTPForwardProxy,
 					),
 				)
@@ -172,19 +172,13 @@ func TestGatewayExtProcDependenciesFollowOverrides(t *testing.T) {
 				if !slices.Equal(denied, settings.EffectiveDeniedCIDRs()) {
 					return false
 				}
-				legacy := resources.GetKey(
-					gatewayResourceName(model.ClusterType, gateway.ResourceName(), networking.HTTPDynamicForwardProxy),
-				)
-				if (legacy != nil) != (cidr == "") {
-					return false
-				}
 			}
 			return true
 		}, "egress authorization add/update/clear reached every gateway, including ext_proc disabled")
 	}
 }
 
-func TestHTTPSProxyPolicyKeepsGatewayVariantsPublished(t *testing.T) {
+func TestHTTPSProxyPolicyKeepsGatewaysPublished(t *testing.T) {
 	fixture := newIncrementalFixture(t, func(inputs *Inputs) { inputs.SandboxMode = true })
 	before := &configv1.EgressGateway{
 		Namespace: "demo",
@@ -197,16 +191,12 @@ func TestHTTPSProxyPolicyKeepsGatewayVariantsPublished(t *testing.T) {
 		t.Helper()
 		testutil.Eventually(t, func() bool {
 			snapshot := currentSnapshot(t, fixture.compiler)
-			_, native := snapshot.Get(model.ResourceKey{
+			_, found := snapshot.Get(model.ResourceKey{
 				TypeURL: model.ClusterType,
-				Name:    "demo/" + name + "|agentio-egress|" + networking.UpstreamProxyHTTP,
+				Name:    "demo/" + name + "|" + networking.UpstreamProxyHTTP,
 			})
-			_, legacy := snapshot.Get(model.ResourceKey{
-				TypeURL: model.ClusterType,
-				Name:    "demo/" + name + "|" + networking.HTTPDynamicForwardProxy,
-			})
-			return native && legacy
-		}, "both gateway variants published for "+name)
+			return found
+		}, "gateway published for "+name)
 	}
 
 	fixture.agentioConfig.UpdateObject(model.AgentioConfiguration{Value: &configv1.AgentioConfig{

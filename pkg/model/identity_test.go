@@ -96,7 +96,7 @@ func TestClientScopeValidateRequiresClassOwnership(t *testing.T) {
 		{
 			"gateway",
 			ClientScope{
-				Class:       ClientEgressGateway,
+				Class:       ClientAgentioEgress,
 				Principal:   principal,
 				GatewayKey:  "demo/agent",
 				WorkloadUID: "gw",
@@ -104,15 +104,15 @@ func TestClientScopeValidateRequiresClassOwnership(t *testing.T) {
 			},
 			true,
 		},
-		{"gateway missing ownership", ClientScope{Class: ClientEgressGateway, Principal: principal}, false},
+		{"gateway missing ownership", ClientScope{Class: ClientAgentioEgress, Principal: principal}, false},
 		{
 			"gateway without Pod binding",
-			ClientScope{Class: ClientEgressGateway, Principal: principal, GatewayKey: "other/agent"},
+			ClientScope{Class: ClientAgentioEgress, Principal: principal, GatewayKey: "other/agent"},
 			false,
 		},
 		{
 			"gateway without workload binding",
-			ClientScope{Class: ClientEgressGateway, Principal: principal, GatewayKey: "demo/other"},
+			ClientScope{Class: ClientAgentioEgress, Principal: principal, GatewayKey: "demo/other"},
 			false,
 		},
 		{

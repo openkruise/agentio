@@ -28,13 +28,11 @@ import (
 )
 
 // workloadPolicies is computed once per Workload and shared by all ADS clients.
-// Legacy inline SNI is appended after shared policy selection.
 type workloadPolicies struct {
 	WorkloadUID               string
 	TrafficPolicyReferences   []*extensionsv1.PolicyResourceReference
 	SecurityProfileReferences []*extensionsv1.PolicyResourceReference
 	AuthorizationNames        []string
-	SNIPolicy                 *extensionsv1.SniTrafficPolicy
 	EgressPolicies            *extensionsv1.EgressPolicies
 	GatewayReferences         []string
 }
@@ -47,7 +45,7 @@ func (p workloadPolicies) Equals(other workloadPolicies) bool {
 		slices.EqualFunc(p.SecurityProfileReferences, other.SecurityProfileReferences, equalPolicyReference) &&
 		slices.Equal(p.AuthorizationNames, other.AuthorizationNames) &&
 		slices.Equal(p.GatewayReferences, other.GatewayReferences) &&
-		proto.Equal(p.SNIPolicy, other.SNIPolicy) && proto.Equal(p.EgressPolicies, other.EgressPolicies)
+		proto.Equal(p.EgressPolicies, other.EgressPolicies)
 }
 
 func equalPolicyReference(a, b *extensionsv1.PolicyResourceReference) bool {
@@ -68,15 +66,14 @@ func (p trafficWorkloadBinding) Equals(other trafficWorkloadBinding) bool {
 }
 
 type securityWorkloadBinding struct {
-	Name      string
-	UID       string
-	SNIPolicy *extensionsv1.SniTrafficPolicy
+	Name string
+	UID  string
 }
 
 func (p securityWorkloadBinding) ResourceName() string { return p.Name }
 
 func (p securityWorkloadBinding) Equals(other securityWorkloadBinding) bool {
-	return p.Name == other.Name && p.UID == other.UID && proto.Equal(p.SNIPolicy, other.SNIPolicy)
+	return p == other
 }
 
 func newTrafficWorkloadBindings(
@@ -97,7 +94,7 @@ func newTrafficWorkloadBindings(
 	)
 }
 
-// Filter HTTP and TCP changes before KRT visits the Workloads referencing a profile.
+// Filter profile body changes before KRT visits the Workloads referencing a profile.
 func newSecurityWorkloadBindings(
 	profiles krt.Collection[policy.CompiledSecurityProfile],
 	options collectionOptions,
@@ -105,9 +102,8 @@ func newSecurityWorkloadBindings(
 	return krt.NewCollection(profiles,
 		func(_ krt.HandlerContext, profile policy.CompiledSecurityProfile) *securityWorkloadBinding {
 			return &securityWorkloadBinding{
-				Name:      profile.Name,
-				UID:       profile.Attachment.UID,
-				SNIPolicy: policy.LegacySNIPolicy(profile.SNIPolicy),
+				Name: profile.Name,
+				UID:  profile.Attachment.UID,
 			}
 		}, options("security-workload-bindings")...)
 }
@@ -115,31 +111,12 @@ func newSecurityWorkloadBindings(
 func newWorkloadPolicies(
 	inputs Inputs,
 	policies policyCollections,
-	compiledSandboxes krt.Collection[compiledSandbox],
 	failures *failureRecorder,
 	options collectionOptions,
 ) krt.Collection[workloadPolicies] {
-	sandboxesByWorkload := krt.NewIndex(inputs.Sandboxes, "sandboxesByWorkload", func(sandbox model.Sandbox) []string {
-		if sandbox.Attester == nil {
-			return nil
-		}
-		return []string{sandbox.Attester.WorkloadUID}
-	})
 	clearFailureOnSourceDelete(inputs.Workloads, failures, "WorkloadPolicies")
 	return krt.NewCollection(inputs.Workloads, func(ctx krt.HandlerContext, workload model.Workload) *workloadPolicies {
 		result, err := compileWorkloadPolicies(ctx, workload, policies)
-		if inputs.SandboxMode {
-			sandboxes := krt.Fetch(ctx, inputs.Sandboxes, krt.FilterIndex(sandboxesByWorkload, workload.UID))
-			// shortcut: only project a single Sandbox; shared hosts need Sandbox-aware consumers.
-			if len(sandboxes) == 1 {
-				if compiled := krt.FetchOne(ctx, compiledSandboxes,
-					krt.FilterKey(sandboxes[0].UID)); compiled != nil &&
-					compiled.SourceIdentity.UID == sandboxes[0].SourceIdentity.UID &&
-					compiled.Payload.GetAttester().GetWorkloadUid() == workload.UID {
-					result.appendSNI(compiled.SNIPolicy)
-				}
-			}
-		}
 		currentInput := func() bool {
 			current := inputs.Workloads.GetKey(workload.UID)
 			return current != nil && current.Equals(workload)
@@ -186,7 +163,6 @@ func compileWorkloadPolicies(
 			continue
 		}
 		reference.Uid = binding.UID
-		result.appendSNI(binding.SNIPolicy)
 	}
 	if names := bindings.PolicyNames(model.PolicyKindEgressPolicy); len(names) > 0 {
 		compiled := krt.Fetch(ctx, policies.egressPolicies, krt.FilterKeys(append([]string(nil), names...)...))
@@ -197,14 +173,4 @@ func compileWorkloadPolicies(
 		policyErr = errors.Join(policyErr, err)
 	}
 	return result, policyErr
-}
-
-func (p *workloadPolicies) appendSNI(value *extensionsv1.SniTrafficPolicy) {
-	if len(value.GetRules()) == 0 {
-		return
-	}
-	if p.SNIPolicy == nil {
-		p.SNIPolicy = &extensionsv1.SniTrafficPolicy{}
-	}
-	p.SNIPolicy.Rules = append(p.SNIPolicy.Rules, value.Rules...)
 }

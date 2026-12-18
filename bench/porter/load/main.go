@@ -108,20 +108,34 @@ func (auth) Authenticate(context.Context) (model.PeerIdentity, error) {
 	return model.PeerIdentity{AttestedBy: model.AttestationKubernetes}, nil
 }
 
-func sniPolicy(action ext.SniAction) *anypb.Any {
-	p := &ext.SniTrafficPolicy{}
+func profileKey(i int) model.ResourceKey {
+	return model.ResourceKey{TypeURL: model.SecurityProfileType, Name: fmt.Sprintf("namespaced/perf/profile-%05d", i)}
+}
+
+func profile(name string, action security.SniAction) *security.SecurityProfile {
+	p := &security.SNIPolicy{}
 	for j := range 6 {
-		p.Rules = append(p.Rules, &ext.SniRule{
-			Match:  &ext.SniMatch{Sni: []string{fmt.Sprintf("unused-%d.invalid", j)}},
-			Action: ext.SniAction_SNI_ACTION_DENY,
+		p.Rules = append(p.Rules, &security.SniRule{
+			Match:  &security.SniMatch{Sni: []string{fmt.Sprintf("unused-%d.invalid", j)}},
+			Action: security.SniAction_SNI_ACTION_DENY,
 		})
 	}
 	p.Rules = append(
 		p.Rules,
-		&ext.SniRule{Match: &ext.SniMatch{Sni: []string{"blocked.example.com"}}, Action: ext.SniAction_SNI_ACTION_DENY},
-		&ext.SniRule{Match: &ext.SniMatch{Sni: []string{"*.example.com"}}, Action: action},
+		&security.SniRule{
+			Match:  &security.SniMatch{Sni: []string{"blocked.example.com"}},
+			Action: security.SniAction_SNI_ACTION_DENY,
+		},
+		&security.SniRule{Match: &security.SniMatch{Sni: []string{"*.example.com"}}, Action: action},
 	)
-	return anyOf(p)
+	return &security.SecurityProfile{
+		Name:       name,
+		Namespace:  "perf",
+		Uid:        name,
+		PolicyJson: []byte("{}"),
+		SniPolicy:  p,
+		TcpPolicy:  &security.TCPPolicy{},
+	}
 }
 
 func source(i int) model.SourceRef {
@@ -170,6 +184,7 @@ func workloadResource(i, revision int) model.Resource {
 	for _, name := range refs {
 		references = append(references, &ext.PolicyResourceReference{Name: name})
 	}
+	key := profileKey(i)
 	w := &workload.Workload{
 		Uid:            uid(i),
 		Name:           fmt.Sprintf("workload-%05d-r%d", i, revision),
@@ -184,14 +199,16 @@ func workloadResource(i, revision int) model.Resource {
 		Extensions: []*workload.Extension{
 			{Name: "workload-instance", Config: instanceExtension(src)},
 			{Name: "metadata", Config: anyOf(&ext.WorkloadMetadata{Labels: labels(i, revision)})},
-			{Name: "sni-traffic-policy", Config: sniPolicy(ext.SniAction_SNI_ACTION_TLS_TERMINATION)},
 			{
 				Name:   "traffic-policy-reference",
 				Config: anyOf(&ext.PolicyReference{TypeUrl: model.TrafficPolicyType, Resources: references}),
 			},
 			{
-				Name:   "security-profile-reference",
-				Config: anyOf(&ext.PolicyReference{TypeUrl: model.SecurityProfileType}),
+				Name: "security-profile-reference",
+				Config: anyOf(&ext.PolicyReference{
+					TypeUrl:   model.SecurityProfileType,
+					Resources: []*ext.PolicyResourceReference{{Name: key.Name, Uid: key.Name}},
+				}),
 			},
 		},
 	}
@@ -209,6 +226,7 @@ func workloadResource(i, revision int) model.Resource {
 		model.WorkloadContents(w, extensions),
 		[]string{"/" + ip(i), src.WorkloadAlias()},
 		model.ResourceFacts{
+			References: &model.ResourceReferences{Keys: []model.ResourceKey{key}},
 			Workload: &model.WorkloadResourceFacts{
 				Namespace:         "perf",
 				WorkloadUID:       uid(i),
@@ -224,14 +242,18 @@ func workloadResource(i, revision int) model.Resource {
 }
 
 func resources(n int) []model.Resource {
-	out := make([]model.Resource, 0, 2*n)
+	out := make([]model.Resource, 0, 3*n)
 	for i := range n {
-		out = append(out, workloadResource(i, 0))
+		key := profileKey(i)
+		shared, err := model.NewResource(key, "", model.Prebuilt(profile(key.Name,
+			security.SniAction_SNI_ACTION_TLS_TERMINATION)), nil, model.ResourceFacts{})
+		must(err)
+		out = append(out, shared, workloadResource(i, 0))
 		name := fmt.Sprintf("kruise:sandbox-%05d", i)
 		b := &sandbox.Sandbox{
 			Uid:        name,
 			Attester:   &sandbox.Sandbox_Attester{WorkloadUid: uid(i)},
-			Extensions: []*anypb.Any{sniPolicy(ext.SniAction_SNI_ACTION_PASSTHROUGH)},
+			Extensions: []*anypb.Any{anyOf(profile(name, security.SniAction_SNI_ACTION_PASSTHROUGH))},
 		}
 		r, e := model.NewResource(
 			model.ResourceKey{TypeURL: model.SandboxType, Name: name},
@@ -396,10 +418,11 @@ func server(args []string) {
 		},
 		features.ClientQueueSize,
 		map[string]xds.ResourceGenerator{
-			model.AddressType:       xds.WorkloadGenerator{},
-			model.WorkloadType:      xds.WorkloadGenerator{},
-			model.SandboxType:       xds.SandboxGenerator{},
-			model.TrafficPolicyType: xds.TrafficPolicyGenerator{},
+			model.AddressType:         xds.WorkloadGenerator{},
+			model.WorkloadType:        xds.WorkloadGenerator{},
+			model.SandboxType:         xds.SandboxGenerator{},
+			model.TrafficPolicyType:   xds.TrafficPolicyGenerator{},
+			model.SecurityProfileType: xds.SecurityProfileGenerator{},
 		},
 		features.PushConcurrency,
 		features.RequestRateLimit,

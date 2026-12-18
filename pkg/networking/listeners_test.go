@@ -64,47 +64,41 @@ func TestGatewayHTTP10(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, legacy := range []bool{false, true} {
-				resources, err := Build(Inputs{
-					LegacyGateway:    legacy,
-					DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-					TrustDomain:      "cluster.local",
-					Gateway:          testGateway(gateway),
-				})
-				if err != nil {
-					t.Fatal(err)
+			resources, err := Build(Inputs{
+				TrustDomain: "cluster.local",
+				Gateway:     testGateway(gateway),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			listeners := messagesOf(t, resources, model.ListenerType, func() *listenerv3.Listener {
+				return &listenerv3.Listener{}
+			})
+			for _, name := range []string{MainInternal, MainForward} {
+				matcher := routingMatcher(listeners[name])
+				if name == MainInternal {
+					matcher = matcher.GetOnNoMatch().GetMatcher()
 				}
-				listeners := messagesOf(t, resources, model.ListenerType, func() *listenerv3.Listener {
-					return &listenerv3.Listener{}
-				})
-				for _, name := range []string{MainInternal, MainForward} {
-					matcher := routingMatcher(listeners[name])
-					if name == MainInternal {
-						matcher = matcher.GetOnNoMatch().GetMatcher()
-					}
-					http10 := matcher.GetMatcherTree().GetExactMatchMap().GetMap()["'http/1.0'"]
-					if chain := http10.GetAction().GetName(); chain != forwardHTTPChain {
-						t.Errorf(
-							"legacy=%v listener=%s: HTTP/1.0 routes to %q, want HTTP enforcement",
-							legacy,
-							name,
-							chain,
-						)
-					}
-					options := findHCM(t, listeners[name]).GetHttpProtocolOptions()
-					if options.GetAcceptHttp_10() != tc.accept || options.GetDefaultHostForHttp_10() != "" {
-						t.Errorf(
-							"legacy=%v listener=%s: HTTP/1 options = %v, want acceptHttp10=%v without default host",
-							legacy,
-							name,
-							options,
-							tc.accept,
-						)
-					}
+				if chain := matcher.GetMatcherTree().GetExactMatchMap().GetMap()["'http/1.0'"].
+					GetAction().GetName(); chain != forwardHTTPChain {
+					t.Errorf(
+						"listener=%s: HTTP/1.0 routes to %q, want HTTP enforcement",
+						name,
+						chain,
+					)
 				}
-				if findHCM(t, listeners[ConnectTerminate]).GetHttpProtocolOptions().GetAcceptHttp_10() {
-					t.Errorf("legacy=%v: HTTP/1.0 enabled on outer CONNECT listener", legacy)
+				options := findHCM(t, listeners[name]).GetHttpProtocolOptions()
+				if options.GetAcceptHttp_10() != tc.accept || options.GetDefaultHostForHttp_10() != "" {
+					t.Errorf(
+						"listener=%s: HTTP/1 options = %v, want acceptHttp10=%v without default host",
+						name,
+						options,
+						tc.accept,
+					)
 				}
+			}
+			if findHCM(t, listeners[ConnectTerminate]).GetHttpProtocolOptions().GetAcceptHttp_10() {
+				t.Errorf("HTTP/1.0 enabled on outer CONNECT listener")
 			}
 		})
 	}
@@ -180,10 +174,9 @@ func TestGatewayDisableClientConnect(t *testing.T) {
 				t.Fatal(err)
 			}
 			resources, err := Build(Inputs{
-				DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-				TrustDomain:      "cluster.local",
-				Gateway:          testGateway(gateway),
-				GlobalExtProc:    tc.extProc,
+				TrustDomain:   "cluster.local",
+				Gateway:       testGateway(gateway),
+				GlobalExtProc: tc.extProc,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -208,9 +201,8 @@ func TestGatewayDisableClientConnect(t *testing.T) {
 
 func TestGatewayForwardProxyConnectSemantics(t *testing.T) {
 	resources, err := Build(Inputs{
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
-		Gateway:          testGateway(nil),
+		TrustDomain: "cluster.local",
+		Gateway:     testGateway(nil),
 	})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
@@ -374,9 +366,8 @@ func TestSNIHostMismatchConditionUsesProxyAuthorityForConnect(t *testing.T) {
 
 func TestBuildWithoutSNITrafficPolicyUsesProtocolMatcher(t *testing.T) {
 	resources, err := Build(Inputs{
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
-		Gateway:          testGateway(nil),
+		TrustDomain: "cluster.local",
+		Gateway:     testGateway(nil),
 		GlobalExtProc: &configv1.ExtProcProvider{
 			Service: "ext-proc.agentio-system.svc.cluster.local",
 			Port:    9002,
@@ -416,8 +407,7 @@ func TestBuildWithoutSNITrafficPolicyUsesProtocolMatcher(t *testing.T) {
 
 func TestBuildStaticSNIMatcherOmitsEmptyHostGroups(t *testing.T) {
 	resources, err := Build(Inputs{
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
+		TrustDomain: "cluster.local",
 		Gateway: testGateway(&configv1.EgressGateway{
 			TlsTermination: &configv1.TlsTerminationConfig{
 				IncludeHosts: []string{"*.example.com"},
@@ -449,7 +439,7 @@ func TestBuildStaticSNIMatcherOmitsEmptyHostGroups(t *testing.T) {
 }
 
 func TestTLSPassthroughUsesAuthorizedDestination(t *testing.T) {
-	resources := buildGatewayGraph(t, false)
+	resources := buildCompleteGatewayGraph(t)
 	listeners := messagesOf(
 		t,
 		resources,
@@ -482,95 +472,87 @@ func TestTLSPassthroughUsesAuthorizedDestination(t *testing.T) {
 }
 
 func TestPostTLSForwardingUsesOuterSNI(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		resources := buildGatewayGraph(t, legacy)
-		listeners := messagesOf(
-			t,
-			resources,
-			model.ListenerType,
-			func() *listenerv3.Listener { return &listenerv3.Listener{} },
-		)
-		forward := listeners[MainForward]
-		var inspectors []string
-		for _, filter := range forward.GetListenerFilters() {
-			inspectors = append(inspectors, filter.GetName())
-		}
-		want := []string{"envoy.filters.listener.original_dst", "envoy.filters.listener.http_inspector"}
-		if !equalStrings(inspectors, want) {
-			t.Errorf("legacy=%v: post-TLS inspectors = %v, want %v", legacy, inspectors, want)
-		}
-		chain := findFilterChain(t, forward, forwardTCPChain)
-		wantFilters := []string{"envoy.filters.network.set_filter_state", "envoy.filters.network.tcp_proxy"}
-		wantValues := 2
-		if !legacy {
-			wantFilters = []string{
-				"envoy.filters.network.set_filter_state",
-				"agentio.tcp_policy",
-				"envoy.filters.network.tcp_proxy",
-			}
-		}
-		if !equalStrings(
+	resources := buildCompleteGatewayGraph(t)
+	listeners := messagesOf(
+		t,
+		resources,
+		model.ListenerType,
+		func() *listenerv3.Listener { return &listenerv3.Listener{} },
+	)
+	forward := listeners[MainForward]
+	var inspectors []string
+	for _, filter := range forward.GetListenerFilters() {
+		inspectors = append(inspectors, filter.GetName())
+	}
+	want := []string{
+		"envoy.filters.listener.original_dst",
+		"envoy.filters.listener.http_inspector",
+	}
+	if !equalStrings(inspectors, want) {
+		t.Errorf("post-TLS inspectors = %v, want %v", inspectors, want)
+	}
+	chain := findFilterChain(t, forward, forwardTCPChain)
+	wantValues := 2
+	wantFilters := []string{
+		"envoy.filters.network.set_filter_state",
+		"agentio.tcp_policy",
+		"envoy.filters.network.tcp_proxy",
+	}
+	if !equalStrings(
+		networkFilterNames(chain),
+		wantFilters,
+	) {
+		t.Fatalf(
+			"TCP filters = %v, want outer TLS identity and TCP proxy",
 			networkFilterNames(chain),
-			wantFilters,
-		) {
-			t.Errorf(
-				"legacy=%v: TCP filters = %v, want outer TLS identity and TCP proxy",
-				legacy,
-				networkFilterNames(chain),
-			)
-			continue
-		}
-		identity := &setstatenetworkv3.Config{}
-		if err := chain.GetFilters()[0].GetTypedConfig().UnmarshalTo(identity); err != nil {
-			t.Fatal(err)
-		}
-		values := identity.GetOnNewConnection()
-		if len(values) != wantValues {
-			t.Fatalf("TCP TLS identity = %v, want SNI and SAN", values)
-		}
-		wantSNIKey := outerSNIKey
-		if legacy {
-			wantSNIKey = legacyOuterSNIKey
-		}
-		for i, key := range []string{upstreamServerNameKey, upstreamSubjectAltNamesKey} {
-			if values[i].GetObjectKey() != key || values[i].GetFormatString().GetTextFormatSource().GetInlineString() !=
-				"%FILTER_STATE("+wantSNIKey+":PLAIN)%" {
-				t.Errorf("legacy=%v: TLS identity %s must use outer SNI: %v", legacy, key, values[i])
-			}
-		}
-		proxy := &tcpproxyv3.TcpProxy{}
-		if err := chain.GetFilters()[len(wantFilters)-1].GetTypedConfig().UnmarshalTo(proxy); err != nil {
-			t.Fatal(err)
-		}
-		if proxy.GetCluster() != TLSProxyOriginate {
-			t.Errorf("TCP cluster = %q, want original-destination TLS", proxy.GetCluster())
-		}
-		clusters := messagesOf(
-			t,
-			resources,
-			model.ClusterType,
-			func() *clusterv3.Cluster { return &clusterv3.Cluster{} },
 		)
-		cluster := clusters[TLSProxyOriginate]
-		if cluster.GetType() != clusterv3.Cluster_ORIGINAL_DST {
-			t.Fatal("TCP must use the authorized numeric destination")
+	}
+	identity := &setstatenetworkv3.Config{}
+	if err := chain.GetFilters()[0].GetTypedConfig().UnmarshalTo(identity); err != nil {
+		t.Fatal(err)
+	}
+	values := identity.GetOnNewConnection()
+	if len(values) != wantValues {
+		t.Fatalf("TCP TLS identity = %v, want SNI and SAN", values)
+	}
+	wantSNIKey := outerSNIKey
+	for i, key := range []string{upstreamServerNameKey, upstreamSubjectAltNamesKey} {
+		if values[i].GetObjectKey() != key || values[i].GetFormatString().GetTextFormatSource().GetInlineString() !=
+			"%FILTER_STATE("+wantSNIKey+":PLAIN)%" {
+			t.Errorf("TLS identity %s must use outer SNI: %v", key, values[i])
 		}
-		context := &tlsv3.UpstreamTlsContext{}
-		if err := cluster.GetTransportSocket().GetTypedConfig().UnmarshalTo(context); err != nil {
-			t.Fatal(err)
-		}
-		if alpn := context.GetCommonTlsContext().GetAlpnProtocols(); len(alpn) != 0 {
-			t.Errorf("TCP must not advertise HTTP ALPN: %v", alpn)
-		}
+	}
+	proxy := &tcpproxyv3.TcpProxy{}
+	if err := chain.GetFilters()[len(wantFilters)-1].GetTypedConfig().UnmarshalTo(proxy); err != nil {
+		t.Fatal(err)
+	}
+	if proxy.GetCluster() != TLSProxyOriginate {
+		t.Errorf("TCP cluster = %q, want original-destination TLS", proxy.GetCluster())
+	}
+	clusters := messagesOf(
+		t,
+		resources,
+		model.ClusterType,
+		func() *clusterv3.Cluster { return &clusterv3.Cluster{} },
+	)
+	cluster := clusters[TLSProxyOriginate]
+	if cluster.GetType() != clusterv3.Cluster_ORIGINAL_DST {
+		t.Fatal("TCP must use the authorized numeric destination")
+	}
+	context := &tlsv3.UpstreamTlsContext{}
+	if err := cluster.GetTransportSocket().GetTypedConfig().UnmarshalTo(context); err != nil {
+		t.Fatal(err)
+	}
+	if alpn := context.GetCommonTlsContext().GetAlpnProtocols(); len(alpn) != 0 {
+		t.Errorf("TCP must not advertise HTTP ALPN: %v", alpn)
 	}
 }
 
 func TestGatewayListenersUseSupportedAgentioSemantics(t *testing.T) {
 	test.SetForTest(t, &features.EnableSNITrafficPolicy, true)
 	resources, err := Build(Inputs{
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
-		Gateway:          testGateway(nil),
+		TrustDomain: "cluster.local",
+		Gateway:     testGateway(nil),
 	})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
@@ -682,7 +664,6 @@ func TestGatewayListenersUseSupportedAgentioSemantics(t *testing.T) {
 func TestGatewayProtocolDetectionTimeoutClosesConnection(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
-		legacyGateway  bool
 		sniPolicy      bool
 		timeout        time.Duration
 		tlsTermination *configv1.TlsTerminationConfig
@@ -691,10 +672,6 @@ func TestGatewayProtocolDetectionTimeoutClosesConnection(t *testing.T) {
 		{name: "custom timeout", timeout: 1500 * time.Millisecond},
 		{name: "static TLS", tlsTermination: &configv1.TlsTerminationConfig{IncludeHosts: []string{"*.example.com"}}},
 		{name: "SNI policy", sniPolicy: true},
-		{name: "legacy passthrough", legacyGateway: true},
-		{name: "legacy custom timeout", legacyGateway: true, timeout: 2500 * time.Millisecond},
-		{name: "legacy static TLS", legacyGateway: true, tlsTermination: &configv1.TlsTerminationConfig{IncludeHosts: []string{"*.example.com"}}},
-		{name: "legacy SNI policy", legacyGateway: true, sniPolicy: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			test.SetForTest(t, &features.EnableSNITrafficPolicy, tc.sniPolicy)
@@ -702,9 +679,7 @@ func TestGatewayProtocolDetectionTimeoutClosesConnection(t *testing.T) {
 				test.SetForTest(t, &features.GatewayInspectionTimeout, tc.timeout)
 			}
 			resources, err := Build(Inputs{
-				LegacyGateway:    tc.legacyGateway,
-				DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-				TrustDomain:      "cluster.local",
+				TrustDomain: "cluster.local",
 				Gateway: testGateway(&configv1.EgressGateway{
 					TlsTermination: tc.tlsTermination,
 				}),
@@ -748,9 +723,8 @@ func TestGatewayProtocolDetectionTimeoutClosesConnection(t *testing.T) {
 func TestInspectionDeadlinePatchPreservesSNI(t *testing.T) {
 	test.SetForTest(t, &features.EnableSNITrafficPolicy, true)
 	inputs := Inputs{
-		Gateway:          testGateway(nil),
-		DiscoveryAddress: "agentiod:15012",
-		TrustDomain:      "cluster.local",
+		Gateway:     testGateway(nil),
+		TrustDomain: "cluster.local",
 	}
 	baseline, err := Build(inputs)
 	if err != nil {
@@ -842,62 +816,52 @@ func routingMatcher(listener *listenerv3.Listener) *xdsmatcherv3.Matcher {
 func TestSNIValidationUsesRustActions(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		test.SetForTest(t, &features.EnableSNITrafficPolicy, enabled)
-		for _, legacy := range []bool{false, true} {
-			resources, err := Build(Inputs{
-				LegacyGateway:    legacy,
-				DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-				TrustDomain:      "cluster.local",
-				Gateway: testGateway(&configv1.EgressGateway{TlsTermination: &configv1.TlsTerminationConfig{
-					IncludeHosts: []string{"*"},
-					ExcludeHosts: []string{"*"},
-				}}),
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			listeners := messagesOf(
-				t,
-				resources,
-				model.ListenerType,
-				func() *listenerv3.Listener { return &listenerv3.Listener{} },
-			)
-			internal := listeners[MainInternal]
-			var module *udpatypev1.TypedStruct
-			for _, filter := range internal.ListenerFilters {
-				if filter.Name != "envoy.filters.listener.dynamic_modules" {
-					continue
-				}
-				config := &udpatypev1.TypedStruct{}
-				if err := filter.GetTypedConfig().UnmarshalTo(config); err != nil {
-					t.Fatal(err)
-				}
-				if config.Value.Fields["filter_name"].GetStringValue() == "envoy_agentio_sni_policy" {
-					module = config
-				}
-			}
-			if legacy {
-				if module != nil {
-					t.Fatal("legacy gateway must not load the native listener")
-				}
+		resources, err := Build(Inputs{
+			TrustDomain: "cluster.local",
+			Gateway: testGateway(&configv1.EgressGateway{TlsTermination: &configv1.TlsTerminationConfig{
+				IncludeHosts: []string{"*"},
+				ExcludeHosts: []string{"*"},
+			}}),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		listeners := messagesOf(
+			t,
+			resources,
+			model.ListenerType,
+			func() *listenerv3.Listener { return &listenerv3.Listener{} },
+		)
+		internal := listeners[MainInternal]
+		var module *udpatypev1.TypedStruct
+		for _, filter := range internal.ListenerFilters {
+			if filter.Name != "envoy.filters.listener.dynamic_modules" {
 				continue
 			}
-			if module == nil {
-				t.Fatal("native gateway must validate SNI even with policy disabled")
+			config := &udpatypev1.TypedStruct{}
+			if err := filter.GetTypedConfig().UnmarshalTo(config); err != nil {
+				t.Fatal(err)
 			}
-			if internal.GetFilterChainMatcher().GetMatcherList() != nil {
-				t.Fatal("SNI validation must not be duplicated in an Envoy predicate")
+			if config.Value.Fields["filter_name"].GetStringValue() == "envoy_agentio_sni_policy" {
+				module = config
 			}
-			findFilterChain(t, internal, sniDenyChain)
-			settings := module.Value.Fields["filter_config"].GetStructValue().Fields["value"].GetStructValue()
-			if len(settings.Fields) != 1 || settings.Fields["policy_enabled"] == nil ||
-				settings.Fields["policy_enabled"].GetBoolValue() != enabled {
-				t.Fatalf("SNI filter settings = %v, want policy_enabled=%v", settings, enabled)
-			}
-			if !enabled {
-				if got := internal.FilterChainMatcher.GetMatcherTree().GetExactMatchMap().GetMap()["deny"].GetAction().
-					GetName(); got != sniDenyChain {
-					t.Fatalf("invalid SNI routes to %q, want denial", got)
-				}
+		}
+		if module == nil {
+			t.Fatal("native gateway must validate SNI even with policy disabled")
+		}
+		if internal.GetFilterChainMatcher().GetMatcherList() != nil {
+			t.Fatal("SNI validation must not be duplicated in an Envoy predicate")
+		}
+		findFilterChain(t, internal, sniDenyChain)
+		settings := module.Value.Fields["filter_config"].GetStructValue().Fields["value"].GetStructValue()
+		if len(settings.Fields) != 1 || settings.Fields["policy_enabled"] == nil ||
+			settings.Fields["policy_enabled"].GetBoolValue() != enabled {
+			t.Fatalf("SNI filter settings = %v, want policy_enabled=%v", settings, enabled)
+		}
+		if !enabled {
+			if got := internal.FilterChainMatcher.GetMatcherTree().GetExactMatchMap().GetMap()["deny"].GetAction().
+				GetName(); got != sniDenyChain {
+				t.Fatalf("invalid SNI routes to %q, want denial", got)
 			}
 		}
 	}

@@ -76,16 +76,6 @@ func selectAuthorizationResources(
 	return orderedUnique(result)
 }
 
-// Gateways see compatibility Authorization references cluster-wide; other clients
-// are restricted to their authenticated workload or node scope.
-func authorizationWorkloadQuery(scope model.ClientScope) (model.WorkloadQuery, bool) {
-	if scope.Class == model.ClientEgressGateway {
-		return model.WorkloadQuery{AuthorizationRefsOnly: true}, true
-	}
-	query, ok := workloadScopeQuery(&scope)
-	return query, ok
-}
-
 func workloadAuthorizationNames(resources []model.Resource) sets.Set[string] {
 	result := sets.New[string]()
 	for _, resource := range resources {

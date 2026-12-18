@@ -42,10 +42,10 @@ func TestSecurityProfileDiscoveryScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, class := range []model.ClientClass{model.ClientEPE, model.ClientEgressGateway, model.ClientAgentioEgress, model.ClientDedicatedZTunnel, model.ClientSharedZTunnel} {
+	for _, class := range []model.ClientClass{model.ClientEPE, model.ClientAgentioEgress, model.ClientDedicatedZTunnel, model.ClientSharedZTunnel} {
 		known, allowed := typeAccess(class, model.SecurityProfileType)
 		if !known ||
-			allowed != (class == model.ClientEPE || class == model.ClientEgressGateway || class == model.ClientAgentioEgress) {
+			allowed != (class == model.ClientEPE || class == model.ClientAgentioEgress) {
 			t.Fatalf("profile type access for %s: %v %v", class, known, allowed)
 		}
 		delta, err := (SecurityProfileGenerator{}).Generate(
@@ -107,47 +107,42 @@ func TestSecurityProfileBodyDeltaLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, class := range []model.ClientClass{model.ClientEgressGateway, model.ClientAgentioEgress} {
-		t.Run(string(class), func(t *testing.T) {
-			scope := gatewayScope()
-			scope.Class = class
-			allow := body(securityv1.TCPAction_TCP_ACTION_ALLOW)
-			server := newTestServer(t, scope, []model.Resource{worker, allow}, nil)
-			stream := newFakeStream(t.Context(), 8)
-			done := server.start(stream)
-			req := nodeRequest(model.SecurityProfileType)
-			req.ResourceNamesSubscribe = []string{name}
-			stream.send(req)
-			next := func(n int) *discoveryv3.DeltaDiscoveryResponse {
-				response := stream.awaitResponses(t, model.SecurityProfileType, n)[n-1]
-				stream.send(
-					&discoveryv3.DeltaDiscoveryRequest{
-						TypeUrl:       model.SecurityProfileType,
-						ResponseNonce: response.Nonce,
-					},
-				)
-				return response
-			}
-			if r := next(1); len(r.Resources) != 0 || len(r.RemovedResources) != 1 {
-				t.Fatalf("unattached profile exposed: %v", r)
-			}
-			server.resources.publish(selectionSnapshot(t, []model.Resource{bound, allow}))
-			if r := next(2); len(r.Resources) != 1 || r.Resources[0].Version != allow.Hash {
-				t.Fatalf("binding did not expose profile: %v", r)
-			}
-			deny := body(securityv1.TCPAction_TCP_ACTION_DENY)
-			server.resources.publish(selectionSnapshot(t, []model.Resource{bound, deny}))
-			if r := next(3); len(r.Resources) != 1 || r.Resources[0].Version != deny.Hash {
-				t.Fatalf("body update missing: %v", r)
-			}
-			server.resources.publish(selectionSnapshot(t, []model.Resource{worker, deny}))
-			if r := next(4); len(r.Resources) != 0 || len(r.RemovedResources) != 1 {
-				t.Fatalf("detached profile retained: %v", r)
-			}
-			if err := server.finish(t, stream, done); err != nil {
-				t.Fatal(err)
-			}
-		})
+	scope := gatewayScope()
+	allow := body(securityv1.TCPAction_TCP_ACTION_ALLOW)
+	server := newTestServer(t, scope, []model.Resource{worker, allow}, nil)
+	stream := newFakeStream(t.Context(), 8)
+	done := server.start(stream)
+	req := nodeRequest(model.SecurityProfileType)
+	req.ResourceNamesSubscribe = []string{name}
+	stream.send(req)
+	next := func(n int) *discoveryv3.DeltaDiscoveryResponse {
+		response := stream.awaitResponses(t, model.SecurityProfileType, n)[n-1]
+		stream.send(
+			&discoveryv3.DeltaDiscoveryRequest{
+				TypeUrl:       model.SecurityProfileType,
+				ResponseNonce: response.Nonce,
+			},
+		)
+		return response
+	}
+	if r := next(1); len(r.Resources) != 0 || len(r.RemovedResources) != 1 {
+		t.Fatalf("unattached profile exposed: %v", r)
+	}
+	server.resources.publish(selectionSnapshot(t, []model.Resource{bound, allow}))
+	if r := next(2); len(r.Resources) != 1 || r.Resources[0].Version != allow.Hash {
+		t.Fatalf("binding did not expose profile: %v", r)
+	}
+	deny := body(securityv1.TCPAction_TCP_ACTION_DENY)
+	server.resources.publish(selectionSnapshot(t, []model.Resource{bound, deny}))
+	if r := next(3); len(r.Resources) != 1 || r.Resources[0].Version != deny.Hash {
+		t.Fatalf("body update missing: %v", r)
+	}
+	server.resources.publish(selectionSnapshot(t, []model.Resource{worker, deny}))
+	if r := next(4); len(r.Resources) != 0 || len(r.RemovedResources) != 1 {
+		t.Fatalf("detached profile retained: %v", r)
+	}
+	if err := server.finish(t, stream, done); err != nil {
+		t.Fatal(err)
 	}
 	for _, class := range []model.ClientClass{model.ClientDedicatedZTunnel} {
 		known, allowed := typeAccess(class, model.SecurityProfileType)

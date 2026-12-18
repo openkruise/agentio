@@ -23,12 +23,11 @@ import (
 	dynamicfilterv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/dynamic_modules/v3"
 	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	"google.golang.org/protobuf/types/known/wrapperspb"
-	"istio.io/api/envoy/extensions/stats"
 
 	"github.com/openkruise/agentio/pkg/util/protoutil"
 )
 
-func buildMetricsFilter(configuration metricsConfig, legacy bool) (*hcmv3.HttpFilter, error) {
+func buildMetricsFilter(configuration metricsConfig) (*hcmv3.HttpFilter, error) {
 	if configuration.ServerMetrics.Disabled {
 		return nil, nil
 	}
@@ -53,9 +52,6 @@ func buildMetricsFilter(configuration metricsConfig, legacy bool) (*hcmv3.HttpFi
 	}
 	if !requests && !duration {
 		return nil, nil
-	}
-	if legacy {
-		return buildLegacyMetricsFilter(requests, duration)
 	}
 	selection := ""
 	if !duration {
@@ -87,55 +83,4 @@ func buildMetricsFilter(configuration metricsConfig, legacy bool) (*hcmv3.HttpFi
 		Name:       "envoy.filters.http.dynamic_modules",
 		ConfigType: &hcmv3.HttpFilter_TypedConfig{TypedConfig: typed},
 	}, nil
-}
-
-// Keep the legacy Istio extension on the same two-metric, two-dimension contract.
-func buildLegacyMetricsFilter(requests, duration bool) (*hcmv3.HttpFilter, error) {
-	config := &stats.PluginConfig{
-		DisableHostHeaderFallback: true,
-		Reporter:                  stats.Reporter_SERVER_GATEWAY,
-		Metrics: []*stats.MetricConfig{
-			{TagsToRemove: []string{
-				"reporter",
-				"source_principal",
-				"source_app",
-				"source_workload",
-				"source_workload_namespace",
-				"source_version",
-				"source_cluster",
-				"source_canonical_service",
-				"source_canonical_revision",
-				"destination_workload",
-				"destination_workload_namespace",
-				"destination_principal",
-				"destination_app",
-				"destination_version",
-				"destination_service",
-				"destination_service_name",
-				"destination_service_namespace",
-				"destination_namespace",
-				"destination_port",
-				"destination_cluster",
-				"destination_canonical_service",
-				"destination_canonical_revision",
-				"connection_security_policy",
-				"request_operation",
-				"request_protocol",
-				"grpc_response_status",
-			}},
-			{Name: "requests_total", Drop: !requests},
-			{Name: "request_duration_milliseconds", Drop: !duration},
-		},
-	}
-	for _, name := range []string{
-		"request_bytes", "response_bytes", "request_messages_total", "response_messages_total",
-		"tcp_connections_opened_total", "tcp_connections_closed_total", "tcp_received_bytes_total", "tcp_sent_bytes_total",
-	} {
-		config.Metrics = append(config.Metrics, &stats.MetricConfig{Name: name, Drop: true})
-	}
-	typed, err := protoutil.MarshalAny(config)
-	if err != nil {
-		return nil, err
-	}
-	return &hcmv3.HttpFilter{Name: "istio.stats", ConfigType: &hcmv3.HttpFilter_TypedConfig{TypedConfig: typed}}, nil
 }

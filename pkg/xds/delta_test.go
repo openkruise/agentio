@@ -750,32 +750,6 @@ func TestNamedServiceUnsubscribeRemovesDerivedWorkloads(t *testing.T) {
 	}
 }
 
-func TestGatewayNamedServiceSubscriptionTracksEndpointMembership(t *testing.T) {
-	ctx := t.Context()
-	workload := selectionWorkload(t, "uid-a", "demo", "node-a", "svc-a", "")
-	service := selectionService(t, "demo/svc-a", "/10.96.0.1")
-	server := newTestServer(t, gatewayScope(), []model.Resource{workload, service}, nil)
-	stream := newFakeStream(ctx, 4)
-	done := server.start(stream)
-	stream.send(nodeRequest(model.AddressType, "/10.96.0.1"))
-	first := stream.awaitResponses(t, model.AddressType, 1)
-	if got := resourceNames(first[0]); !slices.Equal(got, []string{"demo/svc-a", "uid-a"}) {
-		t.Fatalf("initial gateway resources = %v", got)
-	}
-
-	detached := selectionWorkload(t, "uid-a", "demo", "node-a", "", "")
-	if err := server.resources.apply([]model.ResourceChange{{Key: detached.Key, New: &detached}}); err != nil {
-		t.Fatal(err)
-	}
-	responses := stream.awaitResponses(t, model.AddressType, 2)
-	if got := responses[1].GetRemovedResources(); !slices.Equal(got, []string{"uid-a"}) {
-		t.Fatalf("detached gateway endpoint removed = %v, want uid-a", got)
-	}
-	if err := server.finish(t, stream, done); err != nil {
-		t.Fatalf("stream: %v", err)
-	}
-}
-
 func TestGatewayWorkloadTypeNamedServiceTracksCrossTypeLifecycle(t *testing.T) {
 	ctx := t.Context()
 	workloadA := selectionWorkload(t, "uid-a", "demo", "node-a", "svc-a", "")
@@ -979,33 +953,44 @@ func TestAuthorizationSelectionMovesWithWorkloadReference(t *testing.T) {
 	newWorkload := selectionWorkload(t, "uid-a", "demo", "node-a", "", "demo/selector-b")
 	authorizationA := selectionAuthorization(t, "demo/selector-a", model.AuthorizationScopeWorkload, "")
 	authorizationB := selectionAuthorization(t, "demo/selector-b", model.AuthorizationScopeWorkload, "")
-	scope := model.ClientScope{
-		Class:       model.ClientDedicatedZTunnel,
-		Principal:   model.MustServiceAccountPrincipal("demo", "default"),
-		WorkloadUID: "uid-a",
-		Source:      model.SourceRef{Registry: "kubernetes/test", Key: "uid-a"},
-	}
-	server := newTestServer(t, scope, []model.Resource{oldWorkload, authorizationA, authorizationB}, nil)
-	stream := newFakeStream(ctx, 4)
-	done := server.start(stream)
-	stream.send(nodeRequest(model.WorkloadAuthorizationType))
-	first := stream.awaitResponses(t, model.WorkloadAuthorizationType, 1)
-	if got := resourceNames(first[0]); !slices.Equal(got, []string{"demo/selector-a"}) {
-		t.Fatalf("initial authorizations = %v", got)
-	}
+	for _, scope := range []model.ClientScope{
+		{
+			Class:       model.ClientDedicatedZTunnel,
+			Principal:   model.MustServiceAccountPrincipal("demo", "default"),
+			WorkloadUID: "uid-a",
+			Source:      model.SourceRef{Registry: "kubernetes/test", Key: "uid-a"},
+		},
+		{
+			Class:     model.ClientSharedZTunnel,
+			Principal: model.MustServiceAccountPrincipal("agentio-system", "ztunnel"),
+			NodeName:  "node-a",
+		},
+	} {
+		t.Run(string(scope.Class), func(t *testing.T) {
+			server := newTestServer(t, scope, []model.Resource{oldWorkload, authorizationA, authorizationB}, nil)
+			stream := newFakeStream(ctx, 4)
+			done := server.start(stream)
+			stream.send(nodeRequest(model.WorkloadAuthorizationType))
+			first := stream.awaitResponses(t, model.WorkloadAuthorizationType, 1)
+			if got := resourceNames(first[0]); !slices.Equal(got, []string{"demo/selector-a"}) {
+				t.Fatalf("initial authorizations = %v", got)
+			}
 
-	if err := server.resources.apply([]model.ResourceChange{{Key: newWorkload.Key, New: &newWorkload}}); err != nil {
-		t.Fatal(err)
-	}
-	responses := stream.awaitResponses(t, model.WorkloadAuthorizationType, 2)
-	if got := resourceNames(responses[1]); !slices.Equal(got, []string{"demo/selector-b"}) {
-		t.Fatalf("updated authorizations = %v, want selector-b", got)
-	}
-	if got := responses[1].GetRemovedResources(); !slices.Equal(got, []string{"demo/selector-a"}) {
-		t.Fatalf("removed authorizations = %v, want selector-a", got)
-	}
-	if err := server.finish(t, stream, done); err != nil {
-		t.Fatalf("stream: %v", err)
+			change := model.ResourceChange{Key: newWorkload.Key, New: &newWorkload}
+			if err := server.resources.apply([]model.ResourceChange{change}); err != nil {
+				t.Fatal(err)
+			}
+			responses := stream.awaitResponses(t, model.WorkloadAuthorizationType, 2)
+			if got := resourceNames(responses[1]); !slices.Equal(got, []string{"demo/selector-b"}) {
+				t.Fatalf("updated authorizations = %v, want selector-b", got)
+			}
+			if got := responses[1].GetRemovedResources(); !slices.Equal(got, []string{"demo/selector-a"}) {
+				t.Fatalf("removed authorizations = %v, want selector-a", got)
+			}
+			if err := server.finish(t, stream, done); err != nil {
+				t.Fatalf("stream: %v", err)
+			}
+		})
 	}
 }
 
@@ -1092,58 +1077,58 @@ func TestDeltaAcknowledgementsTrackLatestResponse(t *testing.T) {
 		t.Helper()
 		handle(&discoveryv3.DeltaDiscoveryRequest{TypeUrl: typeURL, ResponseNonce: nonce, ErrorDetail: detail})
 	}
-	handle(request(model.AddressType))
-	watch := watches[model.AddressType]
+	handle(request(model.WorkloadType))
+	watch := watches[model.WorkloadType]
 	firstNonce := watch.nonceSent
-	if firstNonce == "" || firstNonce != stream.responsesFor(model.AddressType)[0].GetNonce() {
+	if firstNonce == "" || firstNonce != stream.responsesFor(model.WorkloadType)[0].GetNonce() {
 		t.Fatal("successful send did not record the response nonce")
 	}
-	reply(model.AddressType, firstNonce, nil)
+	reply(model.WorkloadType, firstNonce, nil)
 	if watch.nonceAcked != firstNonce {
 		t.Fatal("ACK did not record the latest response")
 	}
 	// A spontaneous request is not an ACK; its response starts a new pending update.
-	handle(request(model.AddressType))
+	handle(request(model.WorkloadType))
 	secondNonce := watch.nonceSent
 	if secondNonce == firstNonce || watch.nonceAcked != firstNonce {
 		t.Fatal("new send changed the last ACK or reused the nonce")
 	}
 	rejection := &rpcstatus.Status{Code: int32(codes.InvalidArgument), Message: "invalid policy"}
-	reply(model.AddressType, secondNonce, rejection)
+	reply(model.WorkloadType, secondNonce, rejection)
 	if watch.nonceNacked != secondNonce || watch.nonceAcked != firstNonce || watch.lastError != rejection.Message ||
 		watch.lastErrorCode != codes.InvalidArgument {
 		t.Fatalf("NACK state = %+v", watch)
 	}
 	// An old ACK cannot clear the current rejection.
-	reply(model.AddressType, firstNonce, nil)
+	reply(model.WorkloadType, firstNonce, nil)
 	if watch.nonceNacked != secondNonce || watch.lastError == "" {
 		t.Fatal("old ACK cleared the rejection")
 	}
-	handle(request(model.AddressType))
+	handle(request(model.WorkloadType))
 	thirdNonce := watch.nonceSent
 	if thirdNonce == secondNonce || watch.nonceNacked != secondNonce || watch.lastError == "" {
 		t.Fatal("new send lost the previous rejection")
 	}
-	reply(model.AddressType, thirdNonce, nil)
+	reply(model.WorkloadType, thirdNonce, nil)
 	if watch.nonceAcked != thirdNonce || watch.nonceNacked != "" || watch.lastError != "" ||
 		watch.lastErrorCode != codes.OK {
 		t.Fatalf("recovery ACK state = %+v", watch)
 	}
 	// An old NACK cannot replace the latest successful ACK.
-	reply(model.AddressType, secondNonce, rejection)
+	reply(model.WorkloadType, secondNonce, rejection)
 	if watch.nonceAcked != thirdNonce || watch.nonceNacked != "" || watch.lastError != "" {
 		t.Fatal("old NACK overwrote the latest ACK")
 	}
-	// Another type's nonce is not an ACK for Address, even on the same stream.
-	handle(request(model.WorkloadType))
-	workloadWatch := watches[model.WorkloadType]
-	reply(model.AddressType, workloadWatch.nonceSent, nil)
-	if watch.nonceAcked != thirdNonce || workloadWatch.nonceAcked != "" {
+	// Another type's nonce is not an ACK for Workload, even on the same stream.
+	handle(request(model.ClusterType))
+	clusterWatch := watches[model.ClusterType]
+	reply(model.WorkloadType, clusterWatch.nonceSent, nil)
+	if watch.nonceAcked != thirdNonce || clusterWatch.nonceAcked != "" {
 		t.Fatal("nonce crossed resource type boundary")
 	}
-	reply(model.WorkloadType, workloadWatch.nonceSent, nil)
-	if workloadWatch.nonceAcked != workloadWatch.nonceSent {
-		t.Fatal("Workload ACK was not recorded")
+	reply(model.ClusterType, clusterWatch.nonceSent, nil)
+	if clusterWatch.nonceAcked != clusterWatch.nonceSent {
+		t.Fatal("Cluster ACK was not recorded")
 	}
 	if got := len(stream.sent()); got != 4 {
 		t.Fatalf("responses = %d, want 4; confirmations must not send responses", got)
@@ -1181,14 +1166,14 @@ func TestDeltaAcknowledgementsPreserveSubscriptionChanges(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				handle(request(model.AddressType, "uid-a"))
-				watch := watches[model.AddressType]
+				handle(request(model.WorkloadType, "uid-a"))
+				watch := watches[model.WorkloadType]
 				nonce := watch.nonceSent
 				if stale {
 					nonce = "unknown-response"
 				}
 				req := &discoveryv3.DeltaDiscoveryRequest{
-					TypeUrl:                  model.AddressType,
+					TypeUrl:                  model.WorkloadType,
 					ResponseNonce:            nonce,
 					ResourceNamesSubscribe:   []string{"uid-b"},
 					ResourceNamesUnsubscribe: []string{"uid-a"},
@@ -1197,7 +1182,7 @@ func TestDeltaAcknowledgementsPreserveSubscriptionChanges(t *testing.T) {
 					req.ErrorDetail = &rpcstatus.Status{Message: "invalid resource"}
 				}
 				handle(req)
-				responses := stream.responsesFor(model.AddressType)
+				responses := stream.responsesFor(model.WorkloadType)
 				if len(responses) != 2 ||
 					!slices.Equal(resourceNames(responses[1]), []string{"uid-b"}) ||
 					len(responses[1].GetRemovedResources()) != 0 {
@@ -1307,8 +1292,9 @@ func TestECDSNeverSendsRemovals(t *testing.T) {
 	stream := newFakeStream(ctx, 4)
 	done := server.start(stream)
 	stream.send(nodeRequest(model.ExtensionConfigurationType, keep.XDSName, dropped.XDSName))
-	first := stream.awaitResponses(t, model.ExtensionConfigurationType, 1)[0]
-	if got := resourceNames(first); !slices.Equal(got, []string{"ext-dropped", "ext-keep"}) {
+	initial := stream.awaitResponses(t, model.ExtensionConfigurationType, 2)
+	got := slices.Concat(resourceNames(initial[0]), resourceNames(initial[1]))
+	if !slices.Equal(got, []string{"ext-dropped", "ext-keep"}) {
 		t.Fatalf("initial ECDS resources = %v", got)
 	}
 
@@ -1319,11 +1305,11 @@ func TestECDSNeverSendsRemovals(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	responses := stream.awaitResponses(t, model.ExtensionConfigurationType, 2)
-	if got := responses[1].GetRemovedResources(); len(got) != 0 {
+	update := stream.awaitResponses(t, model.ExtensionConfigurationType, 3)[2]
+	if got := update.GetRemovedResources(); len(got) != 0 {
 		t.Fatalf("ECDS removed = %v, want none (Envoy garbage collects extensions)", got)
 	}
-	if got := resourceNames(responses[1]); !slices.Equal(got, []string{"ext-keep"}) {
+	if got := resourceNames(update); !slices.Equal(got, []string{"ext-keep"}) {
 		t.Fatalf("ECDS push resources = %v, want updated extension only", got)
 	}
 	if err := server.finish(t, stream, done); err != nil {

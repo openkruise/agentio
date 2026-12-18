@@ -29,31 +29,26 @@ import (
 )
 
 func TestGatewayFilterStateNamesStayIsolated(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		var graph strings.Builder
-		for _, resource := range buildGatewayGraph(t, legacy) {
-			data, err := protojson.Marshal(resource.Value)
-			if err != nil {
-				t.Fatal(err)
-			}
-			graph.Write(data)
+	var graph strings.Builder
+	for _, resource := range buildCompleteGatewayGraph(t) {
+		data, err := protojson.Marshal(resource.Value)
+		if err != nil {
+			t.Fatal(err)
 		}
-		for _, pair := range [][2]string{
-			{outerSNIKey, legacyOuterSNIKey},
-			{model.FilterStateConnectAuthority, connectAuthorityKey},
-		} {
-			want, absent := pair[0], pair[1]
-			if legacy {
-				want, absent = absent, want
-			}
-			text := graph.String()
-			if !strings.Contains(text, `"`+want+`"`) || strings.Contains(text, `"`+absent+`"`) ||
-				strings.Contains(
-					text,
-					"filter_state['"+absent+"']",
-				) || strings.Contains(text, "%FILTER_STATE("+absent+":") {
-				t.Fatalf("legacy=%t: expected consistent %s references without %s", legacy, want, absent)
-			}
+		graph.Write(data)
+	}
+	for _, pair := range [][2]string{
+		{outerSNIKey, "io.kruise.outer_sni"},
+		{model.FilterStateConnectAuthority, "io.istio.connect_authority"},
+	} {
+		want, absent := pair[0], pair[1]
+		text := graph.String()
+		if !strings.Contains(text, `"`+want+`"`) || strings.Contains(text, `"`+absent+`"`) ||
+			strings.Contains(
+				text,
+				"filter_state['"+absent+"']",
+			) || strings.Contains(text, "%FILTER_STATE("+absent+":") {
+			t.Fatalf("expected consistent %s references without %s", want, absent)
 		}
 	}
 }

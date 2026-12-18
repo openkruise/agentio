@@ -346,7 +346,7 @@ func TestSandboxInlinePolicyChangeIsDeliveredWithoutPolicySubscriptions(t *testi
 	before := selectionSnapshot(t, []model.Resource{worker, sandboxResourceWithAttester(t, "a", "worker")})
 	after := selectionSnapshot(t, []model.Resource{worker, sandboxResourceWithAttester(t, "a", "worker", policy)})
 	update := updateBetween(before, after, before.Diff(after))
-	if update.Affects(model.WorkloadAuthorizationType) || update.Affects(model.SniTrafficPolicyType) {
+	if update.Affects(model.WorkloadAuthorizationType) {
 		t.Fatal("inline policy change must not wake independent policy watches")
 	}
 	delta, err := (SandboxGenerator{}).Generate(t.Context(), GenerationRequest{

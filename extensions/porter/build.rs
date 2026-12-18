@@ -9,7 +9,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "../../api/sandbox/v1/sandbox.proto",
         "../../api/security/v1/trafficpolicy.proto",
         "../../api/extensions/v1/extensions.proto",
-        "../../api/extensions/v1/snipolicy.proto",
         "../../api/security/v1/snipolicy.proto",
         "../../api/security/v1/tcppolicy.proto",
         "../../api/security/v1/securityprofile.proto",

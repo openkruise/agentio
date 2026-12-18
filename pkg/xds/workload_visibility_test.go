@@ -227,25 +227,24 @@ func TestAddressSelectionFullAndIncrementalConverge(t *testing.T) {
 			after:        []string{"gateway-b"},
 		},
 	}
-	for _, class := range []model.ClientClass{model.ClientEgressGateway, model.ClientAgentioEgress} {
-		for _, subscription := range []SubscriptionView{{wildcard: true}, {}, {names: []string{"/10.96.0.2"}}} {
-			tests = append(
-				tests,
-				selectionCase{name: string(class), scope: model.ClientScope{Class: class}, subscription: subscription},
-			)
-			tc := &tests[len(tests)-1]
-			switch {
-			case subscription.wildcard:
-				tc.name += " wildcard"
-				tc.before = []string{"demo/svc-a", "demo/svc-b", "gateway-a", "gateway-b", "uid-a", "uid-b"}
-				tc.after = tc.before
-			case len(subscription.names) != 0:
-				tc.name += " service alias"
-				tc.before = []string{"demo/svc-b", "uid-b"}
-				tc.after = []string{"demo/svc-b", "uid-a"}
-			default:
-				tc.name += " empty named"
-			}
+	class := model.ClientAgentioEgress
+	for _, subscription := range []SubscriptionView{{wildcard: true}, {}, {names: []string{"/10.96.0.2"}}} {
+		tests = append(
+			tests,
+			selectionCase{name: string(class), scope: model.ClientScope{Class: class}, subscription: subscription},
+		)
+		tc := &tests[len(tests)-1]
+		switch {
+		case subscription.wildcard:
+			tc.name += " wildcard"
+			tc.before = []string{"demo/svc-a", "demo/svc-b", "gateway-a", "gateway-b", "uid-a", "uid-b"}
+			tc.after = tc.before
+		case len(subscription.names) != 0:
+			tc.name += " service alias"
+			tc.before = []string{"demo/svc-b", "uid-b"}
+			tc.after = []string{"demo/svc-b", "uid-a"}
+		default:
+			tc.name += " empty named"
 		}
 	}
 	for _, tc := range tests {

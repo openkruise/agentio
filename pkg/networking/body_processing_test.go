@@ -84,10 +84,9 @@ func TestBodyProcessingGatewayConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	resources, err := Build(Inputs{
-		DiscoveryAddress: "agentiod:15012",
-		TrustDomain:      "cluster.local",
-		Gateway:          testGateway(nil),
-		BodyProcessing:   settings.BodyProcessing,
+		TrustDomain:    "cluster.local",
+		Gateway:        testGateway(nil),
+		BodyProcessing: settings.BodyProcessing,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -138,9 +137,8 @@ func TestBodyProcessingGatewayConfig(t *testing.T) {
 func TestBodyProcessingDiscoveryUpdates(t *testing.T) {
 	const standby = "bodyProcessing: {filterChains: []}"
 	in := Inputs{
-		DiscoveryAddress: "agentiod:15012",
-		TrustDomain:      "cluster.local",
-		Gateway:          testGateway(&configv1.EgressGateway{}),
+		TrustDomain: "cluster.local",
+		Gateway:     testGateway(&configv1.EgressGateway{}),
 	}
 	var previous map[model.ResourceKey]*anypb.Any
 	for _, step := range []struct {

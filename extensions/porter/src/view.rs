@@ -289,13 +289,11 @@ fn inline_profile(values: &[Any]) -> Result<Option<SecurityProfileView>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::agentio::security::{
-        ProxyAddress, SniPolicy as SniTrafficPolicy, sni_rule::Proxy,
-    };
+    use crate::wire::agentio::security::{ProxyAddress, SniPolicy, sni_rule::Proxy};
 
     #[test]
     fn sni_projection_preserves_action_order_and_ports() {
-        let policy = SniTrafficPolicy {
+        let policy = SniPolicy {
             rules: vec![
                 SniRule {
                     r#match: Some(SniMatch {
