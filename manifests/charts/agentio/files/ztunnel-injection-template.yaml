@@ -1,5 +1,16 @@
 {{- $sandboxEnabled := eq (printf "%v" (default false .Values.global.proxyZtunnel.sandboxMode)) "true" -}}
 {{- $interception := (annotation .ObjectMeta `sidecar.agentio.kruise.io/interception-mode` .ProxyConfig.InterceptionMode) -}}
+{{- $trueValues := list "true" "t" "1" -}}
+{{- $dind := has (annotation .ObjectMeta `traffic.sidecar.agentio.kruise.io/dind` "false" | lower) $trueValues -}}
+{{- $nativeNftables := annotation .ObjectMeta `traffic.sidecar.agentio.kruise.io/native-nftables` (or $dind .Values.global.nativeNftables false) -}}
+{{- $interfaces := annotation .ObjectMeta `traffic.sidecar.agentio.kruise.io/kubevirt-interfaces` (ternary "docker0,br-*" "" $dind) -}}
+{{- $interfaces = annotation .ObjectMeta `traffic.sidecar.agentio.kruise.io/reroute-virtual-interfaces` $interfaces -}}
+{{- if $dind -}}
+  {{- if .Values.pilot.cni.enabled }}{{ fail "dind requires agentio-init to apply rules and cannot use CNI capture" }}{{ end -}}
+  {{- if ne $interception "REDIRECT" }}{{ fail "dind requires REDIRECT interception" }}{{ end -}}
+  {{- if not (has (lower $nativeNftables) $trueValues) }}{{ fail "dind requires native-nftables=true" }}{{ end -}}
+  {{- if not (trim $interfaces) }}{{ fail "dind requires non-empty virtual interfaces" }}{{ end -}}
+{{- end -}}
 
 {{- define "resources"  }}
   {{- if or (isset .ObjectMeta.Annotations `sidecar.agentio.kruise.io/proxy-cpu`) (isset .ObjectMeta.Annotations `sidecar.agentio.kruise.io/proxy-memory`) (isset .ObjectMeta.Annotations `sidecar.agentio.kruise.io/proxy-cpu-limit`) (isset .ObjectMeta.Annotations `sidecar.agentio.kruise.io/proxy-memory-limit`) }}
@@ -114,19 +125,19 @@ spec:
     - "-o"
     - "{{ annotation .ObjectMeta `traffic.sidecar.agentio.kruise.io/exclude-outbound-ports` .Values.global.proxy.excludeOutboundPorts }}"
     {{ end -}}
-    {{ if (isset .ObjectMeta.Annotations `traffic.sidecar.agentio.kruise.io/reroute-virtual-interfaces`) -}}
+    {{ if $interfaces -}}
     - "-k"
-    - "{{ index .ObjectMeta.Annotations `traffic.sidecar.agentio.kruise.io/reroute-virtual-interfaces` }}"
-    {{ else if (isset .ObjectMeta.Annotations `traffic.sidecar.agentio.kruise.io/kubevirt-interfaces`) -}}
-    - "-k"
-    - "{{ index .ObjectMeta.Annotations `traffic.sidecar.agentio.kruise.io/kubevirt-interfaces` }}"
+    - {{ $interfaces | quote }}
+    {{ end -}}
+    {{ if $dind -}}
+    - "--preserve-virtual-interface-local-traffic"
     {{ end -}}
     {{ if (isset .ObjectMeta.Annotations `traffic.sidecar.agentio.kruise.io/exclude-interfaces`) -}}
     - "-c"
     - "{{ index .ObjectMeta.Annotations `traffic.sidecar.agentio.kruise.io/exclude-interfaces` }}"
     {{ end -}}
     - "--reject-non-tcp={{ annotation .ObjectMeta `traffic.sidecar.agentio.kruise.io/reject-non-tcp` (valueOrDefault .Values.global.proxyInit.rejectNonTCP false) }}"
-    - "--native-nftables={{ annotation .ObjectMeta `traffic.sidecar.agentio.kruise.io/native-nftables` (valueOrDefault .Values.global.nativeNftables false) }}"
+    - "--native-nftables={{ $nativeNftables }}"
     - "--native-nftables-output-priority={{ annotation .ObjectMeta `traffic.sidecar.agentio.kruise.io/nat-output-priority` (valueOrDefault .Values.global.proxyInit.natOutputPriority "-100") }}"
     - "--log-output-level={{ annotation .ObjectMeta `sidecar.agentio.kruise.io/agent-log-level` .Values.global.logging.level }}"
     {{ if .Values.global.logAsJson -}}
