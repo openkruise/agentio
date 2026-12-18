@@ -20,6 +20,7 @@ import (
 	"io"
 	"net"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -54,6 +55,51 @@ func TestNetworkFlags(t *testing.T) {
 			}
 			if cfg.NativeNftablesOutputPriority != want || cfg.RejectNonTCP != tt.reject {
 				t.Fatalf("priority=%s reject=%v", cfg.NativeNftablesOutputPriority, cfg.RejectNonTCP)
+			}
+		})
+	}
+}
+
+func TestPreserveVirtualInterfaceLocalTraffic(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		native     bool
+		preserve   bool
+		interfaces string
+		args       []string
+		want       string
+		wantErr    string
+	}{
+		{"VM", false, false, "tap0", nil, "tap0", ""},
+		{"native without opt-in", true, false, "tap0", nil, "tap0", ""},
+		{"Docker bridges", true, true, "docker0,br-+", nil, "docker0,br-+", ""},
+		{"routed interfaces", true, true, "tap0,veth1", nil, "tap0,veth1", ""},
+		{"CLI overrides environment", true, true, "tap0", []string{"-k", "veth+,tap*"}, "veth+,tap*", ""},
+		{"iptables", false, true, "docker0", nil, "", "requires native nftables"},
+		{"missing interfaces", true, true, "", nil, "", "requires at least one interface"},
+		{"bare wildcard", true, true, "tap0,*", nil, "", "invalid virtual interface"},
+		{"bare iptables wildcard", true, true, "+", nil, "", "invalid virtual interface"},
+		{"embedded wildcard", true, true, "tap*0", nil, "", "invalid virtual interface"},
+		{"invalid name", true, true, "tap 0", nil, "", "invalid virtual interface"},
+		{"too long", true, true, "veth123456789012", nil, "", "invalid virtual interface"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("AGENTIO_NATIVE_NFTABLES", strconv.FormatBool(tt.native))
+			t.Setenv("AGENTIO_PRESERVE_VIRTUAL_INTERFACE_LOCAL_TRAFFIC", strconv.FormatBool(tt.preserve))
+			t.Setenv("AGENTIO_REROUTE_VIRTUAL_INTERFACES", tt.interfaces)
+			cfg, err := loadConfig(tt.args, io.Discard)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("want error containing %q, got %v", tt.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.RerouteVirtualInterfaces != tt.want || cfg.NativeNftables != tt.native ||
+				cfg.PreserveVirtualInterfaceLocalTraffic != tt.preserve {
+				t.Fatalf("unexpected bridge configuration: %s", cfg)
 			}
 		})
 	}
