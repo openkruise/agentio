@@ -69,6 +69,19 @@ Token remaining lifetime alone is not permission to cache.
 
 The filter accepts its own `Config` payload and has no dependency on the SecurityProfile API. The adapter projects `tokenTransformation.type: OAuth2` into this payload; the production chain uses the default credential service connection. [Configure OAuth credential isolation](../../docs/tasks/broker-oauth-credentials.md) shows the public operation branches and a lark-cli policy. The existing Identity device-service client supports device authorization, device-code polling, and refresh-token/resource reads; other grants receive `unsupported_grant_type` without calling a device RPC. The protocol layer can recognize other grants, but their execution requires a credential-service implementation that supports them.
 
+## Rule termination and forwarding
+
+The internal `route` and `rewrite` filters return `Continue` on success.
+This lets the same rule select a destination, inject credentials and rewrite
+the request in that order. Today, `proxy` and `bypass` end the rule walk
+while preserving pending mutations and request body checks.
+
+The [proposed SecurityProfile mapping](../../docs/reference/security-profile.md#proposed-route-and-rewrite-behavior)
+would make either action terminal at the **rule boundary** by projecting a
+trailing `bypass`. Returning `Bypass` directly from `route` would skip credential
+handling and `rewrite` in the same rule. The proposal would reject `route`
+and `rewrite` in Sandbox annotations, as Agentio already does for `proxy`.
+
 ## Internal route filter
 
 Supply `route` and `rewrite` independently or together in `filter.Project`.
