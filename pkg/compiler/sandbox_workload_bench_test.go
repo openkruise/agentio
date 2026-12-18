@@ -46,7 +46,8 @@ func BenchmarkWorkloadPolicyProjection(b *testing.B) {
 			compiled := policy.CompiledTrafficPolicy{
 				Name: "namespaces/demo/trafficPolicies/shared",
 				Attachment: &policy.PolicyAttachment{
-					SourceName: "shared", SourceNamespace: "demo",
+					SourceName:      "shared",
+					SourceNamespace: "demo",
 					Target: policy.AttachmentTarget{
 						Selector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "client"}},
 					},
