@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -37,6 +38,7 @@ type Config struct {
 type PathRewrite struct {
 	Value  string         `json:"value,omitempty"`
 	Prefix *PrefixRewrite `json:"prefix,omitempty"`
+	Regex  *RegexRewrite  `json:"regex,omitempty"`
 }
 
 // PrefixRewrite replaces the case-sensitive string prefix once, preserving
@@ -44,6 +46,13 @@ type PathRewrite struct {
 type PrefixRewrite struct {
 	Match       string `json:"match"`
 	Replacement string `json:"replacement"`
+}
+
+// RegexRewrite expands Go regexp captures from a single whole-path match.
+type RegexRewrite struct {
+	Pattern     string `json:"pattern"`
+	Replacement string `json:"replacement"`
+	re          *regexp.Regexp
 }
 
 func parse(raw json.RawMessage) (Config, error) {
@@ -54,6 +63,7 @@ func parse(raw json.RawMessage) (Config, error) {
 		Path      *struct {
 			Value  *string        `json:"value"`
 			Prefix *PrefixRewrite `json:"prefix"`
+			Regex  *RegexRewrite  `json:"regex"`
 		} `json:"path"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -72,15 +82,22 @@ func parse(raw json.RawMessage) (Config, error) {
 		cfg.Authority = *spec.Authority
 	}
 	if p := spec.Path; p != nil {
-		if (p.Value != nil) == (p.Prefix != nil) {
-			return Config{}, fmt.Errorf("rewrite.path requires exactly one of value or prefix")
+		branches := 0
+		for _, set := range []bool{p.Value != nil, p.Prefix != nil, p.Regex != nil} {
+			if set {
+				branches++
+			}
 		}
-		if p.Value != nil {
+		if branches != 1 {
+			return Config{}, fmt.Errorf("rewrite.path requires exactly one of value, prefix or regex")
+		}
+		switch {
+		case p.Value != nil:
 			if err := validatePath("value", *p.Value); err != nil {
 				return Config{}, err
 			}
 			cfg.Path = &PathRewrite{Value: *p.Value}
-		} else {
+		case p.Prefix != nil:
 			if err := validatePath("prefix.match", p.Prefix.Match); err != nil {
 				return Config{}, err
 			}
@@ -88,9 +105,54 @@ func parse(raw json.RawMessage) (Config, error) {
 				return Config{}, err
 			}
 			cfg.Path = &PathRewrite{Prefix: p.Prefix}
+		case p.Regex != nil:
+			if err := p.Regex.compile(); err != nil {
+				return Config{}, err
+			}
+			cfg.Path = &PathRewrite{Regex: p.Regex}
 		}
 	}
 	return cfg, nil
+}
+
+// ExpandString silently drops unknown captures. Check its greedy $name and
+// ${name} references at projection time, including a lone or malformed $.
+var replacementRef = regexp.MustCompile(`\$\$|\$\{[\pL\p{Nd}_]+\}|\$[\pL\p{Nd}_]*`)
+
+func (r *RegexRewrite) compile() error {
+	if r.Pattern == "" {
+		return fmt.Errorf("rewrite.path.regex.pattern is required")
+	}
+	re, err := regexp.Compile(r.Pattern)
+	if err != nil {
+		return fmt.Errorf("rewrite.path.regex.pattern: %w", err)
+	}
+	// A shorter first alternative must not hide a full match, e.g. /v1|/v1/chat.
+	re.Longest()
+	for _, ref := range replacementRef.FindAllString(r.Replacement, -1) {
+		if ref == "$$" {
+			continue
+		}
+		name := strings.Trim(ref[1:], "{}")
+		index, err := strconv.Atoi(name)
+		if err != nil || strconv.Itoa(index) != name {
+			index = re.SubexpIndex(name)
+		}
+		if index < 0 || index > re.NumSubexp() {
+			return fmt.Errorf("rewrite.path.regex.replacement: invalid capture reference %q", ref)
+		}
+	}
+	// A leading capture can supply the slash. Check the expanded path again
+	// at request time, when the actual contents of the captures are known.
+	path := r.Replacement
+	if strings.HasPrefix(path, "$") && !strings.HasPrefix(path, "$$") {
+		path = "/" + path
+	}
+	if err := validatePath("regex.replacement", path); err != nil {
+		return err
+	}
+	r.re = re
+	return nil
 }
 
 // The gateway uses the DNS name for upstream TLS SNI and certificate validation.

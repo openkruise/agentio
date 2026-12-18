@@ -45,6 +45,17 @@ func TestParseRejectsInvalidRewrite(t *testing.T) {
 		`{"path":{"prefix":{"replacement":"/"}}}`,
 		`{"path":{"prefix":{"match":"/v1?","replacement":"/v2"}}}`,
 		`{"path":{"prefix":{"match":"/","replacement":"relative"}}}`,
+		`{"path":{"value":"/x","regex":{"pattern":"/a","replacement":"/b"}}}`,
+		`{"path":{"prefix":{"match":"/","replacement":"/b/"},"regex":{"pattern":"/a","replacement":"/b"}}}`,
+		`{"path":{"regex":{"replacement":"/x"}}}`,
+		`{"path":{"regex":{"pattern":"/a"}}}`,
+		`{"path":{"regex":{"pattern":"(","replacement":"/x"}}}`,
+		`{"path":{"regex":{"pattern":"/(.*)","replacement":"/$2"}}}`,
+		`{"path":{"regex":{"pattern":"/(.*)","replacement":"/$1suffix"}}}`,
+		`{"path":{"regex":{"pattern":"/(?P<id>.*)","replacement":"/${typo}"}}}`,
+		`{"path":{"regex":{"pattern":"/(.*)","replacement":"/${1"}}}`,
+		`{"path":{"regex":{"pattern":"/(.*)","replacement":"relative/$1"}}}`,
+		`{"path":{"regex":{"pattern":"/(.*)","replacement":"/$1?query=1"}}}`,
 	} {
 		if _, err := parse(json.RawMessage(raw)); err == nil {
 			t.Errorf("accepted invalid config %s", raw)

@@ -65,6 +65,32 @@ func TestRewriteRequestHeaders(t *testing.T) {
 			"strip prefix", `{"path":{"prefix":{"match":"/openai/","replacement":"/"}}}`,
 			"/openai/v1/responses", "", "/v1/responses",
 		},
+		{
+			"model gateway numbered captures",
+			`{"authority":"llm.example","path":{"regex":{
+				"pattern":"^/openai/deployments/([^/]+)/(.*)$","replacement":"/models/$1/v1/$2"
+			}}}`,
+			"/openai/deployments/gpt-4o/chat/completions?x=a%2Fb&x=+",
+			"llm.example", "/models/gpt-4o/v1/chat/completions?x=a%2Fb&x=+",
+		},
+		{
+			"MCP gateway named captures",
+			`{"path":{"regex":{
+				"pattern":"/tenants/(?P<tenant>[^/]+)/mcp/(?P<service>[^/]+)",
+				"replacement":"/services/${service}/tenants/$tenant/mcp"
+			}}}`,
+			"/tenants/a%2Fb/mcp/github?", "", "/services/github/tenants/a%2Fb/mcp?",
+		},
+		{
+			"full alternative and literal dollar",
+			`{"path":{"regex":{"pattern":"/v1|/v1/chat","replacement":"$0/$$"}}}`,
+			"/v1/chat", "", "/v1/chat/$",
+		},
+		{
+			"capture supplies leading slash",
+			`{"path":{"regex":{"pattern":"/api(/.*)","replacement":"${1}beta"}}}`,
+			"/api/v1", "", "/v1beta",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := enginetest.NewSingleFilter(
@@ -109,6 +135,27 @@ func TestRewriteRejectsTunnelAndPrefixMismatch(t *testing.T) {
 		v.RequireBlocked(t, 403)
 		if len(v.RequestHeaderOps) != 0 {
 			t.Fatalf("partial rewrite on rejection: %v", v.Raw)
+		}
+	}
+}
+
+func TestRegexRewriteRejectsPartialMatchAndInvalidResult(t *testing.T) {
+	h := enginetest.NewSingleFilter(t, enginetest.SingleFilter{
+		Definition: rewrite.Definition(),
+		Payload:    `{"authority":"gateway.example","path":{"regex":{"pattern":"/v1(/?[^/]+)","replacement":"$1"}}}`,
+	})
+	for _, tc := range []struct {
+		path    string
+		details string
+	}{
+		{"/prefix/v1/chat", "agentio_rewrite_regex_mismatch"},
+		{"/v1/chat/extra", "agentio_rewrite_regex_mismatch"},
+		{"/v1chat", "agentio_rewrite_invalid_path"},
+	} {
+		v := h.Run(t, enginetest.NewRequest("POST", "api.example", tc.path).Workload("default", "agent", nil))
+		v.RequireBlocked(t, 403)
+		if v.ImmediateDetails != tc.details || len(v.RequestHeaderOps) != 0 {
+			t.Fatalf("%s: unexpected rejection: %v", tc.path, v.Raw)
 		}
 	}
 }

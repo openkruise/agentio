@@ -88,12 +88,33 @@ This maps `/v1/responses` to `/openai/v1/responses`.
 {"authority":"llm.example.com:8443","path":{"prefix":{"match":"/","replacement":"/openai/"}}}
 ```
 
-Either field can be used alone. The native gateway uses the DNS name in
+To reorder path segments, use a regular expression. This maps
+`/tenants/acme/mcp/github` to `/services/github/tenants/acme/mcp`.
+
+```json
+{
+  "authority": "mcp.example.com",
+  "path": {
+    "regex": {
+      "pattern": "/tenants/(?P<tenant>[^/]+)/mcp/(?P<service>[^/]+)",
+      "replacement": "/services/${service}/tenants/${tenant}/mcp"
+    }
+  }
+}
+```
+
+EPE compiles the pattern and checks capture references when loading the
+configuration. The pattern must match the entire original path, even without
+anchors. The replacement uses Go regexp syntax (`$1`, `$name`, `${name}`
+and `$$` for a literal dollar). Use `${1}` before a literal suffix.
+
+Set `authority`, `path`, or both. The native gateway uses the DNS name in
 `authority` for upstream TLS identity. A host or port change discards the
-endpoint selected for the original destination. The path operation preserves
-the raw query and replaces either the entire path or one case-sensitive
-leading prefix. A prefix mismatch or a CONNECT request returns 403 without
-applying either change.
+endpoint selected for the original destination. Set exactly one of
+`path.value`, `path.prefix` or `path.regex` when rewriting the path.
+Each operation preserves the raw query. A case-sensitive prefix mismatch,
+a regex mismatch, an invalid expanded path or a CONNECT request returns
+403 without applying either change.
 
 ## Code layout
 

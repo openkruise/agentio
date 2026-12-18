@@ -37,8 +37,8 @@ func New(rule filter.RuleConfig[Config]) filter.Filter {
 	return &Filter{cfg: rule.Cfg}
 }
 
-// OnRequestHeaders computes both mutations from the original request. A prefix
-// mismatch must not forward credentials with only the authority rewritten.
+// OnRequestHeaders computes both mutations from the original request. A failed
+// path rewrite must not forward credentials with only the authority rewritten.
 func (f *Filter) OnRequestHeaders(_ context.Context, st *filter.Stream) (filter.Action, error) {
 	req := &st.Request
 	if strings.EqualFold(req.Method, http.MethodConnect) {
@@ -50,15 +50,30 @@ func (f *Filter) OnRequestHeaders(_ context.Context, st *filter.Stream) (filter.
 	var path string
 	if p := f.cfg.Path; p != nil {
 		replacement, tail := p.Value, ""
-		if prefix := p.Prefix; prefix != nil {
+		switch {
+		case p.Prefix != nil:
 			var ok bool
-			tail, ok = strings.CutPrefix(req.Path, prefix.Match)
+			tail, ok = strings.CutPrefix(req.Path, p.Prefix.Match)
 			if !ok {
 				return filter.Stop(
 					filter.Reply{Status: http.StatusForbidden, Details: "agentio_rewrite_prefix_mismatch"},
 				), nil
 			}
-			replacement = prefix.Replacement
+			replacement = p.Prefix.Replacement
+		case p.Regex != nil:
+			r := p.Regex
+			match := r.re.FindStringSubmatchIndex(req.Path)
+			if match == nil || match[0] != 0 || match[1] != len(req.Path) {
+				return filter.Stop(
+					filter.Reply{Status: http.StatusForbidden, Details: "agentio_rewrite_regex_mismatch"},
+				), nil
+			}
+			replacement = string(r.re.ExpandString(nil, r.Replacement, req.Path, match))
+			if err := validatePath("regex.replacement", replacement); err != nil {
+				return filter.Stop(
+					filter.Reply{Status: http.StatusForbidden, Details: "agentio_rewrite_invalid_path"},
+				), nil
+			}
 		}
 		// RawQuery preserves escaping and duplicate keys. Only :path can
 		// distinguish an empty query from an absent query.
