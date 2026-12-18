@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"net/netip"
 
-	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/pkg/dns"
 )
@@ -46,7 +45,8 @@ func validateProxyOrigin(req *httpreq.HTTPRequest) error {
 func resolveDNS(
 	ctx context.Context,
 	client *dns.Client,
-	stream *filter.Stream,
+	host string,
+	port int32,
 ) ([]netip.Addr, error) {
 	if client == nil {
 		return nil, fmt.Errorf("DNS client is required")
@@ -54,21 +54,17 @@ func resolveDNS(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if stream == nil {
-		return nil, fmt.Errorf("request stream is required")
+	if port <= 0 || port > 65535 {
+		return nil, fmt.Errorf("invalid request port: %d", port)
 	}
-	request := stream.Request
-	if request.Port <= 0 || request.Port > 65535 {
-		return nil, fmt.Errorf("invalid request port: %d", request.Port)
-	}
-	ip, err := netip.ParseAddr(request.Host)
+	ip, err := netip.ParseAddr(host)
 	if err == nil {
 		ip = ip.Unmap()
 		if ip.Zone() != "" {
 			return nil, fmt.Errorf("scoped upstream address is not supported")
 		}
 	} else {
-		result, err := client.Resolve(ctx, request.Host, dns.IPv4Only)
+		result, err := client.Resolve(ctx, host, dns.IPv4Only)
 		if err != nil {
 			return nil, err
 		}

@@ -110,7 +110,7 @@ func selectRandomCandidate(candidates []netip.AddrPort) netip.AddrPort {
 	return selected
 }
 
-// Explicit routes and an original destination found in DNS are fixed targets:
+// Pinned addresses and an original destination found in DNS are fixed targets:
 // expose only that candidate so denial cannot fall back to another address.
 func resolveCandidates(
 	ctx context.Context,
@@ -126,7 +126,14 @@ func resolveCandidates(
 		}
 		return []netip.AddrPort{*stream.Upstream.Address}, nil
 	}
-	addresses, err := resolveDNS(ctx, client, stream)
+	host, port := stream.Request.Host, stream.Request.Port
+	original := stream.Request.OriginalDestination
+	if d := stream.Destination; d != nil {
+		host, port = d.Host, int32(d.Port)
+		// The original endpoint belongs to the incoming request, not this route.
+		original = netip.AddrPort{}
+	}
+	addresses, err := resolveDNS(ctx, client, host, port)
 	if err != nil {
 		stream.Info.RecordAuthorization(filter.AuthorizationDecision{
 			Action: "error",
@@ -134,13 +141,12 @@ func resolveCandidates(
 		})
 		return nil, fmt.Errorf("egressauthz: %w", err)
 	}
-	original := stream.Request.OriginalDestination
 	if original.IsValid() && slices.Contains(addresses, original.Addr().Unmap()) {
-		return []netip.AddrPort{netip.AddrPortFrom(original.Addr().Unmap(), uint16(stream.Request.Port))}, nil
+		return []netip.AddrPort{netip.AddrPortFrom(original.Addr().Unmap(), uint16(port))}, nil
 	}
 	candidates := make([]netip.AddrPort, 0, len(addresses))
 	for _, ip := range addresses {
-		candidates = append(candidates, netip.AddrPortFrom(ip, uint16(stream.Request.Port)))
+		candidates = append(candidates, netip.AddrPortFrom(ip, uint16(port)))
 	}
 	return candidates, nil
 }

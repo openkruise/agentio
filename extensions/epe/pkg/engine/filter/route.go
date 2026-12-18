@@ -27,11 +27,24 @@ type RouteMutation struct {
 	// Proxy is selected by policy. The proxy action stops further rule evaluation
 	// but preserves pending body checks.
 	Proxy *ProxySelection
-	// Upstream is nil when the upstream target is unchanged.
+	// Destination is the logical connection target selected before authorization.
+	Destination *RouteDestination
+	// Upstream pins a numeric address, including at a TCP policy checkpoint.
 	Upstream *UpstreamTarget
 	// ClearCache invalidates Envoy's route cache without replacing Upstream. Requests from multiple mutations
 	// are combined with OR. Setting Upstream does not imply ClearCache.
 	ClearCache bool
+}
+
+// RouteDestination is independent of the HTTP authority and TLS identity.
+type RouteDestination struct {
+	Host string
+	Port uint16
+}
+
+// HasTarget reports whether the route selects a direct destination.
+func (r *RouteMutation) HasTarget() bool {
+	return r != nil && (r.Destination != nil || r.Upstream != nil)
 }
 
 // ProxySelection records the selected proxy endpoint.
@@ -72,6 +85,10 @@ func (r *RouteMutation) equal(other *RouteMutation) bool {
 		return false
 	}
 	if (r.Proxy == nil) != (other.Proxy == nil) || (r.Proxy != nil && *r.Proxy != *other.Proxy) {
+		return false
+	}
+	if (r.Destination == nil) != (other.Destination == nil) ||
+		(r.Destination != nil && *r.Destination != *other.Destination) {
 		return false
 	}
 	if r.Upstream == nil || other.Upstream == nil {

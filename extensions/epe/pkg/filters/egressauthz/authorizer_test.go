@@ -145,3 +145,49 @@ func (f authorizerFunc) Authorize(
 ) ([]netip.AddrPort, error) {
 	return f(ctx, stream, candidates)
 }
+
+func TestRouteAuthorizesAllAddressesOfSelectedHost(t *testing.T) {
+	original := netip.MustParseAddrPort("192.0.2.1:443")
+	other := netip.MustParseAddrPort("192.0.2.2:8443")
+	client := dns.NewClient(nil, 0)
+	if err := client.SetRecord("gateway.internal", []netip.Addr{original.Addr(), other.Addr()}); err != nil {
+		t.Fatal(err)
+	}
+	aggregate := NewAggregate(client)
+	stream := &filter.Stream{
+		RequestContext: filter.RequestContext{Request: httpreq.HTTPRequest{
+			Host:                "origin.example",
+			Port:                443,
+			OriginalDestination: original,
+		}},
+		StreamRuntime: filter.StreamRuntime{Upstream: &filter.UpstreamTarget{Address: &original}},
+	}
+	view := stream.AuthorizationView(nil, &filter.RouteMutation{
+		Destination: &filter.RouteDestination{Host: "gateway.internal", Port: 8443},
+	})
+	for _, deny := range []bool{false, true} {
+		view.Policies.DestinationAuthorizer = authorizerFunc(
+			func(_ context.Context, st *filter.Stream, candidates []netip.AddrPort) ([]netip.AddrPort, error) {
+				want := []netip.AddrPort{netip.AddrPortFrom(original.Addr(), 8443), other}
+				if !slices.Equal(candidates, want) || st.Request.Host != "origin.example" {
+					t.Fatalf("host=%s candidates=%v, want original host and %v", st.Request.Host, candidates, want)
+				}
+				if deny {
+					return nil, nil
+				}
+				return candidates[1:], nil
+			},
+		)
+		target, reply, err := aggregate.Authorize(t.Context(), view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if deny {
+			if target != nil || reply == nil || reply.Status != 403 {
+				t.Fatalf("expected denial without fallback, got %v, %v", target, reply)
+			}
+		} else if reply != nil || target == nil || *target.Address != other {
+			t.Fatalf("expected %v, got %v, %v", other, target, reply)
+		}
+	}
+}

@@ -56,6 +56,8 @@ type Stream struct {
 type StreamRuntime struct {
 	// Proxy is the selected forward proxy supplied to destination authorization.
 	Proxy *ProxySelection
+	// Destination is selected by route, independently of Request.Host.
+	Destination *RouteDestination
 	// Upstream changes while routing, then authorization pins the final destination.
 	Upstream *UpstreamTarget
 	Response httpreq.HTTPResponse

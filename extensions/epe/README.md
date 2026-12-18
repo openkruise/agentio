@@ -69,11 +69,53 @@ Token remaining lifetime alone is not permission to cache.
 
 The filter accepts its own `Config` payload and has no dependency on the SecurityProfile API. The adapter projects `tokenTransformation.type: OAuth2` into this payload; the production chain uses the default credential service connection. [Configure OAuth credential isolation](../../docs/tasks/broker-oauth-credentials.md) shows the public operation branches and a lark-cli policy. The existing Identity device-service client supports device authorization, device-code polling, and refresh-token/resource reads; other grants receive `unsupported_grant_type` without calling a device RPC. The protocol layer can recognize other grants, but their execution requires a credential-service implementation that supports them.
 
+## Internal route filter
+
+Supply `route` and `rewrite` independently or together in `filter.Project`.
+Neither has a SecurityProfile mapping yet. `route` runs before credential
+handling and selects the connection destination. It leaves the HTTP authority,
+TLS identity, path and scheme unchanged.
+
+For a single MCP gateway, the `route` payload can specify one endpoint.
+
+```json
+{"destinations":[{"host":"mcp.internal","port":8443}]}
+```
+
+For a model gateway, use both filters to distribute requests across two
+backends that share one TLS identity. The keys below are filter names.
+
+```json
+{
+  "route": {
+    "destinations": [
+      {"host":"a.internal","port":8443,"weight":80},
+      {"host":"b.internal","port":9443,"weight":20}
+    ]
+  },
+  "rewrite": {
+    "authority":"llm.example.com",
+    "path":{"prefix":{"match":"/","replacement":"/openai/"}}
+  }
+}
+```
+
+Each destination requires an exact DNS name or IP literal in `host` and a
+`port` from 1 to 65535. Relative integer weights default to 1. A zero weight
+disables a destination. At least one weight must be positive. EPE picks a
+destination once per matched action at request headers. Later filters can
+read `Stream.Destination`. For a DNS name, destination authorization considers
+the selected host's IPv4 addresses and pins an allowed IP and port before
+body inspection. A denial or resolution failure never switches backends.
+
+A direct route takes precedence over the gateway's original endpoint and
+any authority rewrite for the connection address. Multiple matching routes
+must agree on the destination. A direct route conflicts with a forward
+`proxy` selection. CONNECT requests receive 403.
+
 ## Internal request rewrite filter
 
 The `rewrite` filter runs after credential handling and before proxy selection.
-Supply its payload under the `rewrite` key in `filter.Project`. SecurityProfile
-does not produce this payload yet.
 
 For an MCP service with a fixed gateway route, replace the entire path.
 
@@ -110,7 +152,8 @@ and `$$` for a literal dollar). Use `${1}` before a literal suffix.
 
 Set `authority`, `path`, or both. The native gateway uses the DNS name in
 `authority` for upstream TLS identity. A host or port change discards the
-endpoint selected for the original destination. Set exactly one of
+endpoint selected for the original destination and preserves an explicit
+`route` destination. Set exactly one of
 `path.value`, `path.prefix` or `path.regex` when rewriting the path.
 Each operation preserves the raw query. A case-sensitive prefix mismatch,
 a regex mismatch, an invalid expanded path or a CONNECT request returns
@@ -136,7 +179,7 @@ extensions/epe/
 │   │   └── attributes/      # Envoy attribute and filter-state extraction.
 │   ├── filters/             # Concrete filters implementing the contract:
 │   │   │                    # block, bypass, headermutation, mcpacl,
-│   │   │                    # tokentransform, oauth2, rewrite, proxy.
+│   │   │                    # route, tokentransform, oauth2, rewrite, proxy.
 │   │   └── tokentransform/
 │   │       └── signers/     # Per-provider request re-signing; aliyun implements the
 │   │                        # published ACS V3/ROA/RPC and OSS V4 signing specs.

@@ -43,6 +43,10 @@ func applyRouteMutation(
 	if route == nil || response.GetImmediateResponse() != nil {
 		return response
 	}
+	// Never send an unresolved policy destination to the gateway.
+	if route.Destination != nil && route.Upstream == nil {
+		return invalidRouteMutationDeny
+	}
 	if err := route.Validate(); err != nil {
 		return invalidRouteMutationDeny
 	}

@@ -34,6 +34,7 @@ func TestBuildFiltersOrderIsExplicit(t *testing.T) {
 		"mcpacl",
 		"headermutation",
 		"httpcallout",
+		"route",
 		"tokentransform",
 		"oauth2",
 		"rewrite",

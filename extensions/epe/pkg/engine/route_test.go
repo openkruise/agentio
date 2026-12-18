@@ -354,3 +354,17 @@ func TestRequestStreamViewPreservesGatewayTarget(t *testing.T) {
 		t.Fatal("mutated gateway target")
 	}
 }
+
+func TestRouteDestinationAndCheckpointPin(t *testing.T) {
+	d := &filter.RouteDestination{Host: "gateway.internal", Port: 8443}
+	first := filter.Mutation{Route: &filter.RouteMutation{Destination: d}}
+	pin := routeMutation("192.0.2.10:8443", false)
+	r, err := foldRoute([]filter.Mutation{first, pin})
+	if err != nil || r.Destination == d || *r.Destination != *d || *r.Upstream.Address != *pin.Route.Upstream.Address {
+		t.Fatalf("route lost destination or checkpoint pin: %v, %v", r, err)
+	}
+	proxy := filter.Mutation{Route: &filter.RouteMutation{Proxy: &filter.ProxySelection{}}}
+	if _, err := foldRoute([]filter.Mutation{first, proxy}); err == nil {
+		t.Fatal("a direct route and a forward proxy cannot both choose the connection")
+	}
+}

@@ -17,7 +17,9 @@ package route
 
 import (
 	"context"
-	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"strings"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 )
@@ -25,38 +27,38 @@ import (
 // FilterName identifies the explicit upstream routing filter.
 const FilterName = "route"
 
-// Filter emits the fixed upstream selected by its configuration.
+// Filter selects a connection destination without changing the HTTP request.
 type Filter struct {
 	filter.PassThrough
 	cfg Config
 }
 
-// New snapshots the rule config.
+// New borrows the immutable, projected destination table.
 func New(rule filter.RuleConfig[Config]) filter.Filter {
-	cfg := rule.Cfg
-	if cfg.Upstream != nil {
-		upstream := *cfg.Upstream
-		cfg.Upstream = &upstream
-		if upstream.Address != nil {
-			address := *upstream.Address
-			upstream.Address = &address
-		}
-	}
-	return &Filter{cfg: cfg}
+	return &Filter{cfg: rule.Cfg}
 }
 
-// OnRequestHeaders validates and emits the configured routing mutation.
-func (f *Filter) OnRequestHeaders(context.Context, *filter.Stream) (filter.Action, error) {
-	if err := f.cfg.Validate(); err != nil {
-		return filter.Action{}, fmt.Errorf("route config: %w", err)
+// OnRequestHeaders selects once. Destination authorization resolves the chosen
+// host and pins an allowed address before the gateway receives the route.
+func (f *Filter) OnRequestHeaders(_ context.Context, st *filter.Stream) (filter.Action, error) {
+	if strings.EqualFold(st.Request.Method, http.MethodConnect) {
+		return filter.Stop(
+			filter.Reply{Status: http.StatusForbidden, Details: "agentio_route_connect_unsupported"},
+		), nil
 	}
-	mutation := &filter.RouteMutation{}
-	if upstream := f.cfg.Upstream; upstream != nil {
-		value := *upstream.Address
-		mutation.Upstream = &filter.UpstreamTarget{Address: &value}
+	selected := f.cfg.destinations[0]
+	if len(f.cfg.destinations) > 1 {
+		selected = f.cfg.pick(rand.Uint64N(f.cfg.total))
+	}
+	mutation := &filter.RouteMutation{Destination: &selected.target}
+	if selected.address.IsValid() {
+		mutation.Upstream = &filter.UpstreamTarget{Address: &selected.address}
 	}
 	return filter.Continue(filter.Mutation{Route: mutation}), nil
 }
+
+// Definition registers the internal route payload and its header handler.
+func Definition() filter.Definition { return filter.Define(Descriptor(), parse) }
 
 // Descriptor declares a fail-closed filter for request routing changes.
 func Descriptor() filter.Descriptor[Config] {

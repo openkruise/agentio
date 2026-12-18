@@ -130,6 +130,10 @@ func TestRouteTranslationMergesWithoutAliasing(t *testing.T) {
 	if applyRouteMutation(original, invalid, filter.CallerContext{}).GetImmediateResponse() == nil {
 		t.Fatal("invalid target accepted")
 	}
+	unresolved := &filter.RouteMutation{Destination: &filter.RouteDestination{Host: "a.example", Port: 8443}}
+	if applyRouteMutation(original, unresolved, filter.CallerContext{}).GetImmediateResponse() == nil {
+		t.Fatal("unresolved route accepted")
+	}
 	blocked := immediateFromReply(filter.Reply{Status: 403})
 	if applyRouteMutation(blocked, upstreamRoute("192.0.2.10:443", true), filter.CallerContext{}) != blocked {
 		t.Fatal("blocked response modified")

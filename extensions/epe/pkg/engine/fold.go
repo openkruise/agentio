@@ -49,6 +49,16 @@ func foldRouteFrom(prior *filter.RouteMutation, muts []filter.Mutation) (*filter
 			selection := *m.Route.Proxy
 			result.Proxy = &selection
 		}
+		if d := m.Route.Destination; d != nil {
+			if result.Destination != nil && *result.Destination != *d {
+				return nil, fmt.Errorf("conflicting route destinations: %v and %v", *result.Destination, *d)
+			}
+			target := *d
+			result.Destination = &target
+		}
+		if result.Destination != nil && result.Proxy != nil {
+			return nil, fmt.Errorf("route and proxy cannot both select the connection destination")
+		}
 		if m.Route.Upstream == nil {
 			continue
 		}

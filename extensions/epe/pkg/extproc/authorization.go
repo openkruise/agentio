@@ -80,6 +80,7 @@ func (s *Server) authorize(
 	}
 	result := filter.RouteMutation{Upstream: target}
 	if route != nil {
+		result.Destination = route.Destination
 		result.ClearCache = route.ClearCache
 	}
 	return &result, nil
