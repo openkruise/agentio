@@ -121,7 +121,7 @@ func Run(shutdownCtx context.Context, options Options, opts ...Option) error {
 	}
 	if features.EnablePolicyStatus {
 		statusController, err := policystatus.New(plane.kubeClient, plane.registry, options.RootNamespace,
-			plane.validationRefs, resolver.Resolve, ctx.Done())
+			plane.validationRefs, ctx.Done())
 		if err != nil {
 			return err
 		}
