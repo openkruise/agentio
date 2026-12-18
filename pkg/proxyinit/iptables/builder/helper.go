@@ -132,6 +132,9 @@ func BuildCleanupFromState(tableState map[string]struct {
 					break
 				}
 			}
+			if strings.HasPrefix(chain, "AGENTIO_") {
+				continue // Flushing the chain also releases goto references.
+			}
 			rules = append(rules, Rule{
 				chain:  chain,
 				table:  table,
@@ -144,9 +147,11 @@ func BuildCleanupFromState(tableState map[string]struct {
 	}
 
 	for table, content := range tableState {
-		for _, chain := range content.Chains {
-			if strings.HasPrefix(chain, "AGENTIO_") {
-				output = append(output, []string{"-t", table, "-F", chain}, []string{"-t", table, "-X", chain})
+		for _, op := range []string{"-F", "-X"} {
+			for _, chain := range content.Chains {
+				if strings.HasPrefix(chain, "AGENTIO_") {
+					output = append(output, []string{"-t", table, op, chain})
+				}
 			}
 		}
 	}

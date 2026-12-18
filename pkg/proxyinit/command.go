@@ -153,6 +153,21 @@ func bindCmdlineFlags(cfg *config.Config, fs *pflag.FlagSet) {
 			"Only applies when all  outbound traffic (i.e. \"*\") is being redirected.",
 		&cfg.OutboundIPRangesExclude)
 
+	bind(
+		fs,
+		constants.IncludeOutboundCgroups,
+		"",
+		"Only intercept local output from classid:ID[,ID...] or path:SUBTREE[,SUBTREE...].",
+		&cfg.OutboundCgroupsInclude,
+	)
+	bind(
+		fs,
+		constants.ExcludeOutboundCgroups,
+		"",
+		"Exclude local output from classid:ID[,ID...] or path:SUBTREE[,SUBTREE...]. Exclusions take precedence.",
+		&cfg.OutboundCgroupsExclude,
+	)
+
 	bind(fs, constants.IncludeOutboundPorts, "q",
 		"Comma separated list of outbound ports to be explicitly included for redirection to Envoy.",
 		&cfg.OutboundPortsInclude)

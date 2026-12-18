@@ -16,6 +16,9 @@
 package nftables
 
 import (
+	"fmt"
+	"os"
+
 	"github.com/openkruise/agentio/pkg/proxyinit/config"
 	"github.com/openkruise/agentio/pkg/proxyinit/nftables/builder"
 	"github.com/openkruise/agentio/pkg/proxyinit/nftables/capture"
@@ -25,6 +28,13 @@ import (
 func ProgramNftables(cfg *config.Config) error {
 	if cfg.SkipRuleApply {
 		return nil
+	}
+	// nft resolves socket cgroupv2 paths relative to /sys/fs/cgroup, even on
+	// hybrid hosts where the v2 hierarchy is mounted elsewhere.
+	if !cfg.CleanupOnly && cfg.UsesCgroupPath() {
+		if _, err := os.Stat("/sys/fs/cgroup/cgroup.controllers"); err != nil {
+			return fmt.Errorf("native nftables path selectors require cgroup v2 at /sys/fs/cgroup: %w", err)
+		}
 	}
 	configurator, err := capture.NewNftablesConfigurator(cfg, nil)
 	if err != nil {

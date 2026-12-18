@@ -61,6 +61,19 @@ func NewIptablesRuleBuilder(cfg *config.Config) *IptablesRuleBuilder {
 	}
 }
 
+// MoveChainBody keeps callers of the original chain in place while giving its
+// existing rules a new entry point behind a dispatch chain.
+func (rb *IptablesRuleBuilder) MoveChainBody(table, from, to string) {
+	for _, rules := range [][]Rule{rb.rules.rulesv4, rb.rules.rulesv6} {
+		for i := range rules {
+			if rules[i].table == table && rules[i].chain == from {
+				rules[i].chain = to
+				rules[i].params[1] = to
+			}
+		}
+	}
+}
+
 func (rb *IptablesRuleBuilder) InsertRule(
 	chain string,
 	table string,
@@ -312,7 +325,7 @@ func (rb *IptablesRuleBuilder) buildRestore(rules []Rule) string {
 	}
 	// Also look for chains we jump to, even if we have no rules in them
 	for _, r := range rules {
-		if len(r.params) >= 2 && r.params[len(r.params)-2] == "-j" {
+		if len(r.params) >= 2 && (r.params[len(r.params)-2] == "-j" || r.params[len(r.params)-2] == "-g") {
 			jumpTarget := r.params[len(r.params)-1]
 			chainTable := fmt.Sprintf("%s:%s", jumpTarget, r.table)
 			// Create new chain if key: `chainTable` isn't present in map
