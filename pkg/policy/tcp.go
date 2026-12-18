@@ -26,6 +26,14 @@ import (
 
 // CompileTCPRules validates and normalizes the inline gateway destination chain.
 func CompileTCPRules(rules []agents.TCPRule) (*securityv1.TCPPolicy, error) {
+	result := tcpPolicyFromRules(rules)
+	if err := NormalizeTCPPolicy(result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func tcpPolicyFromRules(rules []agents.TCPRule) *securityv1.TCPPolicy {
 	result := &securityv1.TCPPolicy{}
 	for _, rule := range rules {
 		out := &securityv1.TCPRule{Name: rule.Name}
@@ -44,14 +52,15 @@ func CompileTCPRules(rules []agents.TCPRule) (*securityv1.TCPPolicy, error) {
 		}
 		result.Rules = append(result.Rules, out)
 	}
-	if err := NormalizeTCPPolicy(result); err != nil {
-		return nil, err
-	}
-	return result, nil
+	return result
 }
 
 // NormalizeTCPPolicy validates an unpublished policy and canonicalizes its CIDRs.
 func NormalizeTCPPolicy(value *securityv1.TCPPolicy) error {
+	return normalizeTCPPolicy(value, nil)
+}
+
+func normalizeTCPPolicy(value *securityv1.TCPPolicy, prefixes []netip.Prefix) error {
 	names := make(map[string]bool, len(value.GetRules()))
 	for _, rule := range value.GetRules() {
 		if rule.GetName() == "" || names[rule.GetName()] {
@@ -80,7 +89,12 @@ func NormalizeTCPPolicy(value *securityv1.TCPPolicy) error {
 				if prefix.Addr().Is4In6() {
 					return fmt.Errorf("tcpRules %q: IPv4-mapped address or CIDR is unsupported %q", rule.Name, raw)
 				}
-				match.Cidrs[i] = prefix.Masked().String()
+				prefix = prefix.Masked()
+				match.Cidrs[i] = prefix.String()
+				if prefixes != nil {
+					prefixes[0] = prefix
+					prefixes = prefixes[1:]
+				}
 			}
 			for _, port := range match.Ports {
 				if port < 1 || port > 65535 {
@@ -92,23 +106,73 @@ func NormalizeTCPPolicy(value *securityv1.TCPPolicy) error {
 	return nil
 }
 
-// MatchTCPRules evaluates already validated rules; callers concatenate profiles
-// before applying the default allow so an unmatched profile cannot end the chain.
+// TCPMatcher owns an immutable policy and its prefixes in rule and clause order.
+// Its zero value matches no rules.
+type TCPMatcher struct {
+	policy   *securityv1.TCPPolicy
+	prefixes []netip.Prefix
+}
+
+// CompileTCPMatcher prepares the supplied SecurityProfile rules for repeated lookups.
+func CompileTCPMatcher(rules []agents.TCPRule) (TCPMatcher, error) {
+	return NewTCPMatcher(tcpPolicyFromRules(rules))
+}
+
+// NewTCPMatcher takes ownership of tcp and normalizes it in place.
+// Callers must not modify tcp or its rules after this call.
+func NewTCPMatcher(tcp *securityv1.TCPPolicy) (TCPMatcher, error) {
+	var count int
+	for _, rule := range tcp.GetRules() {
+		for _, match := range rule.GetMatch() {
+			count += len(match.GetCidrs())
+		}
+	}
+	m := TCPMatcher{policy: tcp, prefixes: make([]netip.Prefix, count)}
+	if err := normalizeTCPPolicy(tcp, m.prefixes); err != nil {
+		return TCPMatcher{}, err
+	}
+	return m, nil
+}
+
+// TCPRuleCount returns the number of rules in the compiled policy.
+func (m TCPMatcher) TCPRuleCount() int {
+	return len(m.policy.GetRules())
+}
+
+// MatchTCP returns the first matching rule, or index -1 to continue to later profiles.
+func (m TCPMatcher) MatchTCP(target netip.AddrPort) (allowed bool, index int) {
+	return matchTCPRules(m.policy.GetRules(), m.prefixes, target)
+}
+
+// MatchTCPRules evaluates normalized rules once. Repeated lookups should reuse a TCPMatcher.
 func MatchTCPRules(rules []*securityv1.TCPRule, target netip.AddrPort) (allowed bool, index int) {
+	return matchTCPRules(rules, nil, target)
+}
+
+func matchTCPRules(rules []*securityv1.TCPRule, prefixes []netip.Prefix, target netip.AddrPort) (bool, int) {
+	addr := target.Addr().Unmap()
+	offset := 0
 	for i, rule := range rules {
 		for _, match := range rule.Match {
+			// Advance even when this clause is skipped by the port check.
+			start := offset
+			offset += len(match.Cidrs)
 			if len(match.Ports) > 0 && !slices.Contains(match.Ports, uint32(target.Port())) {
 				continue
 			}
-			addressMatches := len(match.Cidrs) == 0
-			for _, cidr := range match.Cidrs {
-				if netip.MustParsePrefix(cidr).Contains(target.Addr().Unmap()) {
-					addressMatches = true
-					break
-				}
-			}
-			if addressMatches {
+			if len(match.Cidrs) == 0 {
 				return rule.Action == securityv1.TCPAction_TCP_ACTION_ALLOW, i
+			}
+			for j, cidr := range match.Cidrs {
+				var prefix netip.Prefix
+				if prefixes != nil {
+					prefix = prefixes[start+j]
+				} else {
+					prefix = netip.MustParsePrefix(cidr)
+				}
+				if prefix.Contains(addr) {
+					return rule.Action == securityv1.TCPAction_TCP_ACTION_ALLOW, i
+				}
 			}
 		}
 	}

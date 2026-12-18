@@ -21,7 +21,6 @@ import (
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/egressauthz"
-	"github.com/openkruise/agentio/pkg/policy"
 )
 
 // tcpAuthorizer remembers the TCP checkpoints already reached by this request.
@@ -39,7 +38,7 @@ type tcpDecision struct {
 
 func matchTCPProfiles(profiles []*Profile, target netip.AddrPort) tcpDecision {
 	for _, profile := range profiles {
-		allow, index := policy.MatchTCPRules(profile.TCPPolicy.GetRules(), target)
+		allow, index := profile.MatchTCP(target)
 		if index >= 0 {
 			return tcpDecision{allow: allow, profile: profile, ruleIndex: index}
 		}

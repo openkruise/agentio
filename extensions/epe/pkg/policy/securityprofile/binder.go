@@ -146,7 +146,7 @@ func (b *binder) bind(profiles []*Profile, req *httpreq.HTTPRequest, workload in
 			}
 			ordinal++
 		}
-		if len(profile.TCPPolicy.GetRules()) > 0 {
+		if profile.TCPRuleCount() > 0 {
 			checkpoints = append(checkpoints, checkpoint{profileIndex: index, ordinal: ordinal})
 			ordinal++
 		}
