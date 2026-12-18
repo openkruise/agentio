@@ -125,6 +125,10 @@ extensions/epe/
 └── docker/                  # Runtime container image definition.
 ```
 
+EPE extracts its request from Envoy headers. The admin simulator parses a URL
+and user-supplied headers independently. Both use the HTTP matcher in
+[pkg/policy](../../pkg/policy) and the Aliyun signer in [pkg/aliyun/sign](../../pkg/aliyun/sign).
+
 ## Build and test
 
 From the Agentio repository root:

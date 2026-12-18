@@ -257,7 +257,8 @@ func ossV4CanonicalQuery(rawQuery string) string {
 	// OSS V4 treats "+" in the query as an encoded space and signs it as %20.
 	rawQuery = strings.ReplaceAll(rawQuery, "+", "%20")
 	type kv struct {
-		k, v     string
+		k        string
+		v        string
 		hasValue bool
 	}
 	var pairs []kv

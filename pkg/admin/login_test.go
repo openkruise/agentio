@@ -59,7 +59,11 @@ func TestMountedPasswordLogin(t *testing.T) {
 		handler.ServeHTTP(w, r)
 		return w
 	}
-	for _, path := range []string{"/api/session", "/api/schema/securityprofiles", "/api/diagnosis", "/api/config"} {
+	for _, path := range []string{
+		"/api/session", "/api/schema/securityprofiles", "/api/diagnosis", "/api/config", "/api/metrics", "/api/logs",
+		"/api/analyze?namespace=demo", "/api/readiness",
+		"/api/resources/workloads?namespace=demo", "/api/resources/sandboxes/demo?namespace=demo",
+	} {
 		if got := request("GET", path, "", nil).Code; got != 401 {
 			t.Fatalf("anonymous %s = %d", path, got)
 		}

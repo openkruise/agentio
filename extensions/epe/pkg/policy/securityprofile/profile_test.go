@@ -20,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
+	"github.com/openkruise/agentio/pkg/policy"
 
 	v1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 )
@@ -252,6 +253,18 @@ func TestCompileRuleMatch_AndMatches(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "last header and first query value in request order",
+			raw: v1alpha1.RuleMatch{
+				Domains:     []string{"api.example.test"},
+				Headers:     []v1alpha1.HeaderMatch{{Name: "X-Client", Value: "console"}},
+				QueryParams: []v1alpha1.QueryParamMatch{{Name: "view", Value: "summary"}},
+			},
+			req: reqInfo("api.example.test", "/", "GET", 443,
+				httpreq.Headers{"x-client": {"other", "console"}},
+				url.Values{"view": {"summary", "other"}}),
+			want: true,
+		},
+		{
 			name: "query param exact match",
 			raw: v1alpha1.RuleMatch{
 				Domains: []string{"*"},
@@ -344,13 +357,14 @@ func TestCompileRuleMatch_AndMatches(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.wantCompileError {
-				if _, err := compileRuleMatch(tc.raw); err == nil {
+				if _, err := policy.CompileHTTPMatch(tc.raw); err == nil {
 					t.Fatal("unsupported matcher accepted")
 				}
 				return
 			}
 			rm := mustCompileRuleMatch(t, tc.raw)
-			if got := rm.Matches(&tc.req); got != tc.want {
+			input := matchInput(&tc.req)
+			if got := rm.Matches(&input); got != tc.want {
 				t.Errorf("Matches() = %v, want %v", got, tc.want)
 			}
 		})
@@ -361,7 +375,7 @@ func TestCompileRuleMatch_AndMatches(t *testing.T) {
 // match clauses in a Rule are OR'd.
 func TestSecurityRule_MatchesRequest_OrsMatchClauses(t *testing.T) {
 	cr := Rule{
-		Matches: []Match{
+		Matches: policy.HTTPMatches{
 			mustCompileRuleMatch(t, v1alpha1.RuleMatch{Domains: []string{"a.com"}}),
 			mustCompileRuleMatch(t, v1alpha1.RuleMatch{Domains: []string{"b.com"}}),
 		},
@@ -403,8 +417,8 @@ func TestCompileRuleMatch_InvalidRegexIsRejected(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := compileRuleMatch(tc.raw); err == nil {
-				t.Fatalf("compileRuleMatch(%s regex) returned no error", tc.name)
+			if _, err := policy.CompileHTTPMatch(tc.raw); err == nil {
+				t.Fatalf("policy.CompileHTTPMatch(%s regex) returned no error", tc.name)
 			}
 		})
 	}
@@ -515,48 +529,20 @@ func TestCompileRuleMatch_ValidRegexAlwaysCarriesProgram(t *testing.T) {
 		Headers: httpreq.Headers{"x-k": {"v2"}},
 		Query:   url.Values{"q": []string{"abc"}},
 	}
-	if !m.Matches(&req) {
+	input := matchInput(&req)
+	if !m.Matches(&input) {
 		t.Error("a request satisfying every compiled regex did not match")
 	}
 }
 
 // mustCompileRuleMatch compiles a matcher that the test asserts is valid.
-func mustCompileRuleMatch(t testing.TB, raw v1alpha1.RuleMatch) Match {
+func mustCompileRuleMatch(t testing.TB, raw v1alpha1.RuleMatch) policy.HTTPMatch {
 	t.Helper()
-	m, err := compileRuleMatch(raw)
+	m, err := policy.CompileHTTPMatch(raw)
 	if err != nil {
-		t.Fatalf("compileRuleMatch(%+v): %v", raw, err)
+		t.Fatalf("policy.CompileHTTPMatch(%+v): %v", raw, err)
 	}
 	return m
-}
-
-// An un-defaulted path match type must behave as Prefix, mirroring the CRD's
-// +kubebuilder:default:=Prefix rather than never matching.
-func TestMatchPath_EmptyTypeDefaultsToPrefix(t *testing.T) {
-	rm := Match{Paths: []pathMatcher{{Value: "/api"}}} // Type left empty
-
-	if !rm.matchPath("/api/v1/things") {
-		t.Error("empty path match type should behave as Prefix and match /api/v1/things")
-	}
-	if !rm.matchPath("/api") {
-		t.Error("empty path match type should match the prefix itself")
-	}
-	if rm.matchPath("/other") {
-		t.Error("empty path match type must not match an unrelated path")
-	}
-}
-
-// The header/query counterpart already defaults to Exact; pin it so the two
-// stay deliberately different rather than accidentally so.
-func TestMatchValue_EmptyTypeDefaultsToExact(t *testing.T) {
-	sm := stringMatcher{Name: "x-k", Value: "exact-value"}
-
-	if !sm.matchValue("exact-value") {
-		t.Error("empty string match type should behave as Exact")
-	}
-	if sm.matchValue("exact-value-and-more") {
-		t.Error("empty string match type must not prefix-match")
-	}
 }
 
 func TestMatchingIndex(t *testing.T) {
@@ -589,7 +575,7 @@ func TestMatchingIndex(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cr := Rule{}
 			for _, d := range tc.domains {
-				cr.Matches = append(cr.Matches, Match{Domains: d})
+				cr.Matches = append(cr.Matches, policy.HTTPMatch{Domains: d})
 			}
 			got := cr.MatchingIndex(&httpreq.HTTPRequest{Host: tc.host})
 			if got != tc.wantIndex {

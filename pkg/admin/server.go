@@ -53,11 +53,16 @@ type Server struct {
 	metadata      metadata.Interface
 	schemas       schemaCatalog
 	inspections   *cache.Cache[string, *inspection]
+	inventories   *cache.Cache[string, *resourceInventory]
 	diagnosticURL func(context.Context) (string, error)
 	diagnostics   http.Client
 	rootNamespace string
 	contextName   string
 	namespace     string
+	epeName       string
+	metrics       metricsBackend
+	logs          logsBackend
+	logBackend    string
 }
 
 // NewServer connects the workbench to a Kubernetes cluster and its agentiod diagnostics endpoint.
@@ -84,7 +89,12 @@ func NewServer(
 	if err != nil {
 		return nil, err
 	}
+	inventories, err := cache.NewBuilder[string, *resourceInventory]().WithLRU(8).WithTTL(30 * time.Second).Build()
+	if err != nil {
+		return nil, err
+	}
 	return &Server{
+		inventories:   inventories,
 		inspections:   inspections,
 		client:        d,
 		metadata:      meta,
@@ -98,6 +108,7 @@ func NewServer(
 		rootNamespace: rootNamespace,
 		contextName:   contextName,
 		namespace:     namespace,
+		epeName:       "agentio-epe",
 	}, nil
 }
 
@@ -151,11 +162,27 @@ func (s *Server) handler(login *passwordLogin) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/session", serveAPI(func(*http.Request) (any, error) {
 		info := map[string]any{"context": s.contextName, "namespace": s.namespace, "resources": resourceTypes}
+		info["systemNamespace"] = s.rootNamespace
+		if s.metrics != nil || s.logs != nil {
+			info["metrics"] = s.metrics != nil
+			info["logs"] = s.logs != nil
+			info["logBackend"] = s.logBackend
+		}
 		if login != nil {
 			info["user"] = adminUser
 		}
 		return info, nil
 	}))
+	if s.metrics != nil {
+		mux.HandleFunc("GET /api/metrics", serveAPI(func(r *http.Request) (any, error) {
+			return s.metrics.sample(r.Context())
+		}))
+	}
+	if s.logs != nil {
+		mux.HandleFunc("GET /api/logs", serveAPI(func(r *http.Request) (any, error) {
+			return s.logs.recent(r.Context(), r.URL.Query().Get("replica"))
+		}))
+	}
 	mux.HandleFunc("GET /api/namespaces", serveAPI(func(r *http.Request) (any, error) {
 		return s.names(r.Context(), schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}, "")
 	}))
@@ -168,7 +195,11 @@ func (s *Server) handler(login *passwordLogin) http.Handler {
 	}))
 	mux.HandleFunc("GET /api/sandboxes", serveAPI(s.listSandboxes))
 	mux.HandleFunc("GET /api/sandboxes/{name}", serveAPI(s.inlineSource))
+	mux.HandleFunc("GET /api/resources/{resource}", serveAPI(s.browseResources))
+	mux.HandleFunc("GET /api/resources/{resource}/{name}", serveAPI(s.browseResources))
 	mux.HandleFunc("GET /api/diagnosis", serveAPI(s.diagnose))
+	mux.HandleFunc("GET /api/analyze", serveAPI(s.analyze))
+	mux.HandleFunc("GET /api/readiness", serveAPI(s.readiness))
 	mux.HandleFunc("POST /api/preview", serveAPI(s.previewPolicy))
 	mux.HandleFunc("POST /api/diagnosis", serveAPI(s.diagnose))
 	mux.HandleFunc("GET /api/config", serveAPI(func(r *http.Request) (any, error) {
@@ -329,7 +360,43 @@ func (s *Server) listPolicies(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.names(r.Context(), t.gvr(), ns)
+	if r.URL.Query().Get("view") != "summary" {
+		return s.names(r.Context(), t.gvr(), ns)
+	}
+	// The table needs controller conditions. Keep the picker metadata-only
+	// and avoid fetching every policy separately or returning its full spec.
+	client := s.client.Resource(t.gvr()).Namespace(ns)
+	rows := []map[string]any{}
+	err = visitResources(r.Context(), client, 500, func(obj *unstructured.Unstructured) error {
+		row := policyView(obj)
+		spec, _ := row["spec"].(map[string]any)
+		row["priority"] = spec["priority"]
+		delete(row, "spec")
+		rows = append(rows, row)
+		return nil
+	})
+	return rows, err
+}
+
+func visitResources(
+	ctx context.Context, client dynamic.ResourceInterface, limit int64, visit func(*unstructured.Unstructured) error,
+) error {
+	opts := metav1.ListOptions{Limit: limit}
+	for {
+		page, err := client.List(ctx, opts)
+		if err != nil {
+			return err
+		}
+		for i := range page.Items {
+			if err := visit(&page.Items[i]); err != nil {
+				return err
+			}
+		}
+		opts.Continue = page.GetContinue()
+		if opts.Continue == "" {
+			return nil
+		}
+	}
 }
 
 func (s *Server) getPolicy(r *http.Request) (any, error) {
@@ -348,6 +415,35 @@ func (s *Server) getPolicy(r *http.Request) (any, error) {
 	obj, err := s.client.Resource(t.gvr()).Namespace(ns).Get(r.Context(), name, metav1.GetOptions{})
 	if err != nil {
 		return nil, err
+	}
+	if r.URL.Query().Get("view") == "coverage" {
+		spec, _ := obj.Object["spec"].(map[string]any)
+		attachment, issues := s.draftAttachment(t, metav1.ObjectMeta{Name: name, Namespace: ns},
+			map[string]any{"selector": spec["selector"]}, false)
+		if len(issues) != 0 {
+			return nil, issues.ToAggregate()
+		}
+		if attachment.Target.Global {
+			ns = ""
+		}
+		selector, err := metav1.LabelSelectorAsSelector(&attachment.Target.Selector)
+		if err != nil {
+			return nil, err
+		}
+		pods := s.metadata.Resource(schema.GroupVersionResource{Version: "v1", Resource: "pods"}).Namespace(ns)
+		opts := metav1.ListOptions{LabelSelector: selector.String(), Limit: 500}
+		count := 0
+		for {
+			page, err := pods.List(r.Context(), opts)
+			if err != nil {
+				return nil, err
+			}
+			count += len(page.Items)
+			opts.Continue = page.GetContinue()
+			if opts.Continue == "" {
+				return count, nil
+			}
+		}
 	}
 	return policyView(obj), nil
 }

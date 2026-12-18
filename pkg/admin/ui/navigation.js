@@ -1,41 +1,50 @@
 import { h, t } from './common.js'
 
-export const pages = ['diagnosis', 'policies', 'preview', 'config']
-const compact = matchMedia('(max-width: 840px)')
+const resourcePages = ['workloads', 'sandboxes', 'policies']
+export const pages = [...resourcePages, 'diagnosis', 'analyze', 'preview', 'config']
+const compact = matchMedia('(max-width: 1230px)')
+const useMenu = () => compact.matches
 
 function fit(menu) {
-  menu.classList.toggle('compact-nav', compact.matches)
-  menu.open = !compact.matches
+  menu.classList.toggle('compact-nav', useMenu())
+  menu.open = !useMenu()
+  menu.querySelector('.resource-menu').open = useMenu()
 }
 
 export function focusCurrentPage(container) {
-  container.querySelector(compact.matches ? 'summary' : '[aria-current="page"]').focus({ preventScroll: true })
+  const current = container.querySelector('[aria-current="page"]')
+  const trigger = useMenu() ? container.querySelector('summary') : current.closest('.resource-menu')?.querySelector('summary')
+  const target = trigger || current
+  target.focus({ preventScroll: true })
 }
 
 export function pageNavigation(active, hrefFor, changePage) {
+  const link = key => h('a', {
+    href: hrefFor(key), 'aria-current': active === key ? 'page' : null,
+    onclick: (event) => {
+      if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+      event.preventDefault()
+      changePage(key)
+    }
+  }, t(key))
+  const group = h('details', { class: 'resource-menu' },
+    h('summary', {}, t('resourceManagement')), h('div', {}, resourcePages.map(link)))
   const menu = h('details', { class: 'page-menu' },
     h('summary', {}, t(active)),
-    h('div', { class: 'page-links' }, pages.map((key) =>
-      h('a', {
-        href: hrefFor(key), 'aria-current': active === key ? 'page' : null,
-        onclick: (event) => {
-          if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-          event.preventDefault()
-          changePage(key)
-        }
-      }, t(key))
-    ))
-  )
+    h('div', { class: 'page-links' }, link('metrics'), group,
+      pages.filter(key => key !== 'metrics' && !resourcePages.includes(key)).map(link)))
   fit(menu)
   menu.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && compact.matches && menu.open) {
-      menu.open = false
-      focusCurrentPage(menu)
+    const popup = useMenu() ? menu : group
+    if (event.key === 'Escape' && popup.open) {
+      popup.open = false
+      popup.querySelector('summary').focus()
       event.preventDefault()
     }
   })
   menu.addEventListener('focusout', (event) => {
-    if (compact.matches && !menu.contains(event.relatedTarget)) menu.open = false
+    const popup = useMenu() ? menu : group
+    if (!popup.contains(event.relatedTarget)) popup.open = false
   })
   return h('nav', { class: 'page-nav', 'aria-label': t('workbench') }, menu)
 }
@@ -49,7 +58,6 @@ compact.addEventListener('change', () => {
 })
 
 document.addEventListener('pointerdown', ({ target }) => {
-  if (!compact.matches) return
-  const menu = document.querySelector('.page-menu[open]')
+  const menu = document.querySelector(useMenu() ? '.page-menu[open]' : '.resource-menu[open]')
   if (menu && !menu.contains(target)) menu.open = false
 })

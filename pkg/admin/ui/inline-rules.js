@@ -32,11 +32,11 @@ function actionText(actions) {
     .join(' · ')
 }
 
-export function inlineRulesPanel(name, profiles, trace, expanded, render) {
+export function inlineRulesPanel(profiles, trace, expanded, render) {
   const rows = profiles.flatMap(({ policy, index }) =>
     (policy.body?.rules || []).map((rule, position) => {
       const id = index + '-' + position
-      const hit = trace?.steps.some(
+      const hit = trace?.steps.find(
         (s) =>
           s.policy === index &&
           s.rule === rule.name &&
@@ -52,20 +52,20 @@ export function inlineRulesPanel(name, profiles, trace, expanded, render) {
       }
       return h(
         'tbody',
-        { class: hit ? 'inline-hit' : '' },
+        { class: hit ? 'inline-hit outcome-' + hit.outcome : '' },
         h(
           'tr',
           { class: 'inline-summary', onclick: toggle },
           h(
             'th',
             { scope: 'row' },
-            btn([rule.name, hit && pill(t('inlineHit'))], null, {
+            btn([rule.name, hit && pill(hit.outcome === 'matched' ? t('inlineHit') : t('state_' + hit.outcome))], null, {
               id: 'inline-' + id,
               'aria-expanded': String(open)
             })
           ),
-          h('td', {}, rule.match.map(matchText).join(' ' + t('inlineOr') + ' ')),
-          h('td', {}, actionText(rule.actions)),
+          h('td', { 'data-label': t('field_match') }, rule.match.map(matchText).join(' ' + t('inlineOr') + ' ')),
+          h('td', { 'data-label': t('field_actions') }, actionText(rule.actions)),
           h('td', { 'aria-hidden': 'true' }, open ? '⌄' : '›')
         ),
         open && h('tr', {}, h('td', { colspan: '4', class: 'inline-yaml' }, code(rule, undefined, 'YAML')))
@@ -78,12 +78,12 @@ export function inlineRulesPanel(name, profiles, trace, expanded, render) {
   )
   return h(
     'section',
-    { class: 'inline-inspector stack' },
+    { class: 'inline-inspector' },
     h(
       'div',
-      { class: 'heading-row' },
-      h('h2', {}, t('inlineRules', { name })),
-      pill(t('inlineCount', { n: rows.length }))
+      { class: 'card-body heading-row' },
+      h('h3', {}, t('inlineRules')),
+      h('span', { class: 'count' }, t('inlineCount', { n: rows.length }))
     ),
     rows.length
       ? h(
@@ -101,7 +101,7 @@ export function inlineRulesPanel(name, profiles, trace, expanded, render) {
           ),
           rows
         )
-      : note(t(connection.length ? 'inlineNoHttp' : 'noInline')),
+      : h('p', { class: 'card-body note' }, t(connection.length ? 'inlineNoHttp' : 'noInline')),
     connection.length > 0 && details(t('inlineConnection'), code(connection, undefined, 'YAML'))
   )
 }

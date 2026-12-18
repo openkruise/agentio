@@ -33,5 +33,58 @@ subjects:
   - kind: ServiceAccount
     name: agentio-admin
     namespace: {{ (include "agentio.namespace" .) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agentio-admin-services
+  namespace: {{ (include "agentio.namespace" .) }}
+rules:
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agentio-admin-services
+  namespace: {{ (include "agentio.namespace" .) }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: agentio-admin-services
+subjects:
+  - kind: ServiceAccount
+    name: agentio-admin
+    namespace: {{ (include "agentio.namespace" .) }}
+{{- if and .Values.agentio.admin.logs (eq .Values.agentio.admin.logs.backend "podLogs") }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agentio-admin-logs
+  namespace: {{ (include "agentio.namespace" .) }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agentio-admin-logs
+  namespace: {{ (include "agentio.namespace" .) }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: agentio-admin-logs
+subjects:
+  - kind: ServiceAccount
+    name: agentio-admin
+    namespace: {{ (include "agentio.namespace" .) }}
+{{- end }}
 {{- end }}
 {{- end }}

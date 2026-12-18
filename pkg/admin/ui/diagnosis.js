@@ -1,21 +1,6 @@
-import {
-  api,
-  btn,
-  code,
-  details,
-  equal,
-  field,
-  formatPicker,
-  h,
-  input,
-  labelFor,
-  note,
-  notices,
-  pill,
-  pretty,
-  query,
-  t
-} from './common.js'
+import { api, btn, details, equal, field, h, input, labelFor, note, notices, pill, query, select, t } from './common.js'
+import { ruleSource } from './source.js'
+import { importRequest } from './request.js'
 import { inlineRulesPanel } from './inline-rules.js'
 import { picker } from './picker.js'
 
@@ -35,7 +20,7 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
     sandboxChoices,
     lookupName = ''
   let selected = 0,
-    ruleName = '',
+    selectedStep,
     fieldName = '',
     sourceView = 'publishedSource',
     live,
@@ -46,11 +31,13 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
     destination = '',
     advanced = false,
     inputsChanged = false,
-    lastRequest = '',
+    lastRun,
+    previousRun,
     simulationError,
     invalidURL = false
   const headerRows = []
   const changed = () => {
+    document.getElementById('request-options')?.replaceChildren(requestOptions())
     if (simulationError && report?.inspectionID) {
       simulationError = undefined
       document.getElementById('simulation-error')?.replaceChildren()
@@ -61,23 +48,25 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
     }
   }
 
-  function choosePolicy(i, rule = '') {
+  function choosePolicy(i, step) {
     selected = i
-    ruleName = rule
+    selectedStep = step
     fieldName = ''
     sourceView = 'publishedSource'
     live = liveError = undefined
     sourceVersion++
   }
-  function showSource(i, rule) {
-    choosePolicy(i, rule)
+  function showSource(i, step) {
+    choosePolicy(i, step)
     render()
-    document.getElementById('rule-source').focus({ preventScroll: true })
-    document.querySelector('#rule-source .card-head').scrollIntoView({ block: 'nearest' })
+    const card = document.getElementById('rule-source')
+    card.focus({ preventScroll: true })
+    card.scrollIntoView({ block: 'start' })
   }
   async function list(refresh = false) {
     const ticket = ++version
     report = error = listError = missing = undefined
+    previousRun = lastRun = undefined
     names = []
     sandboxChoices = undefined
     busy = true
@@ -112,6 +101,7 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
     busy = true
     error = missing = simulationError = undefined
     if (!simulate) {
+      previousRun = lastRun = undefined
       inputsChanged = invalidURL = false
       evidenceOpen = false
       expandedRules.clear()
@@ -143,7 +133,8 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
       if (ticket !== version) return
       if (simulate) {
         report.trace = res.data.trace
-        lastRequest = body.method + ' ' + body.url
+        previousRun = lastRun
+        lastRun = { body, trace: report.trace }
         inputsChanged = false
       } else {
         report = res.data
@@ -161,7 +152,7 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
       const decisive =
         report.trace?.steps.find((s) => ['blocked', 'bypass', 'runtime'].includes(s.outcome)) ||
         report.trace?.steps.find((s) => s.outcome === 'matched')
-      choosePolicy(decisive?.policy ?? scopeSourceIndex(), decisive?.rule || '')
+      choosePolicy(decisive?.policy ?? scopeSourceIndex(), decisive)
     } catch (e) {
       if (ticket === version) {
         if (simulate) {
@@ -184,7 +175,6 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
     return session.resources.find((k) => k.kind === p.kind)
   }
   async function readLive() {
-    sourceView = 'liveSource'
     live = liveError = undefined
     const ticket = ++sourceVersion,
       p = report.policies[selected]
@@ -203,7 +193,7 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
           )
         ).data
       else if (p.kind === 'Sandbox') {
-        const params = query({ namespace: p.namespace, decode: !!ruleName })
+        const params = query({ namespace: p.namespace, decode: !!selectedStep?.rule })
         result = (await api('sandboxes/' + encodeURIComponent(p.name) + params)).data
       } else result = (await api('config')).data
       if (ticket === sourceVersion) live = result
@@ -214,148 +204,100 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
   }
 
   function sourceCard() {
-    const p = report?.policies[selected]
-    const sandboxIndex = report ? sandboxSourceIndex() : -1
-    const head = h('div', { class: 'card-head' }, h('h2', {}, t('source')))
-    if (!p)
-      return h('aside', { class: 'card', id: 'rule-source', tabindex: '-1' }, head, h('p', { class: 'empty' }, t('noSource')))
-    const isLive = sourceView === 'liveSource',
-      type = typeFor(p)
-    const publishedRule = p.body?.rules?.find((r) => r.name === ruleName)
-    let body = isLive ? (type ? live?.spec : live) : p.body
-    let annotationKey
-    if (isLive && p.kind === 'Sandbox' && live && ruleName) {
-      annotationKey = ['agents.kruise.io/security-profile', 'agents.kruise.io/security-rules'].find((k) =>
-        Object.hasOwn(live, k)
-      )
-      if (annotationKey) {
-        const decoded = live[annotationKey]
-        body = Array.isArray(decoded) ? { rules: decoded } : decoded
-      }
-    }
-    const idx = body?.rules?.findIndex((r) => r.name === ruleName) ?? -1
-    const target = idx >= 0 ? body.rules[idx] : body
-    if (target !== undefined && typeof target !== 'string') head.append(formatPicker(render))
-    const rulePath = annotationKey ? annotationKey + ' → rules[' + idx + ']' : 'spec.rules[' + idx + ']'
-    const loc =
-      isLive && ruleName && live && (type || annotationKey)
-        ? idx < 0
-          ? t('currentRuleMissing')
-          : t('sourceLocation') + ' · ' + rulePath
-        : ''
-    const ruleCompare =
-      isLive && live && type && p.uid && live.uid !== p.uid
-        ? t('replaced')
-        : isLive && idx >= 0 && publishedRule
-          ? t(equal(publishedRule, target) ? 'sameRule' : 'sourceDifference')
-          : ''
-    const segments = h(
-      'div',
-      { class: 'segments' },
-      ['publishedSource', 'liveSource'].map((k) =>
-        btn(
-          t(k),
-          () => {
-            if (k === 'liveSource') void readLive()
-            else {
-              sourceView = k
-              render()
-            }
-          },
-          { 'aria-pressed': String(sourceView === k) }
-        )
-      )
-    )
-    const pins = publishedRule
-      ? ['match', 'methods', 'paths', 'actions'].filter((k) => pretty(target)?.includes(JSON.stringify(k) + ':'))
-      : []
-    return h(
-      'aside',
-      { class: 'card', id: 'rule-source', tabindex: '-1' },
-      head,
-      h(
-        'div',
-        { class: 'card-body actions' },
-        segments,
-        sandboxIndex >= 0 &&
-          (selected !== sandboxIndex || ruleName) &&
-          btn(
-            t('viewSandboxSource'),
-            () => {
-              if (selected === sandboxIndex) {
-                ruleName = fieldName = ''
-                render()
-              } else showSource(sandboxIndex)
-            },
-            { class: 'compact' }
-          )
-      ),
-      h('div', { class: 'card-caption' }, [p.kind, p.namespace, p.name, ruleName].filter(Boolean).join(' / ')),
-      loc && h('div', { class: 'card-body' }, note(loc), ruleCompare && note(ruleCompare)),
-      ...notices(liveError),
-      target !== undefined
-        ? code(target, publishedRule ? fieldName : undefined)
-        : note(t(isLive ? 'listing' : 'missingSource')),
-      (type || pins.length > 0) &&
-        h(
-          'div',
-          { class: 'card-foot' },
-          pins.length > 0 &&
-            h(
-              'div',
-              { class: 'tokens' },
-              h('span', { class: 'subtle' }, t('fields')),
-              pins.map((k) =>
-                btn(
-                  labelFor('field', k),
-                  () => {
-                    fieldName = fieldName === k ? '' : k
-                    render()
-                  },
-                  { 'aria-pressed': String(fieldName === k) }
-                )
-              )
-            ),
-          type &&
-            btn(t('openPolicy') + ' ↗', () => openPolicy(type.resource, p.namespace || ns, p.name), {
-              class: 'compact'
-            })
-        )
-    )
+    const p = report.policies[selected]
+    const sandbox = sandboxSourceIndex()
+    const type = p && typeFor(p)
+    return ruleSource({
+      policy: p, step: selectedStep, view: sourceView, live, error: liveError, snapshot: report.snapshotVersion,
+      field: fieldName, render,
+      onView(key) {
+        fieldName = ''
+        sourceView = key
+        if (key !== 'publishedSource' && (!live || key === 'liveSource')) void readLive()
+        else render()
+      },
+      onField(key) {
+        fieldName = fieldName === key ? '' : key
+        render()
+        const mark = document.querySelector('#rule-source .mark')
+        if (mark) mark.scrollIntoView({ block: 'center' })
+      },
+      sandboxButton: sandbox >= 0 && (selected !== sandbox || selectedStep) &&
+        btn(t('viewSandboxSource'), () => showSource(sandbox), { class: 'compact' }),
+      open: type && (() => openPolicy(type.resource, p.namespace || ns, p.name))
+    })
+  }
+  function requestOptions() {
+    const n = headerRows.filter(row => row.name.trim() || row.value).length
+    const options = n ? [t('headerCount', { n })] : []
+    if (destination) options.push(t('destinationOverride', { destination }))
+    return options.length ? ' · ' + options.join(' · ') : ''
+  }
+  function describe(run, showRequest) {
+    const { body, trace } = run
+    const sandbox = report.sandboxes?.find(b => b.uid === body.sandboxUID)
+    const scope = sandbox ? scopeLabel(sandbox) : report.target ? t('workloadOnly') : report.name
+    const result = trace.status ? 'HTTP ' + trace.status : labelFor('state', trace.outcome)
+    const headers = Object.keys(body.headers).join(', ')
+    return h('div', { class: 'outcome-' + trace.outcome }, h('strong', {}, scope + ' · ' + result),
+      showRequest && h('code', {}, [body.method + ' ' + body.url, headers, body.destination].filter(Boolean).join(' · ')))
+  }
+  function comparison() {
+    if (!previousRun || equal(previousRun.body, lastRun.body)) return
+    const a = previousRun.trace.steps, b = lastRun.trace.steps
+    let index = 0
+    while (index < a.length && equal(a[index], b[index])) index++
+    const step = a[index] || b[index]
+    const label = step?.tcp ? t('tcpCheck') : step?.rule
+    const changedHeaders = !equal(previousRun.body.headers, lastRun.body.headers)
+    const changedRequest = ['method', 'url', 'destination'].some(key => previousRun.body[key] !== lastRun.body[key])
+    return h('div', { class: 'compare-runs fresh-only' },
+      h('h3', {}, t('runComparison')),
+      h('div', { class: 'run-pair' }, describe(previousRun, changedRequest || changedHeaders),
+        describe(lastRun, changedRequest || changedHeaders)),
+      changedHeaders && note(t('changedHeaders')),
+      step ? note(t('firstChange', { n: index + 1, rule: label || report.policies[step.policy].name })) :
+        note(t('samePath')))
   }
   function summary() {
     const trace = report?.trace
     if (!trace) return null
-    const decisive = trace.steps.find((s) => s.outcome === trace.outcome)
-    const outputs = {
-      blocked: ['blockedTitle', 'explainBlocked'],
-      bypass: ['bypassTitle', 'explainBypass'],
-      runtime: ['runtimeTitle', 'explainRuntime'],
-      noProfiles: ['noProfilesTitle', 'explainNoProfiles'],
-      destinationAuthorization: ['destinationTitle', 'explainDestination']
-    }
-    const keys = outputs[trace.outcome]
-    const title = keys ? t(keys[0]) : labelFor('state', trace.outcome)
-    const prose = keys ? t(keys[1], { rule: decisive?.rule || '—', status: trace.status }) : t('traceIncomplete')
+    const decisive = trace.steps.find(s => s.outcome === trace.outcome)
     const policy = decisive && report.policies[decisive.policy]
-    return h(
-      'div',
-      { class: 'trace-result', 'aria-live': 'polite' },
-      h('div', { class: 'result-label' },
-        h('strong', { class: 'fresh-only' }, t('traceResult')),
-        h('strong', { class: 'stale-only' }, t('previousResult')),
-        h('code', {}, lastRequest)
-      ),
-      h('div', { class: 'fresh-only' },
-        h('h3', {}, title),
-        h('p', {}, prose),
-        decisive?.rule && h('div', { class: 'meta' }, t('hitSource'),
-          h('code', {}, [policy.kind, policy.name, decisive.rule].join(' / ')))
-      ),
-      h('div', { class: 'stale-only' },
-        h('p', {}, [trace.status ? 'HTTP ' + trace.status : labelFor('state', trace.outcome), decisive?.rule].filter(Boolean).join(' · ')),
-        note(t('traceInputsChanged'))
-      )
+    const titles = {
+      blocked: 'state_blocked', bypass: 'state_bypass', runtime: 'runtimeTitle',
+      noProfiles: 'noProfilesTitle', destinationAuthorization: 'destinationTitle'
+    }
+    const title = titles[trace.outcome] ? t(titles[trace.outcome]) : labelFor('state', trace.outcome)
+    const rule = decisive?.tcp ? t('tcpCheck') : decisive?.rule
+    const alternatives = sandboxUID ? [{ uid: '', name: t('workloadOnly') }] : report.sandboxes || []
+    let comparisonUID = alternatives[0]?.uid
+    const { body } = lastRun
+    return h('section', { class: 'card simulation-result' },
+      h('div', { class: 'trace-result outcome-' + trace.outcome, 'aria-live': 'polite' },
+        h('div', { class: 'fresh-only' },
+          h('h3', {}, title, trace.status && ' · HTTP ' + trace.status,
+            rule && btn(rule + ' ↓', () => showSource(decisive.policy, decisive), { class: 'rule-link' })),
+          policy && h('div', { class: 'meta' }, [policy.kind, policy.name].join(' / ')),
+          decisive?.tcp && note(t('tcpHint')),
+          trace.outcome === 'runtime' && !decisive?.tcp && note(t('explainRuntime')),
+          trace.outcome === 'bypass' && note(t('explainBypass', { rule })),
+          trace.outcome === 'noProfiles' && note(t('explainNoProfiles')),
+          !titles[trace.outcome] && note(t('traceIncomplete'))),
+        h('div', { class: 'stale-only' },
+          h('strong', {}, t('previousResult') + ' · ' + (trace.status ? 'HTTP ' + trace.status : title)),
+          note(t('traceInputsChanged'))),
+        h('code', { class: 'request-summary' }, [body.method + ' ' + body.url,
+          Object.keys(body.headers).join(', '), body.destination].filter(Boolean).join(' · ')),
+        alternatives.length > 0 && h('div', { class: 'actions fresh-only compare-scope' },
+          btn(t('compareScope', { name: alternatives.length === 1 ? scopeLabel(alternatives[0]) : 'Sandbox' }), () => {
+            pickScope(comparisonUID)
+            void inspect(body.headers)
+          }, { class: 'compact', disabled: busy }),
+          alternatives.length > 1 && select(alternatives.map(b => [b.uid, scopeLabel(b)]),
+            comparisonUID, uid => { comparisonUID = uid }, { 'aria-label': t('scopeSelect') }))),
+      comparison(),
+      traces()
     )
   }
   function traces() {
@@ -363,8 +305,8 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
     const steps = report.trace.steps
     return h(
       'section',
-      { class: 'section trace-path fresh-only' },
-      h('div', { class: 'heading-row' }, h('h2', {}, t('trace')), h('span', { class: 'count' }, t('stepCount', { n: steps.length }))),
+      { class: 'trace-path fresh-only' },
+      h('div', { class: 'card-head' }, h('h2', {}, t('trace')), h('span', { class: 'count' }, t('stepCount', { n: steps.length }))),
       h(
         'ol',
         { class: 'rows' },
@@ -378,7 +320,7 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
                 h(
                   'span',
                   { class: 'row-main' },
-                  s.rule || report.policies[s.policy].name,
+                  s.tcp ? t('tcpCheck') : s.rule || report.policies[s.policy].name,
                   h(
                     'small',
                     {},
@@ -393,8 +335,8 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
                 ),
                 h('span', { class: s.outcome === report.trace.outcome ? 'pill decisive' : 'pill' }, labelFor('state', s.outcome))
               ],
-              () => showSource(s.policy, s.rule),
-              { class: 'row' + (selected === s.policy && ruleName === s.rule ? ' current' : '') }
+              () => showSource(s.policy, s),
+              { class: 'row' + (selectedStep === s ? ' current' : '') }
             )
           )
         )
@@ -413,13 +355,15 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
     return shared >= 0 ? shared : report.policies.findIndex((p) => p.kind !== 'Sandbox')
   }
   function pickScope(uid, push = true) {
+    if (uid === sandboxUID) return
     const focused = document.activeElement.closest('.scope-tabs')
     ++version
     busy = false
     expandedRules.clear()
     sandboxUID = uid
     delete report.trace
-    error = simulationError = undefined
+    error = undefined
+    if (report.inspectionID) simulationError = undefined
     inputsChanged = invalidURL = false
     choosePolicy(scopeSourceIndex())
     syncSelection(push)
@@ -444,15 +388,16 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
           )
         : picker('scope-picker', t('scopeSelect'), choices, sandboxUID, pickScope)
     const binding = bindings.find((b) => b.uid === sandboxUID)
-    const activeName = report.target ? binding && scopeLabel(binding) : report.name
     const profiles = report.policies.flatMap((policy, index) =>
       policy.kind === 'Sandbox' && (!report.target || policy.sandboxUID === sandboxUID) ? [{ policy, index }] : []
     )
     return h(
       'section',
-      { class: 'section stack sandbox-inspection' },
-      bindings.length > 0 && h('div', { class: 'heading-row' }, h('h2', {}, t('relatedSandboxes')), selector),
-      activeName && inlineRulesPanel(activeName, profiles, report.trace, expandedRules, render)
+      { class: 'card sandbox-inspection' },
+      h('div', { class: 'card-head' },
+        h('h2', {}, bindings.length ? t('relatedSandboxes') : 'Sandbox · ' + report.name),
+        bindings.length > 0 && selector),
+      (!report.target || binding) && inlineRulesPanel(profiles, report.trace, expandedRules, render)
     )
   }
 
@@ -466,7 +411,7 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
           h('small', {}, [p.kind, p.namespace].filter(Boolean).join(' / '))
         ),
         !p.available && pill(t('state_missingReference')),
-        h('span', { class: 'arrow' }, '↗')
+        h('span', { class: 'arrow', 'aria-hidden': 'true' }, '›')
       ],
       () => showSource(i),
       { class: 'row' + (selected === i ? ' current' : '') }
@@ -478,14 +423,14 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
     const evidence = details(
       t('evidence'),
       h(
-        'div',
-        { class: 'stack' },
-        ...[
+        'dl',
+        { class: 'publication-fields' },
+        [
           ['replica', report.replica],
           ['snapshot', report.snapshotVersion],
           ['workload', report.workloadUID],
           ...(report.uid ? [['Sandbox UID', report.uid]] : [])
-        ].map(([k, v]) => h('div', { class: 'meta' }, t(k), h('code', {}, v || '—')))
+        ].map(([k, v]) => [h('dt', {}, t(k)), h('dd', {}, h('code', {}, v || '—'))])
       ),
       evidenceOpen
     )
@@ -494,15 +439,16 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
     })
     return h(
       'section',
-      { class: 'section stack' },
-      h('h2', {}, t('attached')),
+      { class: 'card workload-policies' },
+      h('div', { class: 'card-head' }, h('h2', {}, t('attached')),
+        h('span', { class: 'count' }, t('itemCount', { n: entries.length }))),
       entries.length
         ? h(
             'ul',
             { class: 'rows' },
             entries.map(([p, i]) => h('li', {}, policyRow(p, i)))
           )
-        : note(t('noAttached')),
+        : h('p', { class: 'card-body note' }, t('noAttached')),
       evidence,
       report.failures?.length > 0 &&
         h(
@@ -592,7 +538,7 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
       }
     })
     const more = details(
-      t('advanced'),
+      [t('advanced'), h('span', { id: 'request-options' }, requestOptions())],
       h(
         'div',
         { class: 'stack' },
@@ -607,7 +553,13 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
             { placeholder: '192.0.2.1:443', disabled: busy }
           )
         ),
-        headerEditor()
+        headerEditor(),
+        btn(t('clearOptions'), () => {
+          destination = ''
+          headerRows.length = 0
+          changed()
+          render()
+        }, { class: 'compact', disabled: busy })
       ),
       advanced
     )
@@ -617,7 +569,7 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
     return h(
       'form',
       {
-        class: 'section stack', id: 'request-form', tabindex: '-1',
+        class: 'card', id: 'request-form', tabindex: '-1',
         onsubmit: (e) => {
           e.preventDefault()
           if (!report?.inspectionID || !url || busy) return
@@ -638,28 +590,42 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
           void inspect(headers)
         }
       },
-      h('h2', {}, t('request')),
-      h(
-        'div',
-        { class: 'form-grid' },
-        field(
-          t('method'),
-          input(
-            method,
-            (v) => {
-              method = v
-              changed()
-            },
-            { required: true, disabled: busy }
-          )
+      h('div', { class: 'card-head' }, h('h2', {}, t('request')),
+        btn(t('importCurl'), () => importRequest(request => {
+          method = request.method
+          url = request.url
+          destination = ''
+          headerRows.splice(0, headerRows.length, ...request.headers)
+          advanced = headerRows.length > 0
+          invalidURL = false
+          changed()
+          render()
+          document.querySelector('#request-form input[type=url]').focus()
+        }), { class: 'compact', disabled: busy })),
+      h('div', { class: 'card-body stack' },
+        h(
+          'div',
+          { class: 'form-grid' },
+          field(
+            t('method'),
+            input(
+              method,
+              (v) => {
+                method = v
+                changed()
+              },
+              { required: true, disabled: busy }
+            )
+          ),
+          h('label', { class: 'field' }, h('span', {}, t('url')), urlField, urlHint)
         ),
-        h('label', { class: 'field' }, h('span', {}, t('url')), urlField, urlHint)
+        more,
+        h('div', { id: 'simulation-error' }, ...notices(simulationError),
+          !report.inspectionID && btn(t('refreshSnapshot'), refresh, { disabled: busy }))
       ),
-      more,
-      h('div', { id: 'simulation-error' }, ...notices(simulationError)),
       h(
         'div',
-        { class: 'actions' },
+        { class: 'card-foot' },
         h(
           'span',
           { class: 'scope-label' },
@@ -682,10 +648,13 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
           h('span', { class: 'fresh-only' }, t('simulate')),
           h('span', { class: 'stale-only' }, t('simulateAgain')),
           ' →'
-        )
-      ),
-      note(t('scope'))
+        ),
+        note(t('scope'))
+      )
     )
+  }
+  function refresh() {
+    return report && !report.target && lookupName ? locateSandbox(lookupName) : list(true)
   }
   async function searchSandboxes() {
     if (sandboxChoices) {
@@ -716,6 +685,7 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
     name = ''
     busy = true
     error = missing = simulationError = report = undefined
+    previousRun = lastRun = undefined
     inputsChanged = invalidURL = false
     sandboxUID = null
     choosePolicy(0)
@@ -747,34 +717,46 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
     return h(
       'div',
       { id: 'diagnosis', class: inputsChanged ? 'inputs-changed' : '' },
-      h(
-        'div',
-        { class: 'toolbar' },
-        picker('sandbox-namespace', t('namespace'), session.namespaces, ns, (value) => {
-          ns = value
-          sandboxUID = null
-          lookupName = name = ''
-          syncSelection(true)
-          void list()
-        }),
-        picker('workload-name', t('workloadName'), names, name, (value) => {
-          name = value
-          lookupName = ''
-          sandboxUID = null
-          syncSelection(true)
-          void inspect()
-        }),
-        btn(
-          t('refresh'),
-          () => void (report && !report.target && lookupName ? locateSandbox(lookupName) : list(true)),
-          { disabled: busy }
+      h('div', { class: 'policy-header' },
+        h(
+          'div',
+          { class: 'object-heading' },
+          h('h1', {}, report?.name || name || lookupName || t('initial')),
+          report
+            ? h('div', { class: 'object-meta' },
+                h('span', {}, [report.target === 'workload' ? 'Pod' : 'Sandbox', ns].join(' · ')),
+                h('span', { class: 'publication-state' + (report.state === 'published' ? ' published' : '') }, labelFor('state', report.state)))
+            : !missing && !busy && note(t('initialBody'))
         ),
-        btn(t('findSandbox'), () => void searchSandboxes(), { disabled: busy })
+        h(
+          'div',
+          { class: 'toolbar' },
+          picker('sandbox-namespace', t('namespace'), session.namespaces, ns, (value) => {
+            ns = value
+            sandboxUID = null
+            lookupName = name = ''
+            syncSelection(true)
+            void list()
+          }),
+          picker('workload-name', t('workloadName'), names, name, (value) => {
+            name = value
+            lookupName = ''
+            sandboxUID = null
+            syncSelection(true)
+            void inspect()
+          }),
+          btn(
+            t('refresh'),
+            refresh,
+            { disabled: busy }
+          ),
+          btn(t('findSandbox'), () => void searchSandboxes(), { disabled: busy }),
+          sandboxChoices &&
+            (sandboxChoices.length
+              ? picker('find-sandbox', t('sandbox'), sandboxChoices, lookupName, (value) => void locateSandbox(value, true))
+              : note(t('noSandbox')))
+        )
       ),
-      sandboxChoices &&
-        (sandboxChoices.length
-          ? picker('find-sandbox', t('sandbox'), sandboxChoices, lookupName, (value) => void locateSandbox(value, true))
-          : note(t('noSandbox'))),
       ...notices(session.namespaceError),
       ...notices(listError),
       ...notices(error),
@@ -782,16 +764,6 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
       missing && h('p', { class: 'notice problem', role: 'alert' },
         t(missing, { name: missing === 'missingNamespace' ? ns : name })),
       !busy && !missing && !name && !lookupName && !report && !listError && note(t('noWorkloads')),
-      h(
-        'div',
-        { class: 'object-heading' },
-        h('h1', {}, report?.name || name || lookupName || t('initial')),
-        report
-          ? h('div', { class: 'object-meta' },
-              h('span', {}, [report.target === 'workload' ? 'Pod' : 'Sandbox', ns].join(' · ')),
-              h('span', { class: 'publication-state' + (report.state === 'published' ? ' published' : '') }, labelFor('state', report.state)))
-          : !missing && !busy && note(t('initialBody'))
-      ),
       report && h('nav', { class: 'section-jumps', 'aria-label': t('onThisPage') },
         h('a', { href: '#policy-scope' }, t('jumpPolicies')),
         h('a', { href: '#request-form' }, t('jumpRequest')),
@@ -802,12 +774,19 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
         { class: 'spread' },
         h('article', { class: 'reading', id: 'policy-scope', tabindex: '-1' }, publication(), bindingsPanel()),
         report &&
-          h('div', { class: 'reading diagnostic-detail' }, requestForm(), summary(), traces(), sourceCard())
+          h('div', { class: 'reading diagnostic-detail' }, requestForm(), summary(), sourceCard())
       )
     )
   }
   return {
     page,
+    fillRequest(verb, address) {
+      method = verb
+      url = address
+      destination = ''
+      headerRows.length = 0
+      advanced = invalidURL = false
+    },
     selection() {
       const params = { namespace: ns }
       if (name) {
@@ -822,7 +801,9 @@ export function diagnosis(session, render, openPolicy, loadNamespaces, syncSelec
       const workload = params.get('workload') || ''
       if (report?.target === 'workload' && namespace === ns && workload === name &&
           (scope === 'workload' || report.sandboxes?.some((binding) => binding.uid === scope))) {
-        pickScope(scope === 'workload' ? '' : scope, false)
+        const next = scope === 'workload' ? '' : scope
+        if (next === sandboxUID) render()
+        else pickScope(next, false)
         return
       }
       ns = namespace

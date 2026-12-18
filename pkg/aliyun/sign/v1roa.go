@@ -83,7 +83,10 @@ func validateV1ROARequest(req *RequestSnapshot, t Triplet) error {
 func computeV1ROASignatureRaw(req *RequestSnapshot, t Triplet) (string, error) {
 	// CanonicalizedHeaders: every "x-acs-*" header, lower-cased, sorted,
 	// joined as "name:value\n".
-	type kv struct{ k, v string }
+	type kv struct {
+		k string
+		v string
+	}
 	var acs []kv
 	for name, val := range req.Headers {
 		ln := strings.ToLower(name)

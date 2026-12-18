@@ -34,12 +34,32 @@ const (
 func signSLSV4(req *RequestSnapshot, t Triplet) (*ResignResult, error) {
 	signed := *req
 	signed.Headers = lowerHeaderKeys(req.Headers)
-	const tokenHeader = "x-acs-security-token"
 	signed.Headers["host"] = hostOf(&signed)
 	scope, region, err := slsV4Credential(signed.Headers)
 	if err != nil {
 		return nil, err
 	}
+	return signSLSRequest(&signed, t, scope, region)
+}
+
+// SLSV4 signs a new SLS request using the specified region and UTC instant.
+func SLSV4(req *RequestSnapshot, t Triplet, region string, at time.Time) (*ResignResult, error) {
+	signed := *req
+	signed.Headers = lowerHeaderKeys(req.Headers)
+	signed.Headers["host"] = hostOf(&signed)
+	date := at.UTC().Format("20060102T150405Z")
+	signed.Headers["x-log-date"] = date
+	result, err := signSLSRequest(&signed, t, date[:8]+"/"+region+"/sls/aliyun_v4_request", region)
+	if err != nil {
+		return nil, err
+	}
+	result.SetHeaders = append(result.SetHeaders, HeaderKV{Name: "x-log-date", Value: date})
+	return result, nil
+}
+
+func signSLSRequest(req *RequestSnapshot, t Triplet, scope, region string) (*ResignResult, error) {
+	const tokenHeader = "x-acs-security-token"
+	signed := *req
 	date := signed.Headers["x-log-date"]
 	digest := signed.Headers[slsV4PayloadHeader]
 	addDigest := digest == ""
@@ -48,7 +68,11 @@ func signSLSV4(req *RequestSnapshot, t Triplet) (*ResignResult, error) {
 	} else if sum, err := hex.DecodeString(digest); err != nil || len(sum) != sha256.Size {
 		return nil, errors.New("slsv4: invalid x-log-content-sha256")
 	}
-	signed.Headers[tokenHeader] = t.SecurityToken
+	if t.SecurityToken != "" {
+		signed.Headers[tokenHeader] = t.SecurityToken
+	} else {
+		delete(signed.Headers, tokenHeader)
+	}
 	signed.Headers[slsV4PayloadHeader] = digest
 	// SLS omits x-log-signaturemethod from the V4 canonical block even when sent.
 	delete(signed.Headers, "x-log-signaturemethod")
@@ -70,7 +94,10 @@ func signSLSV4(req *RequestSnapshot, t Triplet) (*ResignResult, error) {
 	signature := hex.EncodeToString(hmacSHA256(key, []byte(toSign)))
 	auth := slsV4Algorithm + " Credential=" + t.AccessKeyID + "/" + scope + ",Signature=" + signature
 	result := &ResignResult{
-		SetHeaders: []HeaderKV{{Name: "Authorization", Value: auth}, {Name: tokenHeader, Value: t.SecurityToken}},
+		SetHeaders: []HeaderKV{{Name: "Authorization", Value: auth}},
+	}
+	if t.SecurityToken != "" {
+		result.SetHeaders = append(result.SetHeaders, HeaderKV{Name: tokenHeader, Value: t.SecurityToken})
 	}
 	if addDigest {
 		result.SetHeaders = append(result.SetHeaders, HeaderKV{Name: slsV4PayloadHeader, Value: digest})

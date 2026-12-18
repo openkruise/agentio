@@ -1,4 +1,4 @@
-import { api, btn, code, formatPicker, h, labelFor, note, notices, pretty, query, t } from './common.js'
+import { api, btn, code, formatPicker, h, labelFor, note, notices, pretty, query, select, sourceTools, t } from './common.js'
 import { picker } from './picker.js'
 
 const conditionResults = {
@@ -42,13 +42,21 @@ function controllerStatus(policy, expanded) {
       )
     ))
   })
-  return h('section', { class: 'section controller-status', 'aria-labelledby': 'controller-title' },
-    h('div', { class: 'condition-heading' },
+  return h('section', { class: 'card controller-status', 'aria-labelledby': 'controller-title' },
+    h('div', { class: 'card-head' },
       h('h2', { id: 'controller-title' }, t('status')),
       h('span', { class: 'condition-generation' }, t('generation'), h('b', {}, policy.generation))
     ),
-    rows.length ? h('ul', { class: 'condition-list' }, rows) : note(t('pending'))
+    rows.length ? h('ul', { class: 'condition-list' }, rows) : h('p', { class: 'card-body note' }, t('pending'))
   )
+}
+
+function summaryState(row) {
+  const conditions = (row.conditions || []).filter(c => conditionResults[c.type])
+  const current = conditions.filter(c => c.observedGeneration === row.generation)
+  if (current.some(c => c.status === 'False')) return 'failed'
+  if (current.length && current.length === conditions.length && current.every(c => c.status === 'True')) return 'passed'
+  return 'waiting'
 }
 
 export function policyBrowser(session, render, loadNamespaces, copyDraft, syncSelection) {
@@ -57,6 +65,7 @@ export function policyBrowser(session, render, loadNamespaces, copyDraft, syncSe
   let type = defaultType
   let ns = session.namespace, name = '', names = [], object, schema
   let listError, readError, schemaError, busy = false, schemaBusy = false, version = 0, view = 'spec'
+  let table = false, rows = [], search = '', filter = '', offset = 0
 
   async function open() {
     const ticket = ++version
@@ -80,27 +89,40 @@ export function policyBrowser(session, render, loadNamespaces, copyDraft, syncSe
   async function list(refresh = false) {
     const ticket = ++version
     names = []
+    rows = []
+    offset = 0
+    if (refresh) {
+      schema = undefined
+      if (view === 'schema') void showSchema()
+    }
     object = readError = listError = undefined
     busy = true
     render()
     try {
       if (refresh && type.namespaced) await loadNamespaces()
       if (ticket !== version) return
-      const result = await api('policies/' + type.resource + query({ namespace: ns }))
+      const result = await api('policies/' + type.resource + query({ namespace: ns, ...(table && { view: 'summary' }) }))
       if (ticket !== version) return
-      names = result.data
-      if (!name) name = names[0] || ''
+      if (table) {
+        const order = ['failed', 'waiting', 'passed']
+        rows = result.data.map(row => ({ ...row, state: summaryState(row) }))
+        rows.sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state) || a.name.localeCompare(b.name))
+      } else {
+        names = result.data
+        if (!name) name = names[0] || ''
+      }
     } catch (e) {
       if (ticket === version) listError = e
     }
     if (ticket !== version) return
     busy = false
     syncSelection()
-    if (name) await open()
+    if (!table && name) await open()
     else render()
   }
 
   function chooseType(next) {
+    if (next !== type) search = filter = ''
     type = next
     schema = schemaError = undefined
     schemaBusy = false
@@ -130,6 +152,59 @@ export function policyBrowser(session, render, loadNamespaces, copyDraft, syncSe
     }
   }
 
+  function policyTable() {
+    const results = h('div', { class: 'table-results' })
+    const pageSize = 30
+    function draw(next = 0) {
+      offset = next
+      const term = search.trim().toLowerCase()
+      const visible = rows.filter(row => (!filter || row.state === filter) && row.name.includes(term))
+      const columns = [t('object'), t('kind'), t('namespace'), t('priority'), t('status'), t('estimatedCoverage')]
+      const body = visible.slice(offset, offset + pageSize).map(row => {
+        const coverage = btn(t('countPods'), async ({ currentTarget }) => {
+          currentTarget.disabled = true
+          currentTarget.textContent = t('listing')
+          try {
+            const result = await api('policies/' + type.resource + '/' + row.name + query({ namespace: ns, view: 'coverage' }))
+            row.count = result.data
+          } catch (e) {
+            row.error = e
+          }
+          if (results.isConnected) draw(offset)
+        }, { class: 'compact' })
+        const values = [
+          btn(row.name, () => {
+            name = row.name
+            table = false
+            syncSelection(true)
+            void list()
+          }, { class: 'rule-link' }),
+          type.kind, row.namespace || t('configAllNamespaces'), row.priority ?? '—',
+          h('span', { class: 'pill state-' + row.state }, t(row.state)),
+          row.count == null ? [coverage, ...notices(row.error)] : row.count + ' Pods'
+        ]
+        return h('tr', {}, values.map((v, i) => h('td', { 'data-label': columns[i] }, v)))
+      })
+      results.replaceChildren(visible.length ? h('table', { class: 'policy-table' },
+        h('thead', {}, h('tr', {}, columns.map(c => h('th', { scope: 'col' }, c)))), h('tbody', {}, body))
+        : note(t('noPolicy')))
+      if (visible.length > pageSize) results.append(h('div', { class: 'actions' },
+        btn('←', () => draw(offset - pageSize), { disabled: !offset, 'aria-label': t('previous') }),
+        h('span', {}, offset + 1 + '–' + Math.min(visible.length, offset + pageSize) + ' / ' + visible.length),
+        btn('→', () => draw(offset + pageSize), { disabled: offset + pageSize >= visible.length, 'aria-label': t('next') })))
+    }
+    draw(offset)
+    return h('section', { class: 'card policy-list' },
+      h('div', { class: 'card-head' }, h('h2', {}, type.kind),
+        !busy && !listError && h('span', { class: 'count' }, t('itemCount', { n: rows.length }))),
+      h('div', { class: 'card-body list-tools' },
+        h('input', { type: 'search', placeholder: t('object'), 'aria-label': t('object'), value: search,
+          oninput: e => { search = e.target.value; draw() } }),
+        select(['all', 'failed', 'waiting', 'passed'].map(key => [key === 'all' ? '' : key, t(key)]),
+          filter, value => { filter = value; draw() }, { 'aria-label': t('status') })),
+      ...notices(type.namespaced && session.namespaceError), ...notices(listError),
+      busy ? h('p', { class: 'card-body note' }, t('listing')) : !listError && results)
+  }
   function page() {
     const selector = h('div', { class: 'toolbar' },
       picker('policy-kind', t('kind'), session.resources.map((r) => [r.resource, r.kind]), type.resource, (id) => {
@@ -140,29 +215,43 @@ export function policyBrowser(session, render, loadNamespaces, copyDraft, syncSe
       }),
       type.namespaced && picker('policy-namespace', t('namespace'), session.namespaces, ns, (value) => {
         ns = value
+        search = filter = ''
         name = ''
         syncSelection(true)
         void list()
       }),
-      picker('policy-name', t('object'), names, name, (value) => {
+      !table && picker('policy-name', t('object'), names, name, (value) => {
         name = value
         syncSelection(true)
         void open()
       }),
-      btn(t('refresh'), () => void list(true), { disabled: busy }),
-      btn(t('copyDraft'), () => copyDraft(type.kind, object), { disabled: busy || !object })
+      btn(t('refresh'), () => void list(true), { disabled: busy || schemaBusy }),
+      !table && btn(t('copyDraft'), () => copyDraft(type.kind, object), { disabled: busy || !object }),
+      btn(t(table ? 'policyDetail' : 'policyList'), () => {
+        table = !table
+        view = 'spec'
+        syncSelection(true)
+        void list()
+      }, { class: 'view-toggle' })
     )
-    return [selector, h('div', { class: 'spread' },
+    const heading = h('div', { class: 'policy-header' },
+      h('div', { class: 'object-heading' },
+        h('h1', {}, object?.name || t('policies')),
+        object && h('div', { class: 'object-meta' },
+          h('span', {}, [type.kind, object.namespace].filter(Boolean).join(' · ')),
+          h('span', { class: 'pill' }, t('readOnly')))),
+      selector)
+    if (table) return [heading, policyTable()]
+    return [heading, h('div', { class: 'spread policy-spread' },
       h('article', { class: 'reading' },
-        h('div', {}, h('p', { class: 'eyebrow' }, t('readOnly')), h('h1', {}, object?.name || t('policies')),
-          object && h('p', { class: 'lede' }, [object.namespace, type.kind].filter(Boolean).join(' / '))),
         ...notices(type.namespaced && session.namespaceError), ...notices(listError || readError),
         busy && note(t('listing')),
         !busy && !object && !listError && !readError && note(t('noPolicy')),
         object && controllerStatus(object, expandedConditions)
       ),
-      h('aside', { class: 'card' },
-        h('div', { class: 'card-head' }, h('h2', {}, t('policySource')), view === 'spec' && object && formatPicker(render)),
+      h('aside', { class: 'card', id: 'policy-source' },
+        h('div', { class: 'card-head' }, h('h2', {}, t('policySource')), view === 'spec' && object &&
+          h('div', { class: 'actions' }, sourceTools('#policy-source'), formatPicker(render))),
         h('div', { class: 'card-body stack' },
           h('div', { class: 'segments' },
             btn(t('currentSpec'), () => { view = 'spec'; render() }, { 'aria-pressed': String(view === 'spec') }),
@@ -178,12 +267,13 @@ export function policyBrowser(session, render, loadNamespaces, copyDraft, syncSe
   return {
     page,
     selection() {
-      return { resource: type.resource, ...(type.namespaced && { namespace: ns }), ...(name && { name }) }
+      return { resource: type.resource, ...(type.namespaced && { namespace: ns }), ...(table ? { view: 'list' } : name && { name }) }
     },
     restore(params) {
       const resource = params.get('resource')
       const next = resource ? session.resources.find((r) => r.resource === resource) : defaultType
       chooseType(next || defaultType)
+      table = params.get('view') === 'list'
       ns = params.get('namespace') || session.namespace
       name = next ? params.get('name') || '' : ''
       if (!next) {

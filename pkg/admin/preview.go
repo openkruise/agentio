@@ -68,13 +68,16 @@ type draftReport struct {
 	Coverage *draftCoverage `json:"coverage,omitempty"`
 }
 type draftCoverage struct {
-	Existing bool       `json:"existing"`
-	Before   string     `json:"before"`
-	After    string     `json:"after"`
-	Pods     []draftPod `json:"pods"`
-	Added    int        `json:"added"`
-	Removed  int        `json:"removed"`
-	Retained int        `json:"retained"`
+	Existing     bool       `json:"existing"`
+	Namespace    string     `json:"namespace,omitempty"`
+	BeforeGlobal bool       `json:"beforeGlobal"`
+	AfterGlobal  bool       `json:"afterGlobal"`
+	Before       string     `json:"before"`
+	After        string     `json:"after"`
+	Pods         []draftPod `json:"pods"`
+	Added        int        `json:"added"`
+	Removed      int        `json:"removed"`
+	Retained     int        `json:"retained"`
 }
 type draftPod struct {
 	Namespace string            `json:"namespace"`
@@ -339,7 +342,12 @@ func (s *Server) estimateCoverage(
 	meta metav1.ObjectMeta,
 	after *policy.PolicyAttachment,
 ) (*draftCoverage, error) {
-	coverage := &draftCoverage{After: metav1.FormatLabelSelector(&after.Target.Selector), Pods: []draftPod{}}
+	coverage := &draftCoverage{
+		Namespace:   meta.Namespace,
+		AfterGlobal: after.Target.Global,
+		After:       metav1.FormatLabelSelector(&after.Target.Selector),
+		Pods:        []draftPod{},
+	}
 	current, err := s.client.Resource(kind.gvr()).Namespace(meta.Namespace).Get(ctx, meta.Name, metav1.GetOptions{})
 	var before *policy.PolicyAttachment
 	if err == nil {
@@ -353,12 +361,13 @@ func (s *Server) estimateCoverage(
 			return nil, fmt.Errorf("stored policy: %w", issues.ToAggregate())
 		}
 		coverage.Existing = true
+		coverage.BeforeGlobal = before.Target.Global
 		coverage.Before = metav1.FormatLabelSelector(&before.Target.Selector)
 	} else if !apierrors.IsNotFound(err) {
 		return nil, err
 	}
 	ns := meta.Namespace
-	if after.Target.Global || (before != nil && before.Target.Global) {
+	if coverage.AfterGlobal || coverage.BeforeGlobal {
 		ns = ""
 	}
 	pods := s.metadata.Resource(schema.GroupVersionResource{Version: "v1", Resource: "pods"}).Namespace(ns)

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -196,7 +197,7 @@ func TestSimulationDoesNotExecuteCallout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := (simulationRequest{Method: "GET", URL: "https://api.example.com/path", Destination: "192.0.2.7:8443"}).httpRequest(
+	req, err := (simulationRequest{Method: "GET", URL: "https://api.example.com/path", Destination: "192.0.2.7:8443"}).matchInput(
 		t.Context(),
 	)
 	if err != nil || req.Port != 8443 {
@@ -213,6 +214,87 @@ func TestSimulationDoesNotExecuteCallout(t *testing.T) {
 	)
 	if err != nil || view.report.Policies[0].Available || view.simulate(req, "").Outcome != "missingReference" {
 		t.Fatal("different policy UID was accepted")
+	}
+}
+
+func TestTCPCheckpointIsDistinctFromHTTPRule(t *testing.T) {
+	profile := &security.SecurityProfile{
+		Name: "worker",
+		Uid:  "worker-id",
+		PolicyJson: []byte(
+			`{"rules":[{"name":"tcpRules","match":[{"domains":["other.test"]}],"actions":{"block":{}}}]}`,
+		),
+		TcpPolicy: &security.TCPPolicy{Rules: []*security.TCPRule{{
+			Name:   "check",
+			Match:  []*security.TCPMatch{{}},
+			Action: security.TCPAction_TCP_ACTION_DENY,
+		}}},
+	}
+	raw, err := proto.Marshal(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := prepareInspection(diagnosis.Snapshot{
+		Sandbox: diagnosis.Sandbox{State: "published"},
+		Policies: []diagnosis.Resource{{
+			Reference: diagnosis.Reference{
+				Kind:      "SecurityProfile",
+				Name:      profile.Name,
+				UID:       profile.Uid,
+				Available: true,
+			},
+			Value: raw,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := (simulationRequest{Method: "GET", URL: "https://api.example.test/"}).matchInput(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := view.simulate(req, "").Steps
+	if len(steps) != 2 || steps[0].TCP || !steps[1].TCP || steps[1].Outcome != "runtime" {
+		t.Fatalf("incorrect HTTP/TCP trace: %+v", steps)
+	}
+}
+
+func TestSimulationMatchInput(t *testing.T) {
+	for _, tc := range []struct {
+		url         string
+		destination string
+		host        string
+		port        int32
+		path        string
+	}{
+		{"http://api.test", "", "api.test", 80, "/"},
+		{"https://api.test/a%2Fb?x=1", "", "api.test", 443, "/a%2Fb"},
+		{"https://[2001:db8::1]:8443/data", "", "2001:db8::1", 8443, "/data"},
+		{"http://api.test:8080/", "[2001:db8::1]:9000", "api.test", 9000, "/"},
+		{"https://api.test:0", "", "api.test", 443, "/"},
+		{"http://api.test:65536", "", "api.test", 80, "/"},
+	} {
+		flow := simulationRequest{Method: "GET", URL: tc.url, Destination: tc.destination}
+		input, err := flow.matchInput(t.Context())
+		if err != nil || input.Host != tc.host || input.Port != tc.port || input.Path != tc.path {
+			t.Errorf("%s with destination %q: %+v, %v", tc.url, tc.destination, input, err)
+		}
+	}
+
+	flow := simulationRequest{
+		Method:  "POST",
+		URL:     "https://api.test/?view=a%2Bb&bad=%XX&view=other",
+		Headers: map[string]string{"X-Client": "console"},
+	}
+	input, err := flow.matchInput(t.Context())
+	if err != nil || input.Method != "POST" || input.Scheme != "https" ||
+		!slices.Equal(input.Query["view"], []string{"a+b", "other"}) ||
+		!slices.Equal(input.Headers["x-client"], []string{"console"}) {
+		t.Fatalf("unexpected match input: %+v, %v", input, err)
+	}
+	flow.Headers["x-client"] = "duplicate"
+	if _, err := flow.matchInput(t.Context()); err == nil {
+		t.Fatal("accepted duplicate header names with different casing")
 	}
 }
 
@@ -263,7 +345,7 @@ func TestSimulationMatchClausesAndBypass(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			flow := simulationRequest{Method: "GET", URL: tc.url, Destination: tc.destination, Headers: tc.headers}
-			req, err := flow.httpRequest(t.Context())
+			req, err := flow.matchInput(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -375,5 +457,62 @@ func TestWorkloadScopeSharesOneInspection(t *testing.T) {
 	}
 	if reads.Load() != 1 {
 		t.Fatalf("got %d upstream reads", reads.Load())
+	}
+}
+
+func TestSimulationActionOrder(t *testing.T) {
+	const callout = `"httpCallout":{"provider":{"name":"scan"},"request":{}}`
+	const header = `"headerManipulation":{"set":[{"name":"x-tag","value":"static"}]}`
+	for _, tc := range []struct {
+		name    string
+		actions string
+		want    []string
+		outcome string
+	}{
+		{"bypass first", `"bypass":true,"block":{}`, []string{"bypass"}, "bypass"},
+		{"block before mutation", `"block":{},` + header, []string{"block"}, "blocked"},
+		{"static then callout", header + "," + callout, []string{"headermutation", "httpcallout"}, "runtime"},
+		{"dynamic before callout", strings.Replace(header, "static", "{{.Request.Host}}", 1) + "," + callout,
+			[]string{"headermutation"}, "runtime"},
+		{"disabled token", header + `,"tokenTransformation":{"disabled":true}`, []string{"headermutation"}, "matched"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `{"rules":[{"name":"check","match":[{"domains":["*"]}],"actions":{` + tc.actions + `}}]}`
+			view, err := prepareInspection(diagnosis.Snapshot{
+				Sandbox:  diagnosis.Sandbox{State: "published"},
+				Policies: []diagnosis.Resource{snapshotResource(t, "SecurityProfile", "test", "id", raw)},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := (simulationRequest{Method: "GET", URL: "https://example.test"}).matchInput(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			trace := view.simulate(req, "")
+			if len(trace.Steps) != 1 || trace.Steps[0].Outcome != tc.outcome ||
+				!slices.Equal(trace.Steps[0].Actions, tc.want) {
+				t.Fatalf("unexpected actions: %+v", trace)
+			}
+		})
+	}
+}
+
+func TestSimulationRejectsInvalidPublishedProfile(t *testing.T) {
+	for _, raw := range []string{
+		`null`,
+		`{"rules":[{"name":"bad","match":[{"domains":["*"],"paths":[{"type":"Regex","value":"["}]}]}]}`,
+		`{"rules":[{"name":"bad","actions":{"httpCallout":{"request":{}}}}]}`,
+	} {
+		view, err := prepareInspection(diagnosis.Snapshot{
+			Sandbox:  diagnosis.Sandbox{State: "published"},
+			Policies: []diagnosis.Resource{snapshotResource(t, "SecurityProfile", "test", "id", raw)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := view.initialTrace("").Outcome; got != "invalidPublishedProfile" {
+			t.Errorf("invalid profile %s: got %s", raw, got)
+		}
 	}
 }

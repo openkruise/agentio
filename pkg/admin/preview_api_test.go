@@ -198,7 +198,12 @@ func TestPreviewTrafficPolicyCoverage(t *testing.T) {
 			})
 
 			draft := trafficDraft + "  selector: " + tc.after + "\n  egress: {rules: [{action: allow}]}\n"
-			checkDraftCoverage(t, previewDraft(t, "trafficpolicies", draft, kube), tc.before != "", tc.rows)
+			report := previewDraft(t, "trafficpolicies", draft, kube)
+			checkDraftCoverage(t, report, tc.before != "", tc.rows)
+			if c := report.Coverage; c.Namespace != "agentio-system" ||
+				c.BeforeGlobal != (tc.before == "{}") || c.AfterGlobal != (tc.after == "{}") {
+				t.Errorf("incorrect coverage scopes: %+v", c)
+			}
 		})
 	}
 }

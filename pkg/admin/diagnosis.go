@@ -54,18 +54,9 @@ func (s *Server) diagnose(r *http.Request) (any, error) {
 	if r.Method == http.MethodPost {
 		return s.simulateRequest(r, ns, name, target)
 	}
-	var snapshot diagnosis.Snapshot
-	params := url.Values{"namespace": {ns}, "name": {name}}
-	if target != "" {
-		params.Set("target", target)
-	}
-	path := diagnosis.SnapshotPath + "?" + params.Encode()
-	if err := s.getDiagnostic(r.Context(), path, &snapshot); err != nil {
+	snapshot, err := s.publication(r, ns, name, target)
+	if err != nil {
 		return nil, err
-	}
-	if snapshot.Target != target || snapshot.Namespace != ns || snapshot.Name != name || snapshot.Replica == "" ||
-		snapshot.State == "" {
-		return nil, fmt.Errorf("agentiod returned an unexpected Sandbox publication")
 	}
 	view, err := prepareInspection(snapshot)
 	if err != nil {
@@ -74,6 +65,23 @@ func (s *Server) diagnose(r *http.Request) (any, error) {
 	view.report.InspectionID = rand.Text()
 	s.inspections.Set(view.report.InspectionID, view)
 	return view.report, nil
+}
+
+func (s *Server) publication(r *http.Request, ns, name, target string) (diagnosis.Snapshot, error) {
+	var snapshot diagnosis.Snapshot
+	params := url.Values{"namespace": {ns}, "name": {name}}
+	if target != "" {
+		params.Set("target", target)
+	}
+	path := diagnosis.SnapshotPath + "?" + params.Encode()
+	if err := s.getDiagnostic(r.Context(), path, &snapshot); err != nil {
+		return snapshot, err
+	}
+	if snapshot.Target != target || snapshot.Namespace != ns || snapshot.Name != name || snapshot.Replica == "" ||
+		snapshot.State == "" {
+		return snapshot, fmt.Errorf("agentiod returned an unexpected Sandbox publication")
+	}
+	return snapshot, nil
 }
 
 func (s *Server) simulateRequest(r *http.Request, ns, name, target string) (any, error) {
@@ -96,7 +104,7 @@ func (s *Server) simulateRequest(r *http.Request, ns, name, target string) (any,
 		) {
 		return nil, apierrors.NewBadRequest("Sandbox is not bound to this workload in this inspection")
 	}
-	request, err := flow.httpRequest(r.Context())
+	request, err := flow.matchInput(r.Context())
 	if err != nil {
 		return nil, apierrors.NewBadRequest(err.Error())
 	}
@@ -111,18 +119,22 @@ func (s *Server) simulateRequest(r *http.Request, ns, name, target string) (any,
 
 func prepareInspection(snapshot diagnosis.Snapshot) (*inspection, error) {
 	view := &inspection{
-		report: sandboxReport{Sandbox: snapshot.Sandbox, Policies: make([]publishedPolicy, len(snapshot.Policies))},
+		profiles: make([]*simulationProfile, len(snapshot.Policies)),
+		report:   sandboxReport{Sandbox: snapshot.Sandbox, Policies: make([]publishedPolicy, len(snapshot.Policies))},
 	}
-	profiles := make([]*security.SecurityProfile, len(snapshot.Policies))
 	for i, resource := range snapshot.Policies {
 		policy := &view.report.Policies[i]
 		policy.Reference = resource.Reference
+		isProfile := policy.Kind == "Sandbox" || strings.HasSuffix(policy.Kind, "SecurityProfile")
 		if !policy.Available {
+			if isProfile {
+				view.profiles[i] = &simulationProfile{issue: "missingReference"}
+			}
 			continue
 		}
 		var err error
 		switch {
-		case policy.Kind == "Sandbox" || strings.HasSuffix(policy.Kind, "SecurityProfile"):
+		case isProfile:
 			profile := new(security.SecurityProfile)
 			if err = proto.Unmarshal(resource.Value, profile); err != nil {
 				return nil, err
@@ -131,10 +143,10 @@ func prepareInspection(snapshot diagnosis.Snapshot) (*inspection, error) {
 				policy.UID = profile.Uid
 			} else if profile.Uid != policy.UID {
 				policy.Available = false
+				view.profiles[i] = &simulationProfile{issue: "missingReference"}
 				continue
 			}
-			profiles[i] = profile
-			policy.Body, err = profileBody(profile)
+			policy.Body, err = view.prepareProfile(i, profile)
 		case policy.Kind == "TrafficPolicy" || policy.Kind == "GlobalTrafficPolicy" || policy.Kind == "AgentioConfig":
 			var message proto.Message = new(security.TrafficPolicy)
 			if policy.Kind == "AgentioConfig" {
@@ -151,18 +163,25 @@ func prepareInspection(snapshot diagnosis.Snapshot) (*inspection, error) {
 			return nil, err
 		}
 	}
-	if err := view.prepareMatchers(profiles); err != nil {
-		return nil, err
-	}
 	return view, nil
 }
 
-func profileBody(src *security.SecurityProfile) (json.RawMessage, error) {
-	var policy model.HTTPPolicy
+func (view *inspection) prepareProfile(index int, src *security.SecurityProfile) (json.RawMessage, error) {
+	var policy *model.HTTPPolicy
 	if err := json.Unmarshal(src.PolicyJson, &policy); err != nil {
 		return nil, err
 	}
-	spec := agents.SecurityProfileSpec{Rules: policy.Rules, Inputs: policy.Inputs, Audit: policy.Audit}
+	var spec agents.SecurityProfileSpec
+	if policy != nil {
+		spec = agents.SecurityProfileSpec{Rules: policy.Rules, Inputs: policy.Inputs, Audit: policy.Audit}
+	}
+	if view.report.State == "published" {
+		if policy == nil {
+			view.profiles[index] = &simulationProfile{issue: "invalidPublishedProfile"}
+		} else {
+			view.profiles[index] = compileSimulation(src, spec)
+		}
+	}
 	diagnosis.RedactSecurityProfile(&spec)
 	sni, err := diagnosis.MarshalRedactedProto(src.GetSniPolicy())
 	if err != nil {

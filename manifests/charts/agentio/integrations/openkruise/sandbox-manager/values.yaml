@@ -26,6 +26,31 @@ agentio:
     enabled: false
     # Existing Secret with a password key. Leave empty to generate and retain one.
     passwordSecret: ""
+    resources:
+      requests: {cpu: 100m, memory: 128Mi}
+      limits: {cpu: "1", memory: 512Mi}
+    # Independent, on-demand data sources. Use existing Secrets for credentials.
+    metrics:
+      backend: "off" # off | direct | prometheus
+      interval: 30s
+      retention: 15m
+      prometheus:
+        url: ""
+        selector: "" # Additional label matchers, e.g. cluster="prod"
+        # Choose one HTTPS authentication method, or leave both empty.
+        tokenSecret: "" # Bearer token in the token key
+        credentialsSecret: "" # ARMS V2 Basic Auth with optional STS in credentials.json
+    logs:
+      backend: "off" # off | podLogs | sls (only podLogs grants get on pods/log)
+      tailLines: 500
+      maxPods: 8
+      maxBytes: 4194304
+      sls:
+        endpoint: "" # HTTPS project endpoint
+        region: ""
+        logstore: ""
+        query: "*"
+        credentialsSecret: "" # Key: credentials.json
   agentiod:
     nameOverride: agentiod
     fullnameOverride: ""
