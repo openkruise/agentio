@@ -59,7 +59,7 @@ func buildGraph(inputs Inputs, failures *failureRecorder, builder krt.OptionsBui
 	// Resource families have disjoint keys, so the join needs no conflict resolution.
 	resources := krt.JoinCollection([]krt.Collection[model.Resource]{
 		sandboxResources,
-		newTrafficPolicyResources(policies.trafficPolicies, failures, collectionOptions),
+		newTrafficPolicyResources(policies.trafficPolicies, inputs.RootNamespace, failures, collectionOptions),
 		newSecurityProfileResources(policies.securityProfiles, failures, collectionOptions),
 		workloadResources,
 		newServiceResources(inputs, gateways, failures, collectionOptions),

@@ -22,7 +22,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	extensionsv1 "github.com/openkruise/agentio/api/extensions/v1"
-	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/policy"
@@ -79,19 +78,17 @@ func (p securityWorkloadBinding) Equals(other securityWorkloadBinding) bool {
 
 func newTrafficWorkloadBindings(
 	policies krt.Collection[policy.CompiledTrafficPolicy],
+	rootNamespace string,
 	options collectionOptions,
 ) krt.Collection[trafficWorkloadBinding] {
 	return krt.NewCollection(
 		policies,
 		func(_ krt.HandlerContext, compiled policy.CompiledTrafficPolicy) *trafficWorkloadBinding {
-			result := &trafficWorkloadBinding{Name: compiled.Name, UID: compiled.Attachment.UID}
-			// Global and namespace Authorizations apply through the data plane's scope handling.
-			for _, authorization := range compiled.AsAuthorization {
-				if authorization.Policy.Scope == securityv1.Scope_WORKLOAD_SELECTOR {
-					result.AuthorizationNames = append(result.AuthorizationNames, authorization.Name)
-				}
+			return &trafficWorkloadBinding{
+				Name:               compiled.Name,
+				UID:                compiled.Attachment.UID,
+				AuthorizationNames: policy.WorkloadAuthorizationNames(compiled, rootNamespace),
 			}
-			return result
 		},
 		options("traffic-workload-bindings")...,
 	)

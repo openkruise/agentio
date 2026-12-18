@@ -731,13 +731,7 @@ func hasPortRange(matches []*securityv1.Match, start, end uint32, protocol secur
 // Inspect source-rule encoding without adding compatibility fallback rules.
 func compiledRuleAuthorization(t *testing.T, compiled *CompiledTrafficPolicy) CompiledAuthorization {
 	t.Helper()
-	source := model.TrafficPolicy{Name: "test", Namespace: "demo"}
-	if attachment := compiled.Attachment; attachment != nil {
-		source.Name, source.Namespace = attachment.SourceName, attachment.SourceNamespace
-		source.Spec.Priority, source.Spec.Selector = attachment.Priority, attachment.Target.Selector
-		source.Global = attachment.Target.Global
-	}
-	converted, err := TrafficPolicyAsAuthorizations(*compiled, source, "agentio-system")
+	converted, err := TrafficPolicyAsAuthorizations(*compiled, "agentio-system")
 	if err != nil {
 		t.Fatal(err)
 	}

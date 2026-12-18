@@ -16,7 +16,6 @@ package policy
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
@@ -28,18 +27,7 @@ import (
 )
 
 // CompiledTrafficPolicy contains native rules and their shared-policy attachment.
-type CompiledTrafficPolicy struct {
-	CompiledPolicy[*securityv1.TrafficPolicy]
-
-	// Legacy compatibility projection, compiled once per shared source.
-	AsAuthorization []CompiledAuthorization
-}
-
-// Equals compares native policy output and its legacy authorization projection.
-func (p CompiledTrafficPolicy) Equals(other CompiledTrafficPolicy) bool {
-	return p.CompiledPolicy.Equals(other.CompiledPolicy) &&
-		slices.EqualFunc(p.AsAuthorization, other.AsAuthorization, CompiledAuthorization.Equals)
-}
+type CompiledTrafficPolicy = CompiledPolicy[*securityv1.TrafficPolicy]
 
 // CompileTrafficPolicy preserves rule actions and both directions in one
 // payload with shared-policy attachment metadata.
@@ -63,14 +51,11 @@ func CompileTrafficPolicy(
 	if err != nil {
 		return nil, err
 	}
-	compiled := &CompiledTrafficPolicy{
-		CompiledPolicy: CompiledPolicy[*securityv1.TrafficPolicy]{
-			Name:       attachment.Name,
-			Policy:     result,
-			Attachment: &attachment,
-		},
-	}
-	return compiled, nil
+	return &CompiledTrafficPolicy{
+		Name:       attachment.Name,
+		Policy:     result,
+		Attachment: &attachment,
+	}, nil
 }
 
 // TrafficPolicyAttachment selects Pods without resolving rule peers.

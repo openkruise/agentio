@@ -86,13 +86,6 @@ func newPolicyCollections(
 	trafficPolicies := krt.NewCollection(inputs.TrafficPolicies,
 		func(ctx krt.HandlerContext, source model.TrafficPolicy) *policy.CompiledTrafficPolicy {
 			compiled, err := policy.CompileTrafficPolicy(ctx, source, trafficPolicyInputs)
-			if err == nil {
-				compiled.AsAuthorization, err = policy.TrafficPolicyAsAuthorizations(
-					*compiled,
-					source,
-					inputs.RootNamespace,
-				)
-			}
 			if err != nil {
 				failures.recordIf("TrafficPolicy", source.ResourceName(), err, func() bool {
 					current := inputs.TrafficPolicies.GetKey(source.ResourceName())
@@ -149,7 +142,7 @@ func newPolicyCollections(
 	policyBindings := policy.NewWorkloadPolicyBindingsCollection(inputs.Workloads, attachments, builder)
 	return policyCollections{
 		trafficPolicies:  trafficPolicies,
-		trafficBindings:  newTrafficWorkloadBindings(trafficPolicies, options),
+		trafficBindings:  newTrafficWorkloadBindings(trafficPolicies, inputs.RootNamespace, options),
 		securityProfiles: securityProfiles,
 		egressPolicies:   egressPolicies,
 		policyBindings:   policyBindings,
@@ -187,16 +180,18 @@ func authorizationResource(authorization policy.CompiledAuthorization) (model.Re
 // Legacy Authorizations are serialized once per shared source alongside them.
 func newTrafficPolicyResources(
 	policies krt.Collection[policy.CompiledTrafficPolicy],
+	rootNamespace string,
 	failures *failureRecorder,
 	options collectionOptions,
 ) krt.Collection[model.Resource] {
 	clearFailureOnSourceDelete(policies, failures, "TrafficPolicyResource")
 	return krt.NewManyCollection(
 		policies,
-		func(_ krt.HandlerContext, compiled policy.CompiledTrafficPolicy) []model.Resource {
-			resources, err := trafficPolicyResources(compiled)
+		func(ctx krt.HandlerContext, compiled policy.CompiledTrafficPolicy) []model.Resource {
+			resources, err := trafficPolicyResources(compiled, rootNamespace)
 			if err != nil {
 				failures.record("TrafficPolicyResource", compiled.Name, err)
+				ctx.DiscardResult()
 				return nil
 			}
 			failures.clear("TrafficPolicyResource", compiled.Name)
@@ -205,9 +200,13 @@ func newTrafficPolicyResources(
 		options("traffic-policy-resources")...)
 }
 
-func trafficPolicyResources(compiled policy.CompiledTrafficPolicy) ([]model.Resource, error) {
-	resources := make([]model.Resource, 0, 1+len(compiled.AsAuthorization))
-	for _, authorization := range compiled.AsAuthorization {
+func trafficPolicyResources(compiled policy.CompiledTrafficPolicy, rootNamespace string) ([]model.Resource, error) {
+	authorizations, err := policy.TrafficPolicyAsAuthorizations(compiled, rootNamespace)
+	if err != nil {
+		return nil, err
+	}
+	resources := make([]model.Resource, 0, 1+len(authorizations))
+	for _, authorization := range authorizations {
 		resource, err := authorizationResource(authorization)
 		if err != nil {
 			return nil, err
