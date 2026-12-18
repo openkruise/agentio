@@ -5,8 +5,7 @@
 //! Uses real Workload/Delta protobufs, TCP compiler and SNI metadata projection.
 
 use agentio_porter::wire::agentio::security::{
-    SniAction, SniMatch, SniPolicy as SniTrafficPolicy, SniRule, TcpAction, TcpMatch, TcpPolicy,
-    TcpRule,
+    SniAction, SniMatch, SniPolicy, SniRule, TcpAction, TcpMatch, TcpPolicy, TcpRule,
 };
 use agentio_porter::{
     tcp, view,
@@ -36,7 +35,7 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 const WDS: &str = view::WORKLOAD;
 const SP: &str = "type.googleapis.com/agentio.bench.SecurityProfile";
-const SNI: &str = "type.googleapis.com/agentio.extensions.SniTrafficPolicy";
+const SNI: &str = "type.googleapis.com/agentio.security.SNIPolicy";
 const TCP: &str = "type.googleapis.com/agentio.extensions.TCPPolicy";
 const REFS: &str = "type.googleapis.com/agentio.extensions.PolicyReference";
 
@@ -48,7 +47,7 @@ struct Profile {
     #[prost(string, tag = "2")]
     uid: String,
     #[prost(message, optional, tag = "3")]
-    sni: Option<SniTrafficPolicy>,
+    sni: Option<SniPolicy>,
     #[prost(message, optional, tag = "4")]
     tcp: Option<TcpPolicy>,
 }
@@ -177,7 +176,7 @@ fn profile(case: Case, group: usize, index: usize, revision: usize) -> Profile {
     Profile {
         name: profile_name(group, index),
         uid: format!("uid-{group:04}-{index:02}"),
-        sni: Some(SniTrafficPolicy {
+        sni: Some(SniPolicy {
             rules: (0..case.sni)
                 .map(|i| SniRule {
                     proxy: None,
@@ -261,7 +260,7 @@ fn workload(case: Case, mode: Mode, index: usize, revision: usize, changed: bool
         }));
     } else if !mode.referenced() {
         let merged = Profile {
-            sni: Some(SniTrafficPolicy {
+            sni: Some(SniPolicy {
                 rules: profiles
                     .iter()
                     .flat_map(|p| p.sni.as_ref().unwrap().rules.clone())
@@ -405,7 +404,7 @@ struct Segment {
     tcp: Arc<tcp::Policy>,
 }
 
-fn compile_sni(value: SniTrafficPolicy) -> Result<Arc<Vec<SniRule>>> {
+fn compile_sni(value: SniPolicy) -> Result<Arc<Vec<SniRule>>> {
     for rule in &value.rules {
         ensure!(
             SniAction::try_from(rule.action)? != SniAction::Unspecified,
@@ -507,9 +506,7 @@ impl Cache {
                             SP => segments
                                 .push(compile_profile(Profile::decode(value.value.as_slice())?)?),
                             SNI => {
-                                sni = Some(compile_sni(SniTrafficPolicy::decode(
-                                    value.value.as_slice(),
-                                )?)?)
+                                sni = Some(compile_sni(SniPolicy::decode(value.value.as_slice())?)?)
                             }
                             TCP => {
                                 let value = TcpPolicy::decode(value.value.as_slice())?;
@@ -539,7 +536,7 @@ impl Cache {
                 ),
                 SNI => Decoded::Sni(
                     resource.name,
-                    compile_sni(SniTrafficPolicy::decode(body.value.as_slice())?)?,
+                    compile_sni(SniPolicy::decode(body.value.as_slice())?)?,
                 ),
                 TCP => {
                     let value = TcpPolicy::decode(body.value.as_slice())?;
@@ -755,9 +752,8 @@ fn delivery_semantics_self_check() {
                 if config.type_url.ends_with(".TCPPolicy") {
                     profile.tcp_policy = Some(TcpPolicy::decode(config.value.as_slice()).unwrap());
                 }
-                if config.type_url.ends_with(".SniTrafficPolicy") {
-                    profile.sni_policy =
-                        Some(SniTrafficPolicy::decode(config.value.as_slice()).unwrap());
+                if config.type_url == SNI {
+                    profile.sni_policy = Some(SniPolicy::decode(config.value.as_slice()).unwrap());
                 }
             }
             let view::View::SecurityProfile(real) = view::decode(

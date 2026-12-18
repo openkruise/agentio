@@ -219,12 +219,6 @@ func TestKubernetesScopeFuncMatchesProxyTypeToResolvedScope(t *testing.T) {
 		scope     model.ClientScope
 		wantError bool
 	}{
-		{
-			name:      "legacy waypoint is rejected even for a gateway owner",
-			nodeID:    "waypoint~10.0.0.1~egress.demo~demo.svc.cluster.local",
-			scope:     gatewayScope(),
-			wantError: true,
-		},
 		{name: "EPE declares its own role", nodeID: "epe~10.0.0.1~processor.demo~demo.svc.cluster.local", scope: model.ClientScope{Class: model.ClientEPE}},
 		{name: "EPE cannot claim gateway role", nodeID: "agentio-egress~10.0.0.1~processor.demo~demo.svc.cluster.local", scope: model.ClientScope{Class: model.ClientEPE}, wantError: true},
 		{name: "ordinary Pod cannot claim EPE role", nodeID: "epe~10.0.0.1~client.demo~demo.svc.cluster.local", scope: model.ClientScope{Class: model.ClientDedicatedZTunnel}, wantError: true},

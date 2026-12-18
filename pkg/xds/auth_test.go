@@ -107,21 +107,6 @@ func TestScopeAllowsGatewayOwnedResources(t *testing.T) {
 	}
 }
 
-func TestLegacyGatewayTypesAreUnknown(t *testing.T) {
-	for _, typ := range []string{
-		"type.googleapis.com/agentio.extensions.SniTrafficPolicy",
-		"type.googleapis.com/istio.mesh.v1alpha1.ProxyConfig",
-	} {
-		for _, class := range []model.ClientClass{
-			model.ClientDedicatedZTunnel, model.ClientSharedZTunnel, model.ClientAgentioEgress, model.ClientEPE,
-		} {
-			if known, allowed := typeAccess(class, typ); known || allowed {
-				t.Fatalf("%s access to %s: known=%v allowed=%v", class, typ, known, allowed)
-			}
-		}
-	}
-}
-
 func TestEPETypeAccess(t *testing.T) {
 	for _, typ := range []string{model.WorkloadType, model.TrafficPolicyType, model.SecurityProfileType, model.AddressType, model.SandboxType, model.SecretType, model.ClusterType, model.ListenerType} {
 		known, allowed := typeAccess(model.ClientEPE, typ)

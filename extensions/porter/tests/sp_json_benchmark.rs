@@ -7,8 +7,7 @@
 use agentio_porter::{
     tcp, view,
     wire::agentio::security::{
-        SniAction, SniMatch, SniPolicy as SniTrafficPolicy, SniRule, TcpAction, TcpMatch,
-        TcpPolicy, TcpRule,
+        SniAction, SniMatch, SniPolicy, SniRule, TcpAction, TcpMatch, TcpPolicy, TcpRule,
     },
 };
 use anyhow::Result;
@@ -171,7 +170,7 @@ fn compile_json(input: Profile) -> Result<Compiled> {
 
 fn protobuf(sni: &[u8], tcp: &[u8]) -> Compiled {
     Compiled {
-        sni: SniTrafficPolicy::decode(sni).unwrap().rules,
+        sni: SniPolicy::decode(sni).unwrap().rules,
         tcp: tcp::Policy::compile(TcpPolicy::decode(tcp).unwrap()).unwrap(),
     }
 }

@@ -1,5 +1,5 @@
 # Copyright 2026 The Kruise Authors
-{{- $egressGateway := .Values.global.egressGateway | default .Values.global.waypoint }}
+{{- $egressGateway := .Values.global.egressGateway }}
 {{- $porter := .Values.global.porter | default (strdict) }}
 {{- $porterCache := $porter.cache | default (strdict) }}
 apiVersion: v1
@@ -130,7 +130,7 @@ spec:
         - name: CA_ADDR
           value: {{ .Values.global.gatewayXdsAddress | default .Values.global.caAddress | quote }}
         - name: AGENTIO_GATEWAY_CONFIG
-          value: {{ .Values.global.egressGateway.agentConfig | default (strdict) | toJson | quote }}
+          value: {{ $egressGateway.agentConfig | default (strdict) | toJson | quote }}
         - name: POD_NAME
           valueFrom:
             fieldRef:

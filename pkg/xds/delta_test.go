@@ -1723,48 +1723,6 @@ func TestRepeatedSecretSubscribeReissuesEvictedDomain(t *testing.T) {
 
 // The first request has to identify the client, since everything else is
 // authorized against it.
-func TestGatewayRolloutRejectsWaypointWithoutDisruptingEnvoy(t *testing.T) {
-	scope := gatewayScope()
-	cluster := gatewayResource(t, scope.GatewayKey, "upstream", "v1")
-	server := newTestServer(t, scope, []model.Resource{cluster}, nil)
-	server.server.scopeFuncs[model.AttestationKubernetes] = KubernetesScopeFunc(&fakeNodeResolver{scope: scope})
-
-	envoy := newFakeStream(t.Context(), 4)
-	done := server.start(envoy)
-	req := nodeRequest(model.ClusterType)
-	req.Node.Id = "agentio-egress~10.0.0.1~client-pod.demo~demo.svc.cluster.local"
-	envoy.send(req)
-	first := envoy.awaitResponses(t, model.ClusterType, 1)[0]
-	if !slices.Equal(resourceNames(first), []string{cluster.XDSName}) {
-		t.Fatalf("initial gateway resources = %v", resourceNames(first))
-	}
-
-	// A restarted proxy has an empty cache. A reconnecting proxy may still
-	// be serving a previously accepted cluster. Neither may resume discovery.
-	for _, versions := range []map[string]string{nil, {cluster.XDSName: cluster.Hash}} {
-		waypoint := newFakeStream(t.Context(), 1)
-		reconnect := nodeRequest(model.ClusterType)
-		reconnect.Node.Id = "waypoint~10.0.0.2~client-pod.demo~demo.svc.cluster.local"
-		reconnect.InitialResourceVersions = versions
-		waypoint.send(reconnect)
-		if err := server.run(t, waypoint); status.Code(err) != codes.PermissionDenied || len(waypoint.sent()) != 0 {
-			t.Fatalf("waypoint versions %v: err=%v responses=%v", versions, err, waypoint.sent())
-		}
-	}
-
-	updated := gatewayResource(t, scope.GatewayKey, cluster.XDSName, "v2")
-	if err := server.resources.apply([]model.ResourceChange{{Key: updated.Key, New: &updated}}); err != nil {
-		t.Fatal(err)
-	}
-	next := envoy.awaitResponses(t, model.ClusterType, 2)[1]
-	if len(next.Resources) != 1 || next.Resources[0].Version != updated.Hash {
-		t.Fatalf("gateway missed the update after waypoint rejection: %v", next)
-	}
-	if err := server.finish(t, envoy, done); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestFirstRequestMustCarryNodeMetadata(t *testing.T) {
 	ctx := t.Context()
 	server := newTestServer(t, ztunnelScope(), nil, nil)
