@@ -22,6 +22,7 @@ import (
 	log "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
+	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/logging"
 )
 
@@ -33,6 +34,8 @@ func (s *Server) HandleRequestBody(
 	body *extProcPb.HttpBody,
 	state *streamState,
 ) ([]*extProcPb.ProcessingResponse, error) {
+	ctx, cancel := s.requestContext(ctx)
+	defer cancel()
 	if state == nil || state.lifecycle == lifecycleIdle ||
 		state.requestBodyContinuation == nil || !state.requestBodyContinuation.NeedsBody() {
 		return nil, status.Error(codes.FailedPrecondition,
@@ -47,8 +50,14 @@ func (s *Server) HandleRequestBody(
 
 	prior := state.requestBodyContinuation
 	state.requestBodyContinuation = nil
-	// BUFFERED delivers the complete body even before trailers with EndOfStream clear.
-	reqBodyRes, err := s.pipeline.ProcessBody(ctx, state.stream, prior, body.Body)
+	reqBodyRes, err := s.eng.EvalRequestBody(ctx, state.stream, prior, filter.Body{
+		Bytes: body.Body,
+		// Deliberately not body.EndOfStream. BUFFERED — the only body mode the
+		// headers phase requests — delivers the whole body in one message, and
+		// the trailer-flush variant delivers it with EndOfStream clear. Copying
+		// the flag would tell filters that a complete body was partial.
+		Complete: true,
+	})
 	if err != nil {
 		return nil, err
 	}

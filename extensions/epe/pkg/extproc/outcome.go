@@ -174,7 +174,7 @@ func blockReason(details string, matched []filter.UnitRecord) string {
 		return "request_authorization_failed"
 	case missingIdentityDetails:
 		return "missing_source_identity"
-	case engine.ConnectRequestBodyUnsupportedDetails:
+	case connectRequestBodyUnsupportedDetails:
 		return "connect_request_body_unsupported"
 	case connectResponseBodyUnsupportedDetails:
 		return "connect_response_body_unsupported"

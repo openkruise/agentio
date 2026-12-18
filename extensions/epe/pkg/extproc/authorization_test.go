@@ -209,7 +209,7 @@ func TestAuthorizationPreservesBypassResponseScope(t *testing.T) {
 		[]string{"r"},
 	)
 	calls := 0
-	server.pipeline.Authorize = func(context.Context, *filter.Stream) (*filter.UpstreamTarget, *filter.Reply, error) {
+	server.authorizeRequest = func(context.Context, *filter.Stream) (*filter.UpstreamTarget, *filter.Reply, error) {
 		calls++
 		return upstreamRoute("192.0.2.9:443", false).Upstream, nil, nil
 	}
@@ -283,7 +283,7 @@ func TestAuthorizationChecksAllHeaderTargetsBeforeBody(t *testing.T) {
 				},
 			})
 			calls := 0
-			server.pipeline.Authorize = func(_ context.Context, stream *filter.Stream) (*filter.UpstreamTarget, *filter.Reply, error) {
+			server.authorizeRequest = func(_ context.Context, stream *filter.Stream) (*filter.UpstreamTarget, *filter.Reply, error) {
 				calls++
 				if tc.name == "explicit route" {
 					if stream.Upstream == nil || *stream.Upstream.Address != *denied.Upstream.Address {

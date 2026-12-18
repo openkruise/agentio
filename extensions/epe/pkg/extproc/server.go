@@ -35,8 +35,12 @@ import (
 // Server implements the Envoy external processing server.
 // https://www.envoyproxy.io/docs/envoy/latest/api-v3/service/ext_proc/v3/external_processor.proto
 type Server struct {
-	pipeline engine.RequestPipeline
-	loggers  []filter.StreamLogger
+	authorizeRequest engine.RequestAuthorizer
+	pluginBudget     time.Duration
+	resolve          engine.Resolver
+	resolveContext   filter.ContextResolver
+	eng              *engine.Engine
+	loggers          []filter.StreamLogger
 	// failClosedOnMissingIdentity denies requests when the source workload or Sandbox
 	// identity is absent from filter_state; otherwise authorizers enforce
 	// their own identity requirements.
@@ -75,12 +79,11 @@ func NewServer(deps ServerDeps) *Server {
 	loggers := []filter.StreamLogger{accesslog.NewStreamLog(deps.AuditLogger)}
 	loggers = append(loggers, deps.StreamLoggers...)
 	return &Server{
-		pipeline: engine.RequestPipeline{
-			ResolveContext: deps.ResolveContext,
-			ResolvePolicy:  deps.Resolve,
-			Rules:          engine.NewEngine(deps.Registrations, deps.PluginBudget),
-			Authorize:      deps.AuthorizeRequest,
-		},
+		resolve:                     deps.Resolve,
+		resolveContext:              deps.ResolveContext,
+		authorizeRequest:            deps.AuthorizeRequest,
+		pluginBudget:                deps.PluginBudget,
+		eng:                         engine.NewEngine(deps.Registrations, deps.PluginBudget),
 		loggers:                     loggers,
 		failClosedOnMissingIdentity: deps.FailClosedOnMissingIdentity,
 	}

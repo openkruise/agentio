@@ -20,6 +20,7 @@ import (
 )
 
 const (
+	connectRequestBodyUnsupportedDetails  = "epe_connect_request_body_unsupported"
 	connectResponseBodyUnsupportedDetails = "epe_connect_response_body_unsupported"
 	connectBodyUnsupportedStatus          = 500
 	missingIdentityDetails                = "epe_missing_source_identity"
@@ -37,6 +38,10 @@ var defaultPassThrough = []*extProcPb.ProcessingResponse{
 
 // Fixed local replies are read-only and shared, like defaultPassThrough.
 var (
+	connectRequestBodyUnsupportedReply = filter.Reply{
+		Status:  connectBodyUnsupportedStatus,
+		Details: connectRequestBodyUnsupportedDetails,
+	}
 	connectResponseBodyUnsupportedReply = filter.Reply{
 		Status:  connectBodyUnsupportedStatus,
 		Details: connectResponseBodyUnsupportedDetails,
@@ -46,6 +51,9 @@ var (
 	}
 	invalidRouteUpstreamDeny = []*extProcPb.ProcessingResponse{
 		immediateFromReply(filter.Reply{Status: 500, Details: "epe_invalid_route_upstream"}),
+	}
+	policyUnavailableDeny = []*extProcPb.ProcessingResponse{
+		immediateFromReply(filter.Reply{Status: 503, Details: "epe_policy_unavailable"}),
 	}
 	emptyRequestTrailersAck = []*extProcPb.ProcessingResponse{{
 		Response: &extProcPb.ProcessingResponse_RequestTrailers{
