@@ -125,10 +125,11 @@ func CompileTrafficPolicyRules(
 	}
 	result := &securityv1.TrafficPolicy{}
 	var err error
-	if result.Ingress, err = compileNativeDirection(ctx, rules.Ingress, namespace, inputs, true); err != nil {
+	var cache workloadPeerCache
+	if result.Ingress, err = compileNativeDirection(ctx, rules.Ingress, namespace, inputs, true, &cache); err != nil {
 		return nil, err
 	}
-	if result.Egress, err = compileNativeDirection(ctx, rules.Egress, namespace, inputs, false); err != nil {
+	if result.Egress, err = compileNativeDirection(ctx, rules.Egress, namespace, inputs, false, &cache); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -140,6 +141,7 @@ func compileNativeDirection(
 	namespace string,
 	inputs TrafficPolicyInputs,
 	ingress bool,
+	cache *workloadPeerCache,
 ) (*securityv1.TrafficPolicy_RuleSet, error) {
 	if direction == nil {
 		return nil, nil
@@ -172,15 +174,15 @@ func compileNativeDirection(
 		if result == nil {
 			result = &securityv1.TrafficPolicy_RuleSet{}
 		}
-		addresses := resolvePeers(ctx, peers, namespace, inputs)
+		addresses := resolvePeers(ctx, peers, namespace, inputs, cache)
 		if len(addresses) == 0 {
 			continue
 		}
 		match := &securityv1.TrafficPolicy_Match{Ports: ports}
 		if ingress {
-			match.SourceIps = nativeAddresses(addresses)
+			match.SourceIps = addresses
 		} else {
-			match.DestinationIps = nativeAddresses(addresses)
+			match.DestinationIps = addresses
 		}
 		result.Rules = append(result.Rules, &securityv1.TrafficPolicy_Rule{
 			Action: action,
@@ -231,16 +233,4 @@ func compileNativePorts(ports []agentsv1alpha1.TrafficPolicyPort) ([]*securityv1
 		result = append(result, match)
 	}
 	return result, nil
-}
-
-// nativeAddresses adapts the shared peer resolver's result to the native API.
-func nativeAddresses(addresses []*securityv1.Address) []*securityv1.TrafficPolicy_Address {
-	result := make([]*securityv1.TrafficPolicy_Address, 0, len(addresses))
-	for _, address := range addresses {
-		result = append(result, &securityv1.TrafficPolicy_Address{
-			Address: append([]byte(nil), address.Address...),
-			Length:  address.Length,
-		})
-	}
-	return result
 }

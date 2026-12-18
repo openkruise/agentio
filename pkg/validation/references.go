@@ -213,6 +213,7 @@ func (v *ReferenceChecker) providerRef(
 // TrafficPolicy checks references to named Services.
 func (v *ReferenceChecker) TrafficPolicy(ctx krt.HandlerContext, p model.TrafficPolicy) []ReferenceIssue {
 	var issues []ReferenceIssue
+	var services map[string]bool
 	namespace := p.Namespace
 	if p.Global {
 		namespace = v.sources.RootNamespace
@@ -234,15 +235,31 @@ func (v *ReferenceChecker) TrafficPolicy(ctx krt.HandlerContext, p model.Traffic
 				if peer.CIDR != "" || peer.Service == nil || peer.Service.Name == "" || peer.Service.Name == "*" {
 					continue
 				}
-				path := field.NewPath("spec", direction.name, "rules").Index(i).Child(member).Index(j).String()
+				if services == nil {
+					if !krt.FetchOrList(ctx, v.servicesSynced)[0] {
+						return nil
+					}
+					services = make(map[string]bool)
+				}
 				key := cmp.Or(peer.Service.Namespace, namespace) + "/" + peer.Service.Name
-				issues = append(
-					issues,
-					checkCachedReference(ctx, v.sources.Services, v.servicesSynced, key, ReferenceIssue{
-						Field:   path + ".service.name",
-						Reason:  "ServiceNotFound",
-						Message: fmt.Sprintf("%s: Service %s not found", path, key),
-					})...)
+				exists, checked := services[key]
+				if !checked {
+					if ctx == nil {
+						exists = v.sources.Services.GetKey(key) != nil
+					} else {
+						exists = krt.ResourceExists(ctx, v.sources.Services, key)
+					}
+					services[key] = exists
+				}
+				if exists {
+					continue
+				}
+				path := field.NewPath("spec", direction.name, "rules").Index(i).Child(member).Index(j).String()
+				issues = append(issues, ReferenceIssue{
+					Field:   path + ".service.name",
+					Reason:  "ServiceNotFound",
+					Message: fmt.Sprintf("%s: Service %s not found", path, key),
+				})
 			}
 		}
 	}
