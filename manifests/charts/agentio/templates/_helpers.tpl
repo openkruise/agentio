@@ -144,6 +144,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- printf "%s-policy" (include "agentiod.fullname" . | trunc 56 | trimSuffix "-") -}}
 {{- end -}}
 
+{{- define "agentiod.crlFullname" -}}
+{{- printf "%s-crl" (include "agentiod.fullname" . | trunc 59 | trimSuffix "-") -}}
+{{- end -}}
+
 {{- define "agentiod.policyAddress" -}}
 {{- $service := include "agentiod.fullname" . -}}
 {{- if .Values.agentiod.policyPool.enabled -}}

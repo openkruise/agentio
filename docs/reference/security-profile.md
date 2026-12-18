@@ -12,6 +12,19 @@ All matching profiles are ordered by lower `spec.priority` first (default `1000`
 
 For HTTP requests, EPE evaluates each profile's matching HTTP rules in manifest order, then its TCP rules. A terminal HTTP action or the first matching TCP rule stops the chain. If the profile reaches no decision, evaluation continues with the next profile.
 
+### Built-in protection for managed services
+
+Agentiod always binds the xDS-only profile `global/agentio:system-services` to every Workload, whether Sandbox mode is enabled or disabled. If [`AgentioConfig.protectedBackends`](agentio-configuration.md#protected-backends) resolves to no addresses, the profile has no rules and evaluation continues to user policies. Otherwise, its rules run before all user profiles, including those with priority zero.
+
+1. **Allow** the declared TCP Service ports listed in `allowPorts` on that Service's ClusterIPs. A match skips subsequent user policies. If any entry fails to match a declared TCP Service port, Agentiod reports an error and drops all exceptions for that Service.
+2. **Deny** all remaining TCP ports on protected ClusterIPs and all TCP ports on EndpointSlice addresses. Backend addresses never inherit the Service port exception. Headless Services have only backend addresses.
+
+The chart protects Agentiod, its optional policy pool and CRL Service, and managed EPE. Only the CRL Service allows port 80. Direct access to its backend on port 15018 and Agentiod discovery/CA on port 15012 stays blocked. Gateways and external providers require explicit entries.
+
+Only reference Services whose Service and EndpointSlice writers you trust. Their addresses determine global policy, and the deny rule covers all TCP listeners sharing a protected IP.
+
+Adding the first protected Service, removing the last one, or changing endpoints updates the shared TCP rules without changing Workload references. Enforcement applies where the gateway or an EPE using `--security-profile-source=xds` evaluates TCP rules. EPE in Kubernetes mode skips this profile. Direct traffic outside the gateway and proxy hops that skip TCP evaluation require separate controls.
+
 ## Failure behavior
 
 EPE fails closed at every boundary:

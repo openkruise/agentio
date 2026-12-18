@@ -122,9 +122,8 @@ func TestEPESelectorProbeConfig(t *testing.T) {
 	}
 }
 
-// TestEPEServiceAccountCanWatchItsInputs pins EPE's RBAC to the resources its
-// real informers open, including namespace-scoped Secret access. Fake clientsets
-// do not enforce these permissions.
+// TestEPEServiceAccountCanWatchItsInputs checks the chart's RBAC for both
+// profile sources, including namespace-scoped Secret access.
 func TestEPEServiceAccountCanWatchItsInputs(t *testing.T) {
 	rig.RequireLive(t)
 	rig.RequireUncontaminated(t)
@@ -411,7 +410,7 @@ spec:
 }
 
 // TestGlobalSecurityProfileEnforcedAndRevoked covers the cluster-scoped profile
-// path and proves that a real API-server delete reaches the EPE watch.
+// path and proves that deleting the profile revokes it through xDS.
 func TestGlobalSecurityProfileEnforcedAndRevoked(t *testing.T) {
 	_, scope := beginEPEDataPathScenario(t, "EPE container log follows")
 

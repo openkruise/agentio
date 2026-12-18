@@ -35,7 +35,7 @@ import (
 
 // TestEPEHTTPCallout drives curl -> ztunnel -> Envoy -> EPE -> HTTP provider
 // and origin, using candidate images and public CRDs in the sidecar test environment.
-// Port-forwarding is used only to inspect observations and readiness.
+// Readiness is checked through the same gateway path as the callout requests.
 func TestEPEHTTPCallout(t *testing.T) {
 	environment, scope := rig.BeginScenario(t)
 	namespace := resolvedAgentioConfig.Namespace
@@ -110,7 +110,6 @@ func TestEPEHTTPCallout(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	admin := "http://" + epeForwardPort(t, environment, namespace, name, 15000)
 	observer := "http://" + epeForwardPort(t, environment, namespace, name+"-http", 8080)
 	origin := "http://" + name + "-http." + namespace + ".svc.cluster.local:8080"
 	applyEPEProviderConfig(t, scope, name)
@@ -144,24 +143,7 @@ func TestEPEHTTPCallout(t *testing.T) {
 				"Path":   path,
 				"Action": string(encoded),
 			}, httpCalloutProfileYAML).ApplyOrFail(t, kube.CreateOnly)
-			// Wait on the compiled store, not the API object: a rejected or not-yet-
-			// observed profile must never make a fail-open case pass accidentally.
-			harness.RetryAssertion(t, time.Minute, time.Second, func() error {
-				var listing struct {
-					Profiles []struct {
-						Name string `json:"name"`
-					} `json:"profiles"`
-				}
-				if err := readCalloutJSON(ctx, admin+"/debug/profiles", &listing); err != nil {
-					return err
-				}
-				for _, p := range listing.Profiles {
-					if p.Name == profileName {
-						return nil
-					}
-				}
-				return fmt.Errorf("EPE has not compiled %s", profileName)
-			})
+			waitForCalloutProfile(t, origin, profileName)
 			request := func() (err error) {
 				stdout, stderr, err := trafficFixture.Client.Exec(ctx, []string{
 					"curl",
@@ -256,7 +238,7 @@ func TestEPEHTTPCallout(t *testing.T) {
 	}
 	t.Run(
 		"transport-lifecycle",
-		func(t *testing.T) { testDeployedCalloutTransport(t, environment, scope, name, admin, observer, origin) },
+		func(t *testing.T) { testDeployedCalloutTransport(t, environment, scope, name, observer, origin) },
 	)
 }
 
@@ -273,6 +255,24 @@ type calloutInvocation struct {
 			Namespace string `json:"namespace"`
 		} `json:"workload"`
 	} `json:"subject"`
+}
+
+// An independent rule in the same profile confirms xDS delivery without
+// invoking the callout or letting a missing fail-open policy pass.
+func waitForCalloutProfile(t *testing.T, origin, profile string) {
+	t.Helper()
+	harness.RetryAssertion(t, time.Minute, time.Second, func() error {
+		stdout, stderr, err := trafficFixture.Client.Exec(t.Context(), []string{
+			"curl", "-sS", "--max-time", "10", "--noproxy", "*", "-w", "\n%{http_code}", origin + "/ready/" + profile,
+		})
+		if err != nil {
+			return fmt.Errorf("probe %s: %w: %s", profile, err, stderr)
+		}
+		if stdout != profile+"\n418" {
+			return fmt.Errorf("waiting for %s, got %q", profile, stdout)
+		}
+		return nil
+	})
 }
 
 func verifyCalloutDisclosure(t *testing.T, name, phase string, inv calloutInvocation) {
@@ -332,6 +332,12 @@ spec:
   selector:
     matchLabels: {app: {{ .Client }}}
   rules:
+  - name: ready
+    match:
+    - domains: ["*"]
+      paths: [{type: Exact, value: /ready/{{ .Name }}}]
+    actions:
+      block: {statusCode: 418, body: {{ .Name }}}
   - name: scan
     match:
     - domains: ["*"]
@@ -403,7 +409,7 @@ spec:
     args:
     - -namespace={{ .Namespace }}
     - -fail-closed-on-missing-identity=true
-    - -enable-debug=true
+    - --security-profile-source=xds
     - --xds-address=agentiod.{{ .Namespace }}.svc:15012
     - --xds-root-path=/var/run/xds-root/root-cert.pem
     - --xds-token-path=/var/run/xds-token/token

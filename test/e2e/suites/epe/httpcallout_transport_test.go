@@ -55,7 +55,7 @@ func testDeployedCalloutTransport(
 	t *testing.T,
 	environment *e2e.Environment,
 	scope *kube.ResourceScope,
-	name, admin, observer, origin string,
+	name, observer, origin string,
 ) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
@@ -68,18 +68,7 @@ func testDeployedCalloutTransport(
 		"Path":   path,
 		"Action": "{provider: {name: transport}, failStrategy: Block, request: {}}",
 	}, httpCalloutProfileYAML).ApplyOrFail(t, kube.CreateOnly)
-	harness.RetryAssertion(t, time.Minute, 100*time.Millisecond, func() error {
-		var listing struct{ Profiles []struct{ Name string } }
-		if err := readCalloutJSON(ctx, admin+"/debug/profiles", &listing); err != nil {
-			return err
-		}
-		for _, p := range listing.Profiles {
-			if p.Name == name+"-transport" {
-				return nil
-			}
-		}
-		return fmt.Errorf("transport profile not compiled")
-	})
+	waitForCalloutProfile(t, origin, name+"-transport")
 	conn, err := grpc.NewClient(
 		epeForwardPort(t, environment, namespace, name, 9002),
 		grpc.WithTransportCredentials(insecure.NewCredentials()),

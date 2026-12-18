@@ -33,8 +33,9 @@ type policyCollections struct {
 	securityProfiles krt.Collection[policy.CompiledSecurityProfile]
 	egressPolicies   krt.Collection[policy.CompiledEgressPolicy]
 
-	// Workload references depend on identity and authorization names, not rule bodies.
-	trafficBindings krt.Collection[trafficWorkloadBinding]
+	// Project the fields carried by Workloads once per policy, before fan-out.
+	trafficBindings  krt.Collection[trafficWorkloadBinding]
+	securityBindings krt.Collection[securityWorkloadBinding]
 
 	// Shared policy selections keyed by Workload UID, without rule bodies.
 	policyBindings krt.Collection[policy.Bindings]
@@ -117,6 +118,10 @@ func newPolicyCollections(
 			failures.clear("SecurityProfile", profile.ResourceName())
 			return compiled
 		}, options("security-profiles")...)
+	system := newSystemSecurityProfile(configurations, trafficPolicyInputs, failures, options)
+	securityProfiles = krt.JoinCollection([]krt.Collection[policy.CompiledSecurityProfile]{
+		securityProfiles, system,
+	}, options("all-security-profiles")...)
 	egressPolicies := krt.NewManyCollection(configurations.AsCollection(),
 		func(ctx krt.HandlerContext, current configuration) []policy.CompiledEgressPolicy {
 			compiled, err := policy.CompiledEgressPolicies(inputs.RootNamespace, current.Egress)
@@ -144,6 +149,7 @@ func newPolicyCollections(
 		trafficPolicies:  trafficPolicies,
 		trafficBindings:  newTrafficWorkloadBindings(trafficPolicies, inputs.RootNamespace, options),
 		securityProfiles: securityProfiles,
+		securityBindings: newSecurityWorkloadBindings(securityProfiles, options),
 		egressPolicies:   egressPolicies,
 		policyBindings:   policyBindings,
 	}

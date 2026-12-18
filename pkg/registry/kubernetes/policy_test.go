@@ -94,6 +94,39 @@ func TestAgentioConfigTrustedEPEIdentities(t *testing.T) {
 	}
 }
 
+func TestAgentioConfigProtectedBackends(t *testing.T) {
+	base, err := applyAgentioConfig(`
+protectedBackends:
+- {kind: Service, namespace: system, name: agentiod}
+- {kind: Service, namespace: system, name: crl, allowPorts: [80]}
+`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backends := base.GetProtectedBackends()
+	if len(backends) != 2 || !reflect.DeepEqual(backends[1].AllowPorts, []int32{80}) {
+		t.Fatalf("unexpected protected backends: %v", backends)
+	}
+	overlay, err := applyAgentioConfig("protectedBackends: [{kind: Service, namespace: team, name: crl}]", base)
+	if err != nil || len(overlay.GetProtectedBackends()) != 1 || overlay.ProtectedBackends[0].Namespace != "team" {
+		t.Fatalf("expected complete replacement: %v, %v", overlay, err)
+	}
+	cleared, err := applyAgentioConfig("protectedBackends: []", base)
+	if err != nil || len(cleared.GetProtectedBackends()) != 0 {
+		t.Fatalf("empty override did not clear backends: %v, %v", cleared, err)
+	}
+	for _, invalid := range []string{
+		"{kind: Pod, namespace: system, name: epe}",
+		"{kind: Service, name: epe}",
+		"{kind: Service, namespace: system}",
+		"{kind: Service, namespace: system, name: epe}, {kind: Service, namespace: system, name: epe}",
+	} {
+		if _, err := applyAgentioConfig("protectedBackends: ["+invalid+"]", base); err == nil {
+			t.Errorf("accepted invalid protectedBackends: %s", invalid)
+		}
+	}
+}
+
 func TestAgentioConfigEgressAuthorizationOverlay(t *testing.T) {
 	base, err := applyAgentioConfig("egressAuthorization: {deniedCIDRs: [100.100.100.200/32]}", nil)
 	if err != nil {

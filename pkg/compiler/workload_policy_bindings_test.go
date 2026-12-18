@@ -147,12 +147,25 @@ func TestSecurityProfileBodyUpdateDoesNotRecomputeWorkloadPolicies(t *testing.T)
 			t.Fatal("profile and Workload collections did not sync")
 		}
 		synctest.Wait()
+		var bindingEvents int
+		policies.securityBindings.RegisterBatch(func(events []krt.Event[securityWorkloadBinding]) {
+			bindingEvents += len(events)
+		}, false)
+		projections := policies.securityBindings.Metadata()["recomputeTotal"].(uint64)
 		recomputes := workloads.Metadata()["recomputeTotal"].(uint64)
 		body := bodies.GetKey(model.SecurityProfileType + "|" + source.ResourceName())
 		if body == nil {
 			t.Fatal("initial profile body missing")
 		}
 		for _, change := range []func(){
+			func() {
+				source.Spec.TCPRules = []agents.TCPRule{{
+					Name:   "deny",
+					Action: agents.TCPActionDeny,
+					Match:  []agents.TCPMatch{{CIDRs: []string{"10.0.0.1"}}},
+				}}
+			},
+			func() { source.Spec.TCPRules[0].Match[0].CIDRs[0] = "10.0.0.2" },
 			func() { source.Spec.Rules = []agents.SecurityRule{{Name: "http"}} },
 			func() {
 				source.Spec.Inputs = []agents.SecurityProfileInput{{Name: "settings", Inline: map[string]string{"key": "value"}}}
@@ -165,7 +178,14 @@ func TestSecurityProfileBodyUpdateDoesNotRecomputeWorkloadPolicies(t *testing.T)
 			synctest.Wait()
 			current := bodies.GetKey(body.ResourceName())
 			if current == nil || current.Hash == body.Hash {
-				t.Fatal("HTTP configuration change did not publish its body")
+				t.Fatal("profile change did not publish its body")
+			}
+			projections++
+			if got := policies.securityBindings.Metadata()["recomputeTotal"].(uint64); got != projections {
+				t.Fatalf("expected one projection per profile change, got %d total, want %d", got, projections)
+			}
+			if bindingEvents != 0 {
+				t.Fatalf("body-only update emitted %d Workload binding events", bindingEvents)
 			}
 			if got := workloads.Metadata()["recomputeTotal"].(uint64); got != recomputes {
 				t.Fatalf("body-only update triggered %d redundant Workload transforms", got-recomputes)
@@ -175,6 +195,9 @@ func TestSecurityProfileBodyUpdateDoesNotRecomputeWorkloadPolicies(t *testing.T)
 		source.UID = "new"
 		sources.UpdateObject(source)
 		synctest.Wait()
+		if bindingEvents != 1 {
+			t.Fatalf("UID change emitted %d binding events, want 1", bindingEvents)
+		}
 		if got := workloads.Metadata()["recomputeTotal"].(uint64); got != recomputes+count {
 			t.Fatalf("UID change recomputed %d Workloads, want %d", got-recomputes, count)
 		}
@@ -187,8 +210,8 @@ func TestSecurityProfileBodyUpdateDoesNotRecomputeWorkloadPolicies(t *testing.T)
 		synctest.Wait()
 		for _, client := range clients {
 			matched := workloads.GetKey(client.UID)
-			if matched == nil || len(matched.SecurityProfileReferences) != 1 ||
-				matched.SecurityProfileReferences[0].Uid != "new" || len(matched.SNIPolicy.GetRules()) != 1 {
+			if matched == nil || len(matched.SecurityProfileReferences) != 2 ||
+				matched.SecurityProfileReferences[1].Uid != "new" || len(matched.SNIPolicy.GetRules()) != 1 {
 				t.Fatal("identity or SNI change did not reach the bound Workload")
 			}
 		}
@@ -198,7 +221,9 @@ func TestSecurityProfileBodyUpdateDoesNotRecomputeWorkloadPolicies(t *testing.T)
 		sources.DeleteObject(source.ResourceName())
 		synctest.Wait()
 		for _, client := range clients {
-			if matched := workloads.GetKey(client.UID); matched == nil || len(matched.SecurityProfileReferences) != 0 {
+			matched := workloads.GetKey(client.UID)
+			if matched == nil || len(matched.SecurityProfileReferences) != 1 ||
+				matched.SecurityProfileReferences[0].Name != model.SystemSecurityProfileKey {
 				t.Fatal("deleted profile binding retained")
 			}
 		}

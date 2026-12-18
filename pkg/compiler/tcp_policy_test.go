@@ -58,7 +58,7 @@ func TestSecurityProfileDeliveryAndInvalidUpdates(t *testing.T) {
 
 	testutil.Eventually(t, func() bool {
 		refs, _ := securityReferencesAt(t, f.compiler, model.ResourceKey{TypeURL: model.AddressType, Name: worker.UID})
-		return current() == nil && len(refs.GetResources()) == 1 && refs.Resources[0].Uid == profile.UID &&
+		return current() == nil && len(refs.GetResources()) == 2 && refs.Resources[1].Uid == profile.UID &&
 			f.compiler.Failures()["SecurityProfile/"+profile.ResourceName()] != ""
 	}, "invalid first policy keeps its reference without publishing an empty allow policy")
 	profile.Spec = *profile.Spec.DeepCopy()
@@ -79,7 +79,7 @@ func TestSecurityProfileDeliveryAndInvalidUpdates(t *testing.T) {
 	f.securityProfiles.ConditionalUpdateObject(profile)
 	testutil.Eventually(t, func() bool {
 		refs, _ := securityReferencesAt(t, f.compiler, model.ResourceKey{TypeURL: model.AddressType, Name: worker.UID})
-		return current() == nil && len(refs.GetResources()) == 1 && refs.Resources[0].Uid == profile.UID
+		return current() == nil && len(refs.GetResources()) == 2 && refs.Resources[1].Uid == profile.UID
 	}, "invalid replacement cannot inherit the previous profile body")
 	profile.Spec = *profile.Spec.DeepCopy()
 	profile.Spec.TCPRules = nil

@@ -272,14 +272,7 @@ func TestSandboxServerFirstSecurityProfile(t *testing.T) {
 	src := trafficFixture.Client
 	src.CallOrFail(t, request.WithCheck(check.OK()))
 	src.CallOrFail(t, control.WithCheck(check.OK()))
-	rejected := check.And(check.Error(), func(result echo.Result, err error) error {
-		attempt := result.Attempts[len(result.Attempts)-1]
-		message := err.Error() + attempt.Stdout + attempt.Stderr
-		if strings.Contains(message, "EOF") || strings.Contains(message, "connection reset by peer") {
-			return nil
-		}
-		return fmt.Errorf("want closed TCP connection, got %w", err)
-	})
+	rejected := closedTCPConnection()
 	var active *e2econfig.Plan
 	for index, tc := range []struct {
 		name   string
@@ -321,4 +314,84 @@ func TestSandboxServerFirstSecurityProfile(t *testing.T) {
 	}
 	active.DeleteOrFail(t)
 	src.CallOrFail(t, request.WithCheck(check.OK()))
+}
+
+func closedTCPConnection() echo.Checker {
+	return check.And(check.Error(), func(result echo.Result, err error) error {
+		attempt := result.Attempts[len(result.Attempts)-1]
+		message := err.Error() + attempt.Stdout + attempt.Stderr
+		if strings.Contains(message, "EOF") || strings.Contains(message, "connection reset by peer") {
+			return nil
+		}
+		return fmt.Errorf("want closed TCP connection, got %w", err)
+	})
+}
+
+// Keep both backends alive throughout the selector change so a closed
+// connection proves enforcement against the endpoint, not Pod termination.
+func TestProtectedHeadlessService(t *testing.T) {
+	environment, scope := rig.BeginScenario(t)
+	namespace := resolvedAgentioConfig.Namespace
+	backend := func(name string) echo.Instance {
+		return echo.Deploy(t, environment, echo.Config{
+			Name:      name,
+			Namespace: namespace,
+			Ports: []echo.Port{{
+				Name:         "tcp",
+				Protocol:     echo.TCP,
+				ServicePort:  9092,
+				WorkloadPort: 19092,
+				ServerFirst:  true,
+			}},
+		})
+	}
+	first, second := backend("access-first"), backend("access-second")
+	firstIP := first.WorkloadsOrFail(t)[0].Address
+	secondIP := second.WorkloadsOrFail(t)[0].Address
+	rig.ApplyConfig(t, scope, map[string]any{
+		"Namespace": namespace,
+		"Rules":     `[{"ports":[19092]}]`,
+	}, tcpPassthroughConfig+`    protectedBackends:
+    - kind: Service
+      namespace: {{ .Namespace }}
+      name: protected-headless
+      allowPorts: [9092]
+`)
+	call := func(address string, checker echo.Checker) {
+		t.Helper()
+		trafficFixture.Client.CallOrFail(t, echo.CallOptions{
+			Protocol:    echo.TCP,
+			Address:     address,
+			Port:        19092,
+			ServerFirst: true,
+			Count:       1,
+			Timeout:     5 * time.Second,
+			Retry:       harness.FixedRetry(2*time.Minute, time.Second),
+			Check:       checker,
+		})
+	}
+	protected := func(target echo.Instance) *e2econfig.Plan {
+		return e2econfig.New(scope).Eval(namespace, target.Name(), `
+apiVersion: v1
+kind: Service
+metadata:
+  name: protected-headless
+spec:
+  clusterIP: None
+  selector: {app: "{{ . }}"}
+  ports: [{name: tcp, port: 9092, targetPort: 19092}]
+`)
+	}
+	call(firstIP, check.OK())
+	call(secondIP, check.OK())
+	protected(first).ApplyOrFail(t, kube.CreateOnly)
+	call(firstIP, closedTCPConnection())
+	call(secondIP, check.OK())
+
+	replacement := protected(second)
+	replacement.ApplyOrFail(t, kube.ReconcileOwned)
+	call(secondIP, closedTCPConnection())
+	call(firstIP, check.OK())
+	replacement.DeleteOrFail(t)
+	call(secondIP, check.OK())
 }

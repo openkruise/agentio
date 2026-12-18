@@ -107,9 +107,14 @@ func TestEgressEPEFixtureXDSArguments(t *testing.T) {
 		if slices.Contains(args, "--enable-xds-egressauthz") {
 			t.Fatalf("removed TrafficPolicy authorization argument: %v", args)
 		}
-		if !slices.Contains(args, "--xds-address=agentiod.agentio-system.svc:15012") ||
+		if !slices.Contains(args, "--security-profile-source=xds") ||
+			!slices.Contains(args, "--xds-address=agentiod.agentio-system.svc:15012") ||
 			pod.Spec.ServiceAccountName != "agentio-epe" {
-			t.Fatalf("fixture must configure EPE WDS: args=%v account=%s", args, pod.Spec.ServiceAccountName)
+			t.Fatalf(
+				"fixture must configure xDS profiles and WDS: args=%v account=%s",
+				args,
+				pod.Spec.ServiceAccountName,
+			)
 		}
 	}
 	if !found {
@@ -140,6 +145,9 @@ func TestCredentialProviderFixtureSandboxMode(t *testing.T) {
 		var pod corev1.Pod
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, &pod); err != nil {
 			t.Fatal(err)
+		}
+		if !slices.Contains(pod.Spec.Containers[0].Args, "--security-profile-source=xds") {
+			t.Fatal("credential-provider EPE must use xDS profiles")
 		}
 		if !slices.Contains(pod.Spec.Containers[0].Env, corev1.EnvVar{Name: "AGENTIO_SANDBOX_MODE", Value: "true"}) {
 			t.Fatal("credential-provider EPE must enable Sandbox mode for its Sandbox caller")

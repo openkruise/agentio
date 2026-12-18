@@ -93,6 +93,10 @@ message AgentioConfig {
   //               model: "%EVENT(llm.request.model)%"
   //               tokens: "%EVENT(llm.usage.totalTokens)%"
   google.protobuf.Struct body_processing = 10;
+
+  // Backends protected by the shared xDS TCP profile before user policies.
+  // A supplied list replaces the lower layer. An empty list disables protection.
+  repeated ProtectedBackend protected_backends = 11;
 }
 
 // EgressGateway describes one sandbox egress gateway's behavior. The same
@@ -644,4 +648,17 @@ message EgressAuthorization {
   // Loopback, unspecified and link-local addresses are always denied.
   // Alibaba Cloud metadata (100.100.100.200/32) requires an explicit entry.
   repeated string denied_cidrs = 1 [json_name = "deniedCIDRs"];
+}
+
+// ProtectedBackend denies all TCP ports on a Service's ClusterIPs and the
+// IP addresses in its EndpointSlices, including headless Services.
+message ProtectedBackend {
+  // Required. Currently only Service is supported.
+  string kind = 1;
+  string namespace = 2;
+  string name = 3;
+
+  // Declared TCP Service ports to allow on ClusterIPs only. These exceptions
+  // take precedence over user profiles and never apply to backend addresses.
+  repeated int32 allow_ports = 4;
 }

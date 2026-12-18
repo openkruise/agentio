@@ -262,14 +262,12 @@ func TestSandboxInlinePolicyLifecycle(t *testing.T) {
     block: {statusCode: 452, body: sandbox-v2}
 `)
 	check("sandbox-v2", 452)
-	f.staleProfiles(t, 0)
-	// Both publishers must observe the invalid update before checking retained rules.
+	// Wait for Agentiod to reject the update before checking the last published rules.
 	f.rules(t, caller, `[{`)
-	f.compileFailure(t, caller)
-	f.staleProfiles(t, 1)
+	f.wantCompileFailure(t, caller, true)
 	check("sandbox-v2", 452)
 	f.rules(t, caller, sandboxHTTPRules("sandbox-restored", 451))
-	f.staleProfiles(t, 0)
+	f.wantCompileFailure(t, caller, false)
 	check("sandbox-restored", 451)
 	f.rules(t, caller, `[]`)
 	check("Hostname=", http.StatusOK)

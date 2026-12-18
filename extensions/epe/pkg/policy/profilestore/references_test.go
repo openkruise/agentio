@@ -22,6 +22,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/kube/controllers"
+	"github.com/openkruise/agentio/pkg/model"
 )
 
 func TestDeletedProfileGraceOnlyServesExplicitReferences(t *testing.T) {
@@ -162,9 +163,11 @@ func TestResolveSecurityProfileReferences(t *testing.T) {
 	s.GlobalProfileSet(newTestGlobalProfile("g", nil))
 	subj := subject.Subject{
 		Workload: subject.Workload{
-			Namespace:                 "ns",
-			Name:                      "pod",
-			SecurityProfileReferences: []string{"namespaced/ns/b", "global/g", "namespaced/ns/a"},
+			Namespace: "ns",
+			Name:      "pod",
+			SecurityProfileReferences: []string{
+				model.SystemSecurityProfileKey, "namespaced/ns/b", "global/g", "namespaced/ns/a",
+			},
 		},
 	}
 	got, err := s.ResolveProfiles(t.Context(), subj)
