@@ -57,7 +57,9 @@ Request and response bodies are not expression-visible. EPE's response-body and 
 
 ## Token-header evaluation
 
-`apiKey.targetHeaders` and `apiKey.value` use separate selector and value evaluations. A selector CEL expression sees the standard `request`, `pod`, `profile`, `rule`, and `inputs` variables; it never sees `token`. It must return a list of header names. All selectors observe the original request snapshot, before any selected header is mutated. Header names returned by a selector, like statically configured names, are canonicalized to lowercase before they are used. Token-header CEL does not expose the unbounded `lists.range` constructor, and each selector or value evaluation has a runtime cost limit of 10,000 CEL cost units; a size or cost violation follows the transformation's `failStrategy` like any other evaluation error.
+`apiKey.targetHeaders.cel` and `apiKey.value.cel` share the request variables and CEL extensions used by audit conditions and provider parameters, including `lists.range`. Each selector evaluation and each per-header value evaluation has its own limit of 10,000 CEL cost units. A transformation can target at most 64 headers across all selectors. Exceeding either limit triggers the transformation's `failStrategy`.
+
+Selectors see the original request snapshot and cannot access `token` or `header`. A selector must return a list of header names. EPE converts both static and selected names to lowercase before use.
 
 A value CEL expression sees that same standard context plus `token` and `header.name`/`header.value`. Here `token` is the resolved transformation credential, not the sandbox bearer token. It must return a string. `header.name` is the canonicalized target name, while `header.value` is the target's original request value. A selector that returns no names is a successful no-op and skips credential access entirely.
 

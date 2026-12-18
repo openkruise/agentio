@@ -442,7 +442,7 @@ Path matching excludes the query string. Query matching uses the first percent-d
 
 ### CEL variables
 
-Audit conditions and provider parameter values compile in separate CEL environments that share these request-time variables:
+Audit conditions, credential provider parameters, and API key header expressions share the same request variables and CEL extensions. The table also lists variables specific to each expression type.
 
 | Variable | CEL type | Values |
 | --- | --- | --- |
@@ -451,6 +451,8 @@ Audit conditions and provider parameter values compile in separate CEL environme
 | `profile` | `map<string, string>` | `name`, `namespace` (empty for a global profile). |
 | `rule` | `map<string, string>` | `name`. |
 | `inputs` | `map<string, dyn>` | Named inline/ConfigMap inputs; nil when none are configured. Any read fails when the profile's inputs are unavailable. |
+| `token` | string | `apiKey.value.cel` only. The resolved credential. |
+| `header` | `map<string, string>` | `apiKey.value.cel` only. The target header's lowercase `name` and original `value`. |
 | `result` | string | Audit only: final disposition. A provider parameter that references it is rejected during compilation. |
 | `reasons` | `list<string>` | Audit only. Reason codes for the final stream result. |
 

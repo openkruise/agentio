@@ -192,6 +192,21 @@ func TestScenario_MissingSecretFailStrategy(t *testing.T) {
 	})
 }
 
+func TestScenario_ApiKeyRequestListExtensions(t *testing.T) {
+	payload := `{
+		"credentialRef": {"secret": {"name": "api-cred", "namespace": "test-ns"}},
+		"apiKey": {
+			"targetHeaders": {"cel": "lists.range(2).map(i, 'x-key-' + string(i))"},
+			"value": {"cel": "[header.name, token].reverse().join(':')"}
+		}
+	}`
+	h := newInjectHarness(t, payload, apiKeySecret("test-ns", "api-cred", "example"))
+	v := h.Run(t, injectRequest())
+	v.RequireOutcome(t, "mutated")
+	v.RequireHeader(t, "x-key-0", "example:x-key-0")
+	v.RequireHeader(t, "x-key-1", "example:x-key-1")
+}
+
 func TestScenario_ApiKeyRegexSelectorAndValue(t *testing.T) {
 	payload := `{
 		"credentialRef": {"secret": {"name": "api-cred", "namespace": "test-ns"}},

@@ -36,7 +36,7 @@ var (
 )
 
 // commonEnvOptions declares the request-time variables and extensions shared
-// by audit conditions and credential-provider parameter values.
+// by audit conditions, provider parameters, and API key header expressions.
 func commonEnvOptions() []cel.EnvOption {
 	return []cel.EnvOption{
 		cel.Variable("request", cel.MapType(cel.StringType, cel.DynType)),
