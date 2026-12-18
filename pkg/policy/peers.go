@@ -20,6 +20,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"strings"
 
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -77,7 +78,7 @@ func projectPeerPod(p *corev1.Pod) peerPod {
 
 type workloadPeerResult struct {
 	ref       *agentsv1alpha1.TrafficPolicyWorkloadRef
-	addresses []*securityv1.Address
+	addresses []*securityv1.TrafficPolicy_Address
 }
 
 // Share lookups only within one compilation so each KRT context registers
@@ -88,7 +89,7 @@ func (cache *workloadPeerCache) resolve(
 	ctx krt.HandlerContext,
 	ref *agentsv1alpha1.TrafficPolicyWorkloadRef,
 	inputs TrafficPolicyInputs,
-) []*securityv1.Address {
+) []*securityv1.TrafficPolicy_Address {
 	for _, hit := range *cache {
 		if hit.ref.Namespace == ref.Namespace && maps.Equal(hit.ref.Selector, ref.Selector) {
 			return hit.addresses
@@ -99,7 +100,11 @@ func (cache *workloadPeerCache) resolve(
 		return a.name == b.name && slices.Equal(a.ips, b.ips)
 	}, krt.FilterLabel(ref.Selector), krt.FilterIndex(inputs.PodsByNamespace, ref.Namespace))
 	slices.SortFunc(pods, func(a, b peerPod) int { return cmp.Compare(a.name, b.name) })
-	var addresses []*securityv1.Address
+	var count int
+	for _, pod := range pods {
+		count += len(pod.ips)
+	}
+	addresses := make([]*securityv1.TrafficPolicy_Address, 0, count)
 	for _, pod := range pods {
 		for _, ip := range pod.ips {
 			addresses = appendAddress(addresses, ip.IP)
@@ -109,12 +114,15 @@ func (cache *workloadPeerCache) resolve(
 	return addresses
 }
 
-func appendAddress(addresses []*securityv1.Address, value string) []*securityv1.Address {
+func appendAddress(addresses []*securityv1.TrafficPolicy_Address, value string) []*securityv1.TrafficPolicy_Address {
 	prefix, err := parsePrefix(value)
 	if err != nil {
 		return addresses
 	}
-	return append(addresses, &securityv1.Address{Address: prefix.Addr().AsSlice(), Length: uint32(prefix.Bits())})
+	return append(addresses, &securityv1.TrafficPolicy_Address{
+		Address: prefix.Addr().AsSlice(),
+		Length:  uint32(prefix.Bits()),
+	})
 }
 
 func resolvePeers(
@@ -123,8 +131,8 @@ func resolvePeers(
 	policyNamespace string,
 	inputs TrafficPolicyInputs,
 	cache *workloadPeerCache,
-) []*securityv1.Address {
-	result := make([]*securityv1.Address, 0)
+) []*securityv1.TrafficPolicy_Address {
+	result := make([]*securityv1.TrafficPolicy_Address, 0)
 	for _, peer := range peers {
 		switch {
 		case peer.CIDR != "":
@@ -138,19 +146,30 @@ func resolvePeers(
 			}
 			for _, address := range resolved {
 				if address.IsValid() {
-					result = appendAddress(result, address.String())
+					result = append(result, &securityv1.TrafficPolicy_Address{
+						Address: address.AsSlice(),
+						Length:  uint32(address.BitLen()),
+					})
 				}
 			}
 		case peer.Workload != nil:
-			result = append(result, cache.resolve(ctx, peer.Workload, inputs)...)
+			addresses := cache.resolve(ctx, peer.Workload, inputs)
+			// A single peer can share the immutable slice across rules.
+			if len(peers) == 1 {
+				return addresses
+			}
+			result = append(result, addresses...)
 		}
 	}
 	return result
 }
 
 func parsePrefix(value string) (netip.Prefix, error) {
-	if prefix, err := netip.ParsePrefix(value); err == nil {
-		return prefix, nil
+	// Pod and Service IPs have no prefix length. Avoid a parse error for each address.
+	if strings.Contains(value, "/") {
+		if prefix, err := netip.ParsePrefix(value); err == nil {
+			return prefix, nil
+		}
 	}
 	address, err := netip.ParseAddr(value)
 	if err != nil {
@@ -184,11 +203,11 @@ func (a peerSlice) equal(b peerSlice) bool {
 
 func appendServiceAddresses(
 	ctx krt.HandlerContext,
-	addresses []*securityv1.Address,
+	addresses []*securityv1.TrafficPolicy_Address,
 	ref *agentsv1alpha1.TrafficPolicyServiceRef,
 	policyNamespace string,
 	inputs TrafficPolicyInputs,
-) []*securityv1.Address {
+) []*securityv1.TrafficPolicy_Address {
 	namespace := cmp.Or(ref.Namespace, policyNamespace)
 	name := cmp.Or(ref.Name, "*")
 	var filter krt.FetchOption

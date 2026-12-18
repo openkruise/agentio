@@ -59,6 +59,54 @@ func TestWorkloadPeerCacheScope(t *testing.T) {
 	}
 }
 
+func TestWorkloadPeerSharesNativeAddresses(t *testing.T) {
+	pods := krt.NewStaticCollection(nil, []*corev1.Pod{{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "api"},
+		Status:     corev1.PodStatus{PodIPs: []corev1.PodIP{{IP: "10.0.0.1"}, {IP: "invalid"}}},
+	}}, krt.WithStop(t.Context().Done()))
+	dnsIP := netip.MustParseAddr("2001:db8::1")
+	inputs := testTrafficPolicyInputs("root", nil, nil, pods, func(string) []netip.Addr {
+		return []netip.Addr{{}, dnsIP}
+	})
+	peer := agentsv1alpha1.TrafficPolicyPeer{Workload: &agentsv1alpha1.TrafficPolicyWorkloadRef{Namespace: "ns"}}
+	rules := model.TrafficPolicyRules{
+		Ingress: &agentsv1alpha1.TrafficPolicyDirection{Rules: []agentsv1alpha1.TrafficPolicyRule{
+			{Action: agentsv1alpha1.RuleActionAllow, From: []agentsv1alpha1.TrafficPolicyPeer{peer}},
+		}},
+		Egress: &agentsv1alpha1.TrafficPolicyDirection{Rules: []agentsv1alpha1.TrafficPolicyRule{
+			{Action: agentsv1alpha1.RuleActionAllow, To: []agentsv1alpha1.TrafficPolicyPeer{peer}},
+			{
+				Action: agentsv1alpha1.RuleActionReject,
+				To:     []agentsv1alpha1.TrafficPolicyPeer{peer, {CIDR: "192.0.2.0/24"}},
+			},
+			{
+				Action: agentsv1alpha1.RuleActionAllow,
+				To:     []agentsv1alpha1.TrafficPolicyPeer{peer, {FQDN: "api.example"}},
+			},
+		}},
+	}
+	p, err := CompileTrafficPolicyRules(krt.TestingDummyContext{}, rules, "ns", inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := p.Ingress.Rules[0].Match.SourceIps
+	dst := p.Egress.Rules[0].Match.DestinationIps
+	if len(src) != 1 || len(dst) != 1 || &src[0] != &dst[0] {
+		t.Fatal("single-peer rules did not share the workload address slice")
+	}
+	// The skipped invalid IP leaves spare capacity. Appending to the shared
+	// slice would let one mixed rule overwrite the other rule's second peer.
+	for i, want := range []*securityv1.TrafficPolicy_Address{
+		{Address: []byte{192, 0, 2, 0}, Length: 24},
+		{Address: dnsIP.AsSlice(), Length: 128},
+	} {
+		got := p.Egress.Rules[i+1].Match.DestinationIps
+		if len(got) != 2 || got[0] != src[0] || !proto.Equal(got[1], want) {
+			t.Fatalf("mixed rule %d addresses = %v, want shared workload address followed by %v", i, got, want)
+		}
+	}
+}
+
 func TestWorkloadPeerDependencies(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stop := t.Context().Done()
