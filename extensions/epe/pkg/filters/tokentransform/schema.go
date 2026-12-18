@@ -313,10 +313,8 @@ func compileHeaderRules(rules []headerSpec, apiKeyPath ...string) (ApiKeyConfig,
 	return ApiKeyConfig{Headers: compiled}, nil
 }
 
-// newTokenHeaderCELEnv is intentionally separate from eval.NewRequestEnv:
-// token-header CEL runs on every selected request and must not expose a
-// request-controlled collection constructor. ListsVersion(1) retains bounded
-// list helpers while omitting lists.range, which was introduced in version 2.
+// newTokenHeaderCELEnv pins ListsVersion(1) separately from eval.NewRequestEnv
+// to keep lists.range from allocating a list of a request-specified size.
 func newTokenHeaderCELEnv(extra ...cel.EnvOption) (*cel.Env, error) {
 	options := []cel.EnvOption{
 		cel.Variable("request", cel.MapType(cel.StringType, cel.DynType)),
@@ -324,7 +322,9 @@ func newTokenHeaderCELEnv(extra ...cel.EnvOption) (*cel.Env, error) {
 		cel.Variable("profile", cel.MapType(cel.StringType, cel.StringType)),
 		cel.Variable("rule", cel.MapType(cel.StringType, cel.StringType)),
 		cel.Variable("inputs", cel.MapType(cel.StringType, cel.DynType)),
+		cel.OptionalTypes(),
 		ext.Bindings(),
+		ext.Regex(),
 		ext.Strings(),
 		ext.Sets(),
 		ext.Lists(ext.ListsVersion(1)),

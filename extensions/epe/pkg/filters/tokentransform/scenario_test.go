@@ -192,6 +192,23 @@ func TestScenario_MissingSecretFailStrategy(t *testing.T) {
 	})
 }
 
+func TestScenario_ApiKeyRegexSelectorAndValue(t *testing.T) {
+	payload := `{
+		"credentialRef": {"secret": {"name": "api-cred", "namespace": "test-ns"}},
+		"apiKey": {
+			"targetHeaders": {"cel": "request.headers.filter(name, regex.extract(name, '^x-api-key-[0-9]+$').hasValue())"},
+			"value": {"cel": "regex.replace(token, '^key:(.+)$', r'Bearer \\1')"}
+		}
+	}`
+	h := newInjectHarness(t, payload, apiKeySecret("test-ns", "api-cred", "key:example"))
+	v := h.Run(t, injectRequest().Header("x-api-key-1", "old").Header("x-api-key-other", "keep"))
+	v.RequireOutcome(t, "mutated")
+	v.RequireHeader(t, "x-api-key-1", "Bearer example")
+	if got := v.RequestHeaderValues("x-api-key-other"); len(got) != 0 {
+		t.Fatalf("unexpected mutation of unselected header: %v", got)
+	}
+}
+
 func TestScenario_ApiKeyHeaderSelectorFetchesOnceAndTouchesOnlySelectedHeaders(t *testing.T) {
 	provider := credentialtest.NewAPIKeyProvider(t, "provider-token")
 	payload := `{

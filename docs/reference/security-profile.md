@@ -460,6 +460,18 @@ CEL receives ordinary maps, so indexing a missing header, label, query parameter
 
 `json.decode(string)` parses one JSON value: objects become string-keyed maps, arrays become lists, numbers become doubles, and strings, booleans, and null retain their types. Invalid or empty JSON, including trailing data, raises an evaluation error rather than falling back to the original string.
 
+### CEL regular expressions
+
+Audit conditions, credential provider parameters, and API key header selectors and values support the following CEL functions.
+
+| Expression | Result |
+| --- | --- |
+| `regex.extract(request.path, '^/v([0-9]+)').orValue('unknown')` | Returns `'1'` for `/v1/chat` and `'unknown'` for `/chat`. Use `.hasValue()` for a boolean condition. |
+| `regex.extractAll(request.host, '[^.]+')` | Returns `['api', 'example', 'com']` for `api.example.com`. |
+| `regex.replace(request.path, '^/v([0-9]+)/', r'/versions/\1/')` | Maps `/v1/chat` to `/versions/1/chat`. The raw CEL string preserves the backslash in the capture reference. |
+
+The extraction functions accept at most one capture group. With no capture group they return the whole match. Use a fixed pattern and keep the input short when collecting all matches, since the result list grows with the number of matches.
+
 ### Go templates
 
 Go templates use `missingkey=zero`. In addition to Go's built-in functions (`index`, `len`, `printf`), EPE exposes this helper allowlist:
