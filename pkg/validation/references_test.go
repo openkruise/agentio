@@ -39,11 +39,13 @@ func TestTrafficPolicyServiceExistence(t *testing.T) {
 			Name:   "global",
 			Global: true,
 			Spec: agents.TrafficPolicySpec{
-				Egress: &agents.TrafficPolicyDirection{Rules: []agents.TrafficPolicyRule{{To: []agents.TrafficPolicyPeer{
-					{Service: &agents.TrafficPolicyServiceRef{Name: "api"}},
-					{Service: &agents.TrafficPolicyServiceRef{Namespace: "root", Name: "api"}},
-					{Service: &agents.TrafficPolicyServiceRef{Name: "*"}},
-				}}}},
+				Egress: &agents.TrafficPolicyDirection{
+					Rules: []agents.TrafficPolicyRule{{To: []agents.TrafficPolicyPeer{
+						{Service: &agents.TrafficPolicyServiceRef{Name: "api"}},
+						{Service: &agents.TrafficPolicyServiceRef{Namespace: "root", Name: "api"}},
+						{Service: &agents.TrafficPolicyServiceRef{Name: "*"}},
+					}}},
+				},
 			},
 		}
 		sources := krt.NewStaticCollection(nil, []model.TrafficPolicy{src}, krt.WithStop(stop))
