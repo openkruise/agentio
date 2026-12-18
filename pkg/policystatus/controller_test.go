@@ -17,7 +17,6 @@ package policystatus
 import (
 	"context"
 	"encoding/json"
-	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +24,6 @@ import (
 	agents "github.com/openkruise/agents-api/agents/v1alpha1"
 	"istio.io/istio/pkg/test/util/assert"
 	corev1 "k8s.io/api/core/v1"
-	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
@@ -55,12 +53,9 @@ func testController(t *testing.T, scoped bool) (*Controller, *registry.Registry)
 		GlobalTrafficPolicyObjects:   mutable[*agents.GlobalTrafficPolicy](t).AsCollection(),
 		ConfigMaps:                   mutable[*corev1.ConfigMap](t).AsCollection(),
 		Secrets:                      mutable[*corev1.Secret](t).AsCollection(),
-		Pods:                         mutable[*corev1.Pod](t).AsCollection(),
 		KubernetesServices:           mutable[*corev1.Service](t).AsCollection(),
-		EndpointSlices:               mutable[*discoveryv1.EndpointSlice](t).AsCollection(),
 	}
-	c, err := New(kube.NewFakeClient(), r, "system", testReferences(t, r, scoped),
-		func(krt.HandlerContext, string) []netip.Addr { return nil }, t.Context().Done())
+	c, err := New(kube.NewFakeClient(), r, "system", testReferences(t, r, scoped), t.Context().Done())
 	assert.NoError(t, err)
 	assert.Equal(t, c.results.WaitUntilSynced(t.Context().Done()), true)
 	return c, r
@@ -404,13 +399,16 @@ func TestTrafficReferencesAndValidation(t *testing.T) {
 	services := mutable[*corev1.Service](t)
 	r.KubernetesServices = services.AsCollection()
 	c.references = testReferences(t, r, false)
-	c.traffic.Services = r.KubernetesServices
 	var spec agents.TrafficPolicySpec
 	assert.NoError(
 		t,
 		json.Unmarshal(
 			[]byte(
-				`{"egress":{"rules":[{"action":"allow","to":[{"service":{"name":"api"}},{"fqdn":"api.example.com"}]}]}}`,
+				`{"egress":{"rules":[{"action":"allow","to":[
+				{"service":{"name":"api"}},
+				{"workload":{"namespace":"demo","selector":{"role":"api"}}},
+				{"fqdn":"api.example.com"}
+			]}]}}`,
 			),
 			&spec,
 		),
@@ -420,10 +418,13 @@ func TestTrafficReferencesAndValidation(t *testing.T) {
 	results := krt.NewCollection(sources.AsCollection(), c.trafficStatus, krt.WithStop(t.Context().Done()))
 	awaitResult(t, results, s.ResourceName(), metav1.ConditionTrue, metav1.ConditionFalse, "ServiceNotFound")
 	services.UpdateObject(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "demo"}})
-	// The fixture's DNS resolver still returns no addresses.
+	// No Pod or EndpointSlice collection or DNS resolver is needed for status.
 	awaitResult(t, results, s.ResourceName(), metav1.ConditionTrue, metav1.ConditionTrue, reasonResolvedRefs)
+	services.DeleteObject("demo/api")
+	awaitResult(t, results, s.ResourceName(), metav1.ConditionTrue, metav1.ConditionFalse, "ServiceNotFound")
+
 	invalid := spec.DeepCopy()
-	invalid.Priority = -1
+	invalid.Egress.Rules[0].Ports = []agents.TrafficPolicyPort{{Protocol: "TCP", Port: new(int32(65536))}}
 	s.Traffic = invalid
 	sources.UpdateObject(s)
 	awaitResult(t, results, s.ResourceName(), metav1.ConditionFalse, metav1.ConditionTrue, reasonResolvedRefs)
@@ -474,8 +475,7 @@ func TestSourcesExcludeStatusUpdates(t *testing.T) {
 	traffic.UpdateObject(&agents.TrafficPolicy{ObjectMeta: meta})
 	globalTraffic.UpdateObject(&agents.GlobalTrafficPolicy{ObjectMeta: globalMeta})
 	assert.EventuallyEqual(t, func() bool { return len(sources.List()) == 4 }, true)
-	controller, err := New(kube.NewFakeClient(), r, "system", testReferences(t, r, false),
-		func(krt.HandlerContext, string) []netip.Addr { return nil }, t.Context().Done())
+	controller, err := New(kube.NewFakeClient(), r, "system", testReferences(t, r, false), t.Context().Done())
 	assert.NoError(t, err)
 	for _, key := range []string{"securityprofiles/demo/test", "globalsecurityprofiles//test", "trafficpolicies/demo/test", "globaltrafficpolicies//test"} {
 		awaitResult(

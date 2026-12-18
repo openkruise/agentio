@@ -56,11 +56,9 @@ func (c *Controller) trafficStatus(ctx krt.HandlerContext, s source) *result {
 	if errs := policy.ValidateTrafficPolicy(p.Spec); len(errs) != 0 {
 		err = errs.ToAggregate()
 	} else {
-		compiled, compileErr := policy.CompileTrafficPolicy(ctx, p, c.traffic)
-		err = compileErr
-		if err == nil {
-			_, err = policy.TrafficPolicyAsAuthorizations(*compiled, p, c.namespace)
-		}
+		// Rule validation above covers actions and ports. Resolving live peers
+		// can change the address set, but cannot invalidate a rule.
+		_, err = policy.TrafficPolicyAttachment(p, c.namespace)
 	}
 	accepted := condition(conditionAccepted, metav1.ConditionTrue, reasonAccepted,
 		messageAccepted, s.Metadata.Generation)

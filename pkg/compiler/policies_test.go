@@ -42,7 +42,7 @@ func TestTrafficPolicyCompilesBothResourcesWithOneResolution(t *testing.T) {
 	worker := testWorkload("demo", "client", "10.0.0.1")
 	fixture.workloads.UpdateObject(worker)
 	fixture.sandboxes.UpdateObject(testSandboxForWorkload(worker))
-	fixture.trafficPolicies.UpdateObject(model.TrafficPolicy{
+	source := model.TrafficPolicy{
 		Name:      "api",
 		Namespace: "demo",
 		Spec: agentsv1alpha1.TrafficPolicySpec{
@@ -51,7 +51,8 @@ func TestTrafficPolicyCompilesBothResourcesWithOneResolution(t *testing.T) {
 				To:     []agentsv1alpha1.TrafficPolicyPeer{{FQDN: "api.example.com"}},
 			}}},
 		},
-	})
+	}
+	fixture.trafficPolicies.UpdateObject(source)
 	waitSynced(t, fixture.compiler)
 	nativeKey := model.ResourceKey{TypeURL: model.TrafficPolicyType, Name: "namespaces/demo/trafficPolicies/api"}
 	legacyKey := model.ResourceKey{TypeURL: model.WorkloadAuthorizationType, Name: "demo/api-egress"}
@@ -97,6 +98,23 @@ func TestTrafficPolicyCompilesBothResourcesWithOneResolution(t *testing.T) {
 		legacyAddress.Length != 32 {
 		t.Fatalf("resolved addresses differ: native=%v legacy=%v", nativeAddress, legacyAddress)
 	}
+
+	// Priority lives on the attachment, so only the legacy wire payload changes.
+	resolvedNative, _ := currentSnapshot(t, fixture.compiler).Get(nativeKey)
+	source.Spec.Priority = 42
+	fixture.trafficPolicies.UpdateObject(source)
+	testutil.Eventually(t, func() bool {
+		current := currentSnapshot(t, fixture.compiler)
+		body, found := current.Get(nativeKey)
+		auth, ok := current.Get(legacyKey)
+		if !found || !ok || body.Hash != resolvedNative.Hash {
+			return false
+		}
+		updated := new(securityv1.Authorization)
+		ext := new(extensionsv1.TrafficPolicyExtension)
+		return proto.Unmarshal(auth.Value.Value, updated) == nil && len(updated.AuthExtensions) == 1 &&
+			updated.AuthExtensions[0].GetConfig().UnmarshalTo(ext) == nil && ext.Priority == source.Spec.Priority
+	}, "priority-only update changes Authorization without changing native rules")
 }
 
 func TestTrafficPolicyAuthorizationDirectionsUpdate(t *testing.T) {

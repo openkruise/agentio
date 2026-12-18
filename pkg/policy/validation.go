@@ -22,7 +22,7 @@ import (
 )
 
 // ValidateTrafficPolicy checks configuration without resolving live peers.
-// Missing Services, Pods and DNS records are reported by policy status instead.
+// Policy status checks named Service references separately. Empty address sets are valid.
 func ValidateTrafficPolicy(spec agentsv1alpha1.TrafficPolicySpec) field.ErrorList {
 	root := field.NewPath("spec")
 	errs := metavalidation.ValidateLabelSelector(

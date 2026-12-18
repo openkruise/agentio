@@ -4,9 +4,9 @@
 
 | Condition | True | False |
 | --- | --- | --- |
-| `Accepted` | SecurityProfile passed API static validation, or TrafficPolicy passed API validation and native compilation. | `InvalidConfiguration` identifies a validation or compilation error. |
+| `Accepted` | The policy passed static validation, including rule and target checks for TrafficPolicy. | `InvalidConfiguration` identifies a validation error. |
 | `ResolvedRefs` | Agentiod has no confirmed reference errors. The reason is `ResolvedRefs`. | A resource is missing, a provider has the wrong type, the required default credential provider is disabled, or a Secret is outside the permitted namespace. |
-| `Programmed` | The validated configuration is eligible for distribution. | API validation or native traffic compilation failed. |
+| `Programmed` | The validated configuration is eligible for distribution. | Policy validation failed. |
 
 A new object may have no conditions until it is first reconciled. Conditions carry `observedGeneration`, `reason`, `message` and `lastTransitionTime`. SecurityProfiles also record `status.observedGeneration`. A condition describes the current spec only when its `observedGeneration` equals `metadata.generation`. `lastTransitionTime` records the last change to the condition's status.
 
@@ -31,7 +31,7 @@ agentiod:
 ## Validation and reference scope
 
 - SecurityProfiles share API static validation with the validating webhook. Checks cover selectors, priorities, TLS rules, field unions, match regular expressions, and CEL and Go template syntax. EPE validates consumer-specific expression and filter semantics when compiling the profile.
-- TrafficPolicies reuse the native traffic and authorization projection compilers. Named Services must exist. Selectors and FQDNs can resolve to an empty set of addresses.
+- TrafficPolicy status checks the policy spec and target without resolving peer addresses. Named Services must exist for `ResolvedRefs` to be true after the Service cache syncs. Empty workload selections, Services without endpoints and unresolved FQDNs are valid. The resource compiler resolves peer addresses for distribution.
 - ConfigMap inputs use their explicit namespace or the namespaced profile's namespace. Global profiles must specify the ConfigMap namespace.
 - Secret references support both the typed union and the legacy spelling. Explicit namespaces take precedence. A namespaced profile otherwise uses its own namespace; a global profile without an explicit Secret namespace is excluded from reference checks, because the API specifies the selected Pod's namespace.
 - Agentiod assumes EPE uses the same token Secret scope. With `AGENTIO_SCOPED_SECRETS=true`, Secrets outside the control-plane namespace report `RefNotPermitted`. Agentiod checks for the presence of permitted Secrets. EPE checks credential keys at runtime.
