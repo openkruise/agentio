@@ -65,7 +65,7 @@ type binder struct {
 type binding struct {
 	units      []engine.Unit
 	rules      []unit
-	authorizer *tcpAuthorizer
+	authorizer filter.DestinationAuthorizer
 }
 
 func newBinder(regs []filter.Registration, targets *egressauthz.Aggregate) *binder {
@@ -89,7 +89,7 @@ func (b *binder) bind(profiles []*Profile, req *httpreq.HTTPRequest, workload in
 	}
 	var checkpoints []checkpoint
 	ordinal := 0
-	bound := binding{authorizer: &tcpAuthorizer{profiles: profiles}}
+	var bound binding
 	for index, profile := range profiles {
 		// A profile whose declared inputs failed to resolve still installs and
 		// enforces; the scope poisons only the inputs slot, so a Block rule
@@ -99,8 +99,9 @@ func (b *binder) bind(profiles []*Profile, req *httpreq.HTTPRequest, workload in
 		if profile.InputsError != "" {
 			scopeOpts = []inputs.ScopeOption{inputs.WithInputsError(profile.InputsError)}
 		}
-		for i := range profile.Rules {
-			rule := &profile.Rules[i]
+		rules := profile.Rules
+		for i := range rules {
+			rule := &rules[i]
 			matchIdx := rule.MatchingIndex(req)
 			if matchIdx < 0 {
 				continue
@@ -158,6 +159,11 @@ func (b *binder) bind(profiles []*Profile, req *httpreq.HTTPRequest, workload in
 	for _, rule := range bound.rules {
 		bound.units[rule.ID.Ordinal] = rule.Unit
 	}
+	if len(checkpoints) == 0 {
+		return bound, nil
+	}
+	authorizer := &tcpAuthorizer{profiles: profiles}
+	bound.authorizer = authorizer
 	for _, point := range checkpoints {
 		profile := profiles[point.profileIndex]
 		bound.units[point.ordinal] = engine.Unit{
@@ -167,7 +173,7 @@ func (b *binder) bind(profiles []*Profile, req *httpreq.HTTPRequest, workload in
 				Ordinal: point.ordinal,
 			},
 			Cfgs:         make([]any, len(b.regs)),
-			CheckRequest: bound.authorizer.checkpoint(point.profileIndex, b.targets),
+			CheckRequest: authorizer.checkpoint(point.profileIndex, b.targets),
 		}
 	}
 	return bound, nil

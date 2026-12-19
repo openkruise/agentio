@@ -123,8 +123,11 @@ func (a *tcpAuthorizer) Authorize(
 	stream *filter.Stream,
 	candidates []netip.AddrPort,
 ) ([]netip.AddrPort, error) {
-	allowed := make([]netip.AddrPort, 0, len(candidates))
 	profiles := a.profilesToCheck(candidates, a.visited)
+	if len(profiles) == 0 {
+		return candidates, nil
+	}
+	allowed := make([]netip.AddrPort, 0, len(candidates))
 	for _, target := range candidates {
 		decision := matchTCPProfiles(profiles, target)
 		decision.record(stream.Info, target)
