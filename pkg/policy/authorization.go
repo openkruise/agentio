@@ -37,28 +37,33 @@ func authorizationDirections(p *securityv1.TrafficPolicy) [2]authorizationDirect
 	}
 }
 
-func authorizationTarget(a *PolicyAttachment, rootNamespace string) (string, securityv1.Scope) {
-	namespace, scope := a.SourceNamespace, securityv1.Scope_NAMESPACE
+func authorizationTarget(a *PolicyAttachment, rootNamespace string) (string, string, securityv1.Scope) {
+	namespace, name, scope := a.SourceNamespace, a.SourceName, securityv1.Scope_NAMESPACE
+	// Both global and root-namespace policies use the root namespace on the wire.
+	// Reserve a prefix outside Kubernetes names, independent of selector or scope.
+	if a.SourceNamespace != "" && a.SourceNamespace == rootNamespace {
+		name = "ns:" + name
+	}
 	if a.Target.Global {
 		namespace, scope = rootNamespace, securityv1.Scope_GLOBAL
 	}
 	if !selectorEmpty(a.Target.Selector) {
 		scope = securityv1.Scope_WORKLOAD_SELECTOR
 	}
-	return namespace, scope
+	return namespace, name, scope
 }
 
 // WorkloadAuthorizationNames returns only explicit references. Global and
 // namespace Authorizations apply through their scope.
 func WorkloadAuthorizationNames(compiled CompiledTrafficPolicy, rootNamespace string) []string {
-	namespace, scope := authorizationTarget(compiled.Attachment, rootNamespace)
+	namespace, name, scope := authorizationTarget(compiled.Attachment, rootNamespace)
 	if scope != securityv1.Scope_WORKLOAD_SELECTOR {
 		return nil
 	}
 	var names []string
 	for _, direction := range authorizationDirections(compiled.Policy) {
 		if direction.rules != nil {
-			names = append(names, namespace+"/"+compiled.Attachment.SourceName+direction.suffix)
+			names = append(names, namespace+"/"+name+direction.suffix)
 		}
 	}
 	return names
@@ -69,7 +74,7 @@ func TrafficPolicyAsAuthorizations(
 	compiled CompiledTrafficPolicy,
 	rootNamespace string,
 ) ([]CompiledAuthorization, error) {
-	namespace, scope := authorizationTarget(compiled.Attachment, rootNamespace)
+	namespace, name, scope := authorizationTarget(compiled.Attachment, rootNamespace)
 	result := make([]CompiledAuthorization, 0, 2)
 	for _, direction := range authorizationDirections(compiled.Policy) {
 		if direction.rules == nil {
@@ -80,7 +85,7 @@ func TrafficPolicyAsAuthorizations(
 			return nil, err
 		}
 		authorization := &securityv1.Authorization{
-			Name:           compiled.Attachment.SourceName + direction.suffix,
+			Name:           name + direction.suffix,
 			Namespace:      namespace,
 			Scope:          scope,
 			Action:         securityv1.Action_ALLOW,
