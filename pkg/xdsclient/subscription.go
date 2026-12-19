@@ -238,22 +238,27 @@ func (st *typeState) forgetRetainedAlias(alias string) {
 	if !found {
 		return
 	}
-	forget := func(name string) {
+	forget := func(name string) bool {
 		if st.resources[name].epoch == st.epoch {
-			return
+			return false
 		}
 		st.removeAlias(name, alias)
 		st.resourceAliases[name] = slices.DeleteFunc(st.resourceAliases[name], func(a string) bool {
 			return a == alias
 		})
 		st.releaseResource(name)
+		return true
 	}
 	if owner != "" {
 		forget(owner)
 		return
 	}
+	// The first new owner detaches all retained owners under the client lock.
+	// Seeing one current owner means the whole set is current, even across deltas.
 	for name := range st.sharedAliases[alias] {
-		forget(name)
+		if !forget(name) {
+			return
+		}
 	}
 }
 

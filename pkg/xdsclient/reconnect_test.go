@@ -281,6 +281,18 @@ func TestReconnectGraceReplacesSharedAliasOwners(t *testing.T) {
 		if resources["orphan"] != nil || resources["retained"] == nil {
 			t.Fatal("only the directly subscribed owner should remain in grace")
 		}
+
+		// Current owners can arrive in separate deltas before grace expires.
+		publishString(t, c, "retained", "new", "shared")
+		publishString(t, c, "another", "new", "shared")
+		if got := len(c.types[testType].sharedAliases["shared"]); got != 3 {
+			t.Fatalf("shared owners across deltas = %d, want 3", got)
+		}
+		c.reset()
+		publishString(t, c, "retained", "latest", "shared")
+		if got, err := alias.Demand(t.Context()); err != nil || got != resources["retained"] {
+			t.Fatalf("alias after second reconnect: %v %v", got, err)
+		}
 	})
 }
 
