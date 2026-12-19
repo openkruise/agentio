@@ -297,6 +297,41 @@ fn report(case: &str, mode: &str, mut samples: Vec<f64>, elapsed: Duration) {
     );
 }
 
+// One protectedBackends policy is shared by all CONNECT requests. Measure just
+// the conversion into ext_proc metadata, after the xDS update has been applied.
+#[test]
+#[ignore = "performance benchmark; run release build in isolation with --nocapture"]
+fn project_system_tcp_policy_benchmark() {
+    for count in [10, 1_000, 10_000] {
+        let policy = agentio_porter::tcp::Policy::compile(TcpPolicy {
+            rules: vec![TcpRule {
+                name: "deny-system-services".into(),
+                action: TcpAction::Deny as i32,
+                r#match: vec![TcpMatch {
+                    cidrs: (0..count)
+                        .map(|i| format!("10.2.{}.{}/32", i / 256, i % 256))
+                        .collect(),
+                    ports: vec![],
+                }],
+            }],
+        })
+        .unwrap();
+        let mut samples = Vec::with_capacity(500);
+        let start = Instant::now();
+        for _ in 0..500 {
+            let now = Instant::now();
+            std::hint::black_box(policy.project());
+            samples.push(now.elapsed().as_secs_f64() * 1e6);
+        }
+        report(
+            &format!("{count} CIDRs"),
+            "project",
+            samples,
+            start.elapsed(),
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "performance benchmark; run release build in isolation with --nocapture"]
 async fn connect_tcp_policy_benchmark() {
