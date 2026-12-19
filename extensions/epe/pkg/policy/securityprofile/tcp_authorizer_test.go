@@ -127,7 +127,7 @@ func TestHTTPAndTCPProfilePriority(t *testing.T) {
 func TestTCPCheckpointKeepsEarlierRestrictionsAfterTargetChange(t *testing.T) {
 	profiles := []*Profile{
 		{TCPMatcher: testTCPMatcher(t, &securityv1.TCPRule{
-			Match:  []*securityv1.TCPMatch{{Cidrs: []string{"10.0.0.0/8"}}},
+			Match:  []*securityv1.TCPMatch{{Cidrs: []string{"10.0.0.0/8"}}, {Ports: []uint32{8443}}},
 			Action: securityv1.TCPAction_TCP_ACTION_DENY,
 		})},
 		{TCPMatcher: testTCPMatcher(t, &securityv1.TCPRule{
@@ -145,9 +145,14 @@ func TestTCPCheckpointKeepsEarlierRestrictionsAfterTargetChange(t *testing.T) {
 	if err != nil || action.Kind() != filter.KindContinue {
 		t.Fatalf("first checkpoint: action=%v err=%v", action.Kind(), err)
 	}
-	stream.Request.Host = "10.1.2.3"
 	// A lower HTTP bypass must still reauthorize the previously visited prefix.
+	stream.Request.Port = 8443
 	_, reply, err := targets.Authorize(t.Context(), stream)
+	if err != nil || reply == nil || reply.Status != 403 {
+		t.Fatalf("rewritten port: reply=%v err=%v", reply, err)
+	}
+	stream.Request.Host, stream.Request.Port = "10.1.2.3", 443
+	_, reply, err = targets.Authorize(t.Context(), stream)
 	if err != nil || reply == nil || reply.Status != 403 {
 		t.Fatalf("rewritten target: reply=%v err=%v", reply, err)
 	}
@@ -204,16 +209,30 @@ func TestTCPCheckpointFiltersDNSCandidatesAndPreservesOriginalTarget(t *testing.
 			client := dns.NewClient(dns.LookupFunc(func(context.Context, string, dns.Family) (dns.LookupResult, error) {
 				return dns.LookupResult{Addresses: []netip.Addr{private.Addr(), public.Addr()}, TTL: time.Minute}, nil
 			}), 0)
-			a := &tcpAuthorizer{profiles: []*Profile{{TCPMatcher: testTCPMatcher(t, &securityv1.TCPRule{
-				Match:  []*securityv1.TCPMatch{{Cidrs: []string{"10.0.0.0/8"}}},
-				Action: securityv1.TCPAction_TCP_ACTION_DENY,
-			})}}}
+			a := &tcpAuthorizer{}
+			for _, cidr := range []string{"192.0.2.0/24", "10.0.0.0/8"} {
+				a.profiles = append(a.profiles, &Profile{TCPMatcher: testTCPMatcher(t, &securityv1.TCPRule{
+					Match:  []*securityv1.TCPMatch{{Cidrs: []string{cidr}}},
+					Action: securityv1.TCPAction_TCP_ACTION_DENY,
+				})})
+			}
 			stream := &filter.Stream{RequestContext: filter.RequestContext{
 				Request:  httpreq.HTTPRequest{Host: "api.example.com", Port: 443, OriginalDestination: original},
 				Policies: filter.PolicySnapshot{DestinationAuthorizer: a},
 			}}
 			targets := egressauthz.NewAggregate(client)
 			action, err := a.checkpoint(0, targets)(t.Context(), stream)
+			if err != nil || action.Kind() != filter.KindContinue {
+				t.Fatalf("first checkpoint: action=%v err=%v", action.Kind(), err)
+			}
+			if !original.IsValid() {
+				changed := []netip.AddrPort{private, netip.MustParseAddrPort("192.0.2.1:443")}
+				got, err := a.Authorize(t.Context(), stream, changed)
+				if err != nil || len(got) != 1 || got[0] != private {
+					t.Fatalf("changed candidates: allowed=%v err=%v", got, err)
+				}
+			}
+			action, err = a.checkpoint(1, targets)(t.Context(), stream)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -225,6 +244,13 @@ func TestTCPCheckpointFiltersDNSCandidatesAndPreservesOriginalTarget(t *testing.
 			}
 			if action.Kind() != filter.KindContinue {
 				t.Fatalf("action=%v, want continue to the next SP", action.Kind())
+			}
+			if !original.IsValid() {
+				candidates := []netip.AddrPort{private, public}
+				got, err := a.Authorize(t.Context(), stream, candidates)
+				if err != nil || len(got) != 1 || got[0] != public {
+					t.Fatalf("mixed decisions: allowed=%v err=%v", got, err)
+				}
 			}
 			upstream, reply, err := targets.Authorize(t.Context(), stream)
 			if err != nil || reply != nil || upstream == nil || *upstream.Address != public {

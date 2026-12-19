@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"slices"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/egressauthz"
@@ -26,8 +27,9 @@ import (
 // tcpAuthorizer remembers the TCP checkpoints already reached by this request.
 // Final authorization rechecks those restrictions if a later rule changes the target.
 type tcpAuthorizer struct {
-	profiles []*Profile
-	visited  int
+	profiles  []*Profile
+	visited   int
+	unmatched []netip.AddrPort
 }
 
 type tcpDecision struct {
@@ -44,6 +46,15 @@ func matchTCPProfiles(profiles []*Profile, target netip.AddrPort) tcpDecision {
 		}
 	}
 	return tcpDecision{allow: true}
+}
+
+// Checkpoints advance over one immutable snapshot. Skip earlier profiles only
+// when every candidate missed and the resolved addresses and ports are unchanged.
+func (a *tcpAuthorizer) profilesToCheck(candidates []netip.AddrPort, end int) []*Profile {
+	if slices.Equal(candidates, a.unmatched) {
+		return a.profiles[a.visited:end]
+	}
+	return a.profiles[:end]
 }
 
 func (d tcpDecision) record(info *filter.StreamInfo, target netip.AddrPort) {
@@ -75,11 +86,13 @@ func (a *tcpAuthorizer) checkpoint(
 		if err != nil {
 			return filter.Action{}, err
 		}
+		profiles := a.profilesToCheck(candidates, index+1)
 		a.visited = index + 1
+		a.unmatched = nil
 		var allowed []netip.AddrPort
 		unmatched := 0
 		for _, target := range candidates {
-			decision := matchTCPProfiles(a.profiles[:index+1], target)
+			decision := matchTCPProfiles(profiles, target)
 			if decision.profile == nil {
 				unmatched++
 				continue
@@ -96,6 +109,9 @@ func (a *tcpAuthorizer) checkpoint(
 			), nil
 		}
 		if unmatched > 0 {
+			if unmatched == len(candidates) {
+				a.unmatched = candidates
+			}
 			return filter.Continue(), nil
 		}
 		return filter.Stop(filter.Reply{Status: 403, Details: "epe_egress_denied"}), nil
@@ -108,8 +124,9 @@ func (a *tcpAuthorizer) Authorize(
 	candidates []netip.AddrPort,
 ) ([]netip.AddrPort, error) {
 	allowed := make([]netip.AddrPort, 0, len(candidates))
+	profiles := a.profilesToCheck(candidates, a.visited)
 	for _, target := range candidates {
-		decision := matchTCPProfiles(a.profiles[:a.visited], target)
+		decision := matchTCPProfiles(profiles, target)
 		decision.record(stream.Info, target)
 		if decision.allow {
 			allowed = append(allowed, target)
