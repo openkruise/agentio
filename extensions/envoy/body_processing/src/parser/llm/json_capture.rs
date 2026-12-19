@@ -28,6 +28,7 @@ pub(crate) struct CaptureLoss {
 #[derive(Default)]
 struct MessageShape {
     user: bool,
+    assistant: bool,
     tool_role: bool,
     tool_item: bool,
     tool_block: bool,
@@ -353,16 +354,23 @@ impl Scanner {
         *target = value;
     }
 
-    fn tool_identity(&self) -> bool {
-        let path = self.path.as_slice();
-        let (format, path) = match (self.message_format, self.format, path) {
-            (Some(format), _, path) => (format, path),
+    fn message_path(&self) -> Option<(&'static str, &[Slot])> {
+        match (self.message_format, self.format, self.path.as_slice()) {
+            (Some(format), _, path) => Some((format, path)),
             (_, llm::CHAT, [Field(b"choices"), Element, Field(b"message"), rest @ ..]) => {
-                (llm::CHAT, rest)
+                Some((llm::CHAT, rest))
             }
-            (_, llm::ANTHROPIC, path) => (llm::ANTHROPIC, path),
-            (_, llm::RESPONSES, [Field(b"output"), Element, rest @ ..]) => (llm::RESPONSES, rest),
-            _ => return false,
+            (_, llm::ANTHROPIC, path) => Some((llm::ANTHROPIC, path)),
+            (_, llm::RESPONSES, [Field(b"output"), Element, rest @ ..]) => {
+                Some((llm::RESPONSES, rest))
+            }
+            _ => None,
+        }
+    }
+
+    fn tool_identity(&self) -> bool {
+        let Some((format, path)) = self.message_path() else {
+            return false;
         };
         match format {
             llm::CHAT => matches!(
@@ -400,12 +408,12 @@ impl Scanner {
             MAX_ENCODED_KEY_BYTES
         } else if self.response_metadata() {
             self.limit
-        } else if self.message_format.is_some()
-            && matches!(
-                self.path.as_slice(),
+        } else if self.message_path().is_some_and(|(_, path)| {
+            matches!(
+                path,
                 [Field(b"role" | b"type")] | [Field(b"content"), Element, Field(b"type")]
             )
-        {
+        }) {
             32
         } else if self.selected_text() {
             self.text_room
@@ -427,11 +435,12 @@ impl Scanner {
         let key = self.path.last() == Some(&Key);
         let selected_text = self.selected_text();
         let nonempty = self.overflow || !self.token.is_empty();
-        if let Some(format) = self.message_format {
-            match self.path.as_slice() {
+        if let Some((format, path)) = self.message_path() {
+            match path {
                 [Field(b"role")] => {
                     let role = decode_string(&self.token);
                     self.shape.user = role.as_deref() == Some("user");
+                    self.shape.assistant = role.as_deref() == Some("assistant");
                     self.shape.tool_role = matches!(role.as_deref(), Some("tool" | "function"));
                 }
                 [Field(b"type")] => {
@@ -444,6 +453,7 @@ impl Scanner {
                     let kind = decode_string(&self.token);
                     self.shape.preview_type = if format == llm::RESPONSES {
                         matches!(kind.as_deref(), Some("input_text" | "output_text"))
+                            || self.response && kind.as_deref() == Some("refusal")
                     } else {
                         kind.as_deref() == Some("text")
                     };
@@ -609,8 +619,8 @@ impl Scan for Scanner {
                             {
                                 self.loss.error = true;
                             }
-                            if self.message_format.is_some() {
-                                match self.path.as_slice() {
+                            if let Some((_, path)) = self.message_path() {
+                                match path {
                                     [Field(b"content"), Element] => {
                                         self.shape.preview_start = (
                                             self.text.len(),
@@ -636,8 +646,9 @@ impl Scan for Scanner {
                                 self.array_indices.pop();
                             }
                             if ch == b'}'
-                                && self.message_format.is_some()
-                                && self.path == [Field(b"content"), Element]
+                                && self
+                                    .message_path()
+                                    .is_some_and(|(_, path)| path == [Field(b"content"), Element])
                             {
                                 if !self.shape.preview_type {
                                     let (len, room, clipped, text_clipped) =
@@ -750,7 +761,13 @@ impl Scanner {
                     view["question"] = question.into();
                 }
             }
-            if !self.shape.tool_output(self.message_format) && !self.text.is_empty() {
+            let visible = if self.response {
+                format == llm::ANTHROPIC
+                    || self.shape.assistant && !self.shape.tool_output(Some(format))
+            } else {
+                !self.shape.tool_output(self.message_format)
+            };
+            if visible && !self.text.is_empty() {
                 view["retainedText"] = self.text.into();
             }
             return Ok(LlmView {
