@@ -49,6 +49,8 @@ pub(crate) enum Event<'a> {
     TextGap {
         output: Output,
         part: u32,
+        // Text scanned without a complete message is available only for retainedText.
+        preview: Option<&'a [Value]>,
     },
     ReplaceOutput,
     // Provider-specific lifecycle and content changes, including tool argument deltas.
