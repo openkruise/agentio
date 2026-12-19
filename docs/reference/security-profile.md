@@ -10,7 +10,7 @@ A `SecurityProfile` selects Pods only in its metadata namespace. A `GlobalSecuri
 
 All matching profiles are ordered by lower `spec.priority` first (default `1000`), then earlier creation time, name, and namespace. Global and namespaced profiles are merged into that one order; an exact ordering tie places the global profile first because its namespace is empty.
 
-For HTTP requests, EPE evaluates each profile's matching HTTP rules in manifest order, then its TCP rules. A terminal HTTP action or the first matching TCP rule stops the chain. If the profile reaches no decision, evaluation continues with the next profile.
+For HTTP requests, EPE evaluates each profile's matching HTTP rules in manifest order, then its TCP rules. A [terminal action](#when-actions-stop-rule-evaluation) stops the chain. If the profile reaches no decision, evaluation continues with the next profile.
 
 ### Built-in protection for managed services
 
@@ -307,9 +307,59 @@ For a request to `http://api.example.com`, the header change lets evaluation con
 
 ## Action order and actions
 
+### When actions stop rule evaluation
+
+For HTTP and terminated HTTPS, EPE matches rules against the original request.
+Changing a header does not cause EPE to match the request again. A terminal
+decision stops evaluation across all matching profiles, including later rules
+in the same profile.
+
+| Current action | Effect on request processing |
+| --- | --- |
+| `block` | Stop immediately, discard pending changes and return a local response. |
+| `mcpToolPolicy` | Continue on allow. A denial returns a local response. |
+| `headerManipulation` | Queue changes and continue. |
+| `httpCallout` | A request decision of `continue` resumes processing. A decision of `respond` ends it with a local response. |
+| `tokenTransformation` | Continue after credential injection. OAuth2 `DeviceAuthorization` and `Token` return local responses. |
+| `proxy` | Select the forward proxy, preserve pending changes and skip remaining rules. |
+| `bypass: true` | Preserve pending changes and skip remaining rules without selecting a proxy. |
+
+Place required HTTP denials before a `proxy` or `bypass` rule. Both skip the
+current profile's `tcpRules` and all later profiles. A request body check
+already scheduled by an earlier action can still reject the request. The
+native gateway still enforces [mandatory destination restrictions](agentio-configuration.md#egress-authorization)
+on the address it connects to.
+
+For example, a header change followed by a catch-all `block` still results in
+a denial. Adding `bypass: true` to the header rule skips that later `block`.
+A `block` in the same rule always runs first. See [HTTP actions](#http-actions)
+for execution order and [failure behavior](#failure-behavior) for errors.
+
+At connection setup, [TLS actions](#tls-connection-actions) decide whether to
+deny or pass through the connection. Passthrough skips HTTP processing.
+For [TCP destination rules](#tcp-destination-rules), both `Allow` and `Deny`
+are terminal decisions.
+
+### Proposed route and rewrite behavior
+
+**Proposal only.** The current SecurityProfile API does not expose `route`
+or `rewrite`. The proposed API would reserve both actions for trusted authors
+of `SecurityProfile` and `GlobalSecurityProfile` resources. Sandbox policy
+annotations, including legacy inline rules, would reject both actions, even
+when a rewrite changes only the path. Sandbox annotations already reject
+[`proxy`](#upstream-proxy-rules).
+
+A successful `route` or `rewrite` would stop evaluation **after the matched
+HTTP rule finishes**, without an explicit `bypass: true`. A rule could select
+a destination, inject credentials and rewrite the request before skipping
+the remaining HTTP rules, the current profile's `tcpRules` and all later
+profiles. Even a path-only rewrite would skip a later default denial. Place
+required HTTP denials first. Pending body checks and mandatory gateway
+restrictions would still apply.
+
 ### TLS connection actions
 
-`rules[].actions.tls.action` accepts `Deny` or `Passthrough`, with no default. `Deny` rejects the connection without decrypting TLS; it does not guarantee an HTTP response or a particular TLS alert. `Passthrough` forwards encrypted traffic without HTTP rule processing. TLS actions cannot be combined with HTTP actions or rule-level audit; `bypass: false` is equivalent to omission. Profile-level audit applies only to HTTP rules.
+`rules[].actions.tls.action` accepts `Deny` or `Passthrough`, with no default. `Deny` rejects the connection without decrypting TLS. It does not guarantee an HTTP response or a particular TLS alert. `Passthrough` forwards encrypted traffic without HTTP rule processing and can select an [upstream proxy](#upstream-proxy-rules). TLS actions exclude other HTTP actions and rule-level audit. Setting `bypass: false` is equivalent to omission. Profile-level audit applies only to HTTP rules.
 
 With `agentiod.enableSNITrafficPolicy: true`, EPE checks the current policy before processing each HTTP request on a TLS connection terminated by the native gateway. If the original ClientHello SNI and destination now match an effective TLS `Deny`, the request receives HTTP `403` and new TLS handshakes fail. For CONNECT over HTTPS, this check uses the proxy SNI and destination, while HTTP rules still match the tunnel target. Switching to `Passthrough` alone does not revoke an established connection. Existing passthrough tunnels remain open.
 
@@ -356,14 +406,11 @@ proxy. A same-rule `block` now rejects the request. Header changes, callouts,
 credential transformations and MCP checks also run before bypass. To exempt
 a request from those actions, move the exemption to a separate earlier rule.
 
-`block` stops immediately, discards pending mutations, and returns
-`statusCode` (default 403) with optional `body`. It cannot share a rule with
-`proxy`. Both `proxy` and `bypass` preserve earlier changes and skip later
-rules and TCP checkpoints across all matching profiles. Only `proxy` selects
-a forward proxy. A pending body check can still deny the request before
-forwarding. A successful proxy selection counts as `mutated` in the audit log.
+`block` returns `statusCode` (default 403) with optional `body`. It cannot
+share a rule with `proxy`. A successful proxy selection counts as `mutated`
+in the audit log.
 
-`mcpToolPolicy` is a non-terminal allow/deny filter for MCP JSON-RPC `tools/call`. `defaultAction` defaults to `deny`; its ordered `rules` match method and optionally tool names. `unsupportedVersionAction` defaults to `deny`, and `denyResponse` defaults to HTTP 403. It buffers complete request bodies and only understands MCP versions currently documented in [Configure MCP access control](../tasks/configure-mcp-access-control.md).
+`mcpToolPolicy` checks MCP JSON-RPC `tools/call`. Its ordered `rules` match method and optionally tool names. Both `defaultAction` and `unsupportedVersionAction` default to `deny`, and `denyResponse` defaults to HTTP 403. It buffers complete request bodies and only understands MCP versions currently documented in [Configure MCP access control](../tasks/configure-mcp-access-control.md).
 
 `headerManipulation.set[].value` is a Go template. A value such as `{{ .Pod.Name }}` resolves to the caller Pod name.
 

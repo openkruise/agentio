@@ -286,13 +286,14 @@ func TestAuthorizationOutcomeWithSendFailure(t *testing.T) {
 	client := dns.NewClient(nil, time.Second)
 	for _, tc := range []struct {
 		name      string
+		authority string
 		authorize engine.RequestAuthorizer
 		want      string
 		status    int
 	}{
-		{name: "allow", authorize: egressauthz.NewAggregate(client).Authorize, want: "bypassed"},
-		{name: "deny", authorize: denyRequest, want: "blocked", status: 403},
-		{name: "error", authorize: egressauthz.NewAggregate(nil).Authorize, want: "blocked", status: 500},
+		{name: "allow", authority: "192.0.2.1:80", authorize: egressauthz.NewAggregate(client).Authorize, want: "bypassed"},
+		{name: "deny", authority: "192.0.2.1:80", authorize: denyRequest, want: "blocked", status: 403},
+		{name: "error", authority: "unresolved.invalid:80", authorize: egressauthz.NewAggregate(nil).Authorize, want: "blocked", status: 500},
 	} {
 		for _, failSend := range []bool{false, true} {
 			name := tc.name + "/sent"
@@ -313,7 +314,7 @@ func TestAuthorizationOutcomeWithSendFailure(t *testing.T) {
 					ctx: t.Context(),
 					msgs: []*extProcPb.ProcessingRequest{{
 						Request: &extProcPb.ProcessingRequest_RequestHeaders{
-							RequestHeaders: makeRequestHeaders("192.0.2.1:80", "/", "GET"),
+							RequestHeaders: makeRequestHeaders(tc.authority, "/", "GET"),
 						},
 						Attributes: makeAttrsWithLabels("sandbox", "client", ""),
 					}},

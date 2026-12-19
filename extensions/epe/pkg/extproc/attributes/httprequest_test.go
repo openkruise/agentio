@@ -256,6 +256,29 @@ func TestConnectionPolicyMetadataDoesNotChangeHTTPRequest(t *testing.T) {
 	}
 }
 
+func TestAuthorityProjectionAllocations(t *testing.T) {
+	req := parseHTTPRequest(t.Context(), httpreq.Headers{
+		":authority": {"origin.test"},
+		":method":    {"GET"},
+		":scheme":    {"http"},
+		"x-extra":    {"a", "b"},
+	})
+	ops := []filter.HeaderOp{
+		{Kind: filter.HeaderSet, Name: "Host", Value: "gateway.test"},
+		{Kind: filter.HeaderSet, Name: ":scheme", Value: "https"},
+	}
+	var got httpreq.HTTPRequest
+	allocs := testing.AllocsPerRun(100, func() {
+		got = filter.RequestAfterMutations(req, ops)
+	})
+	if got.Host != "gateway.test" || got.Port != 443 || got.Headers.Last(":authority") != "origin.test" {
+		t.Fatalf("unexpected routing projection: %+v", got)
+	}
+	if allocs != 0 {
+		t.Fatalf("routing projection allocated %v times per request", allocs)
+	}
+}
+
 func TestRequestAfterMutationsKeepsOriginalMatchingInput(t *testing.T) {
 	for _, tc := range []struct {
 		name         string

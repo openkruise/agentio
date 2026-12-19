@@ -20,12 +20,24 @@
 package securityprofile
 
 import (
+	"context"
+	"encoding/json"
+	"slices"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
+	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
+	"github.com/openkruise/agentio/extensions/epe/pkg/extensionprovider"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/egressauthz"
+	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform"
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 	"github.com/openkruise/agentio/extensions/epe/pkg/testing/enginetest"
+	"github.com/openkruise/agentio/extensions/epe/pkg/wiring"
 	"github.com/openkruise/agentio/pkg/dns"
+	"github.com/openkruise/agentio/pkg/krt"
 )
 
 // blockedAppProfileYAML renders a SecurityProfile named "p1" in namespace
@@ -202,6 +214,69 @@ func TestHandleRequestHeaders_BypassRunsLastWithinRule(t *testing.T) {
 	verdict.RequireHeader(t, "x-client", "worker")
 	verdict.RequireAction(t, "bypass:bypass:")
 	verdict.RequireOutcome(t, "mutated")
+}
+
+// Exercise the internal payloads in production order. An explicit trailing
+// bypass finishes the rule only after credentials and rewrites have run.
+func TestHandleRequestHeaders_ForwardingFinishesMatchedRule(t *testing.T) {
+	secrets := []*corev1.Secret{newAPIKeySecret("default", "model-key", "test-token")}
+	regs, err := wiring.BuildFilters(wiring.Deps{
+		Providers: &extensionprovider.Registry{},
+		Secrets:   tokentransform.NewSecretSource(krt.NewStaticCollection(nil, secrets), "default"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgs, errs := filter.Project(regs, map[string]json.RawMessage{
+		"route": json.RawMessage(`{"destinations":[{"host":"192.0.2.10","port":8443}]}`),
+		"tokentransform": json.RawMessage(`{
+			"credentialRef":{"secret":{"name":"model-key","namespace":"default"}},
+			"apiKey":{"targetHeaders":{"names":["authorization"]},"value":{"template":"Bearer {{ .Token }}"}}
+		}`),
+		"rewrite": json.RawMessage(`{
+			"authority":"llm.example.com","path":{"prefix":{"match":"/v1/","replacement":"/provider/"}}
+		}`),
+		"bypass": json.RawMessage(`{}`),
+	})
+	for _, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	units := []engine.Unit{
+		{ID: filter.UnitID{Scope: "default/p1", Name: "model"}, Cfgs: cfgs},
+		{
+			Cfgs: make([]any, len(regs)),
+			CheckRequest: func(context.Context, *filter.Stream) (filter.Action, error) {
+				return filter.Stop(filter.Reply{Status: 451}), nil
+			},
+		},
+	}
+	h := enginetest.New(t, enginetest.Options{
+		Registrations:    regs,
+		AuthorizeRequest: egressauthz.NewAggregate(nil).Authorize,
+		Resolve: func(context.Context, subject.Subject, *httpreq.HTTPRequest) (engine.Resolution, error) {
+			return engine.Resolution{Units: units}, nil
+		},
+	})
+	verdict := h.Run(t, blockedPeerRequest("POST", "api.example.com", "/v1/chat?k=a%2Fb&k=z").Scheme("https"))
+	if verdict.Err != nil {
+		t.Fatal(verdict.Err)
+	}
+	verdict.RequireOutcome(t, "mutated")
+	verdict.RequireUpstream(t, "192.0.2.10:8443")
+	verdict.RequireHeader(t, "authorization", "Bearer test-token")
+	verdict.RequireHeader(t, ":authority", "llm.example.com")
+	verdict.RequireHeader(t, ":path", "/provider/chat?k=a%2Fb&k=z")
+	want := []string{
+		"route:mutate:default/p1/model#0",
+		"tokentransform:mutate:default/p1/model#0",
+		"rewrite:mutate:default/p1/model#0",
+		"bypass:bypass:default/p1/model#0",
+	}
+	if got := accessLogEntry(t, verdict).Actions; !slices.Equal(got, want) {
+		t.Errorf("actions = %v, want %v", got, want)
+	}
 }
 
 func TestHandleRequestHeaders_ProxyPreservesHeadersAndTerminatesBeforeBypass(t *testing.T) {

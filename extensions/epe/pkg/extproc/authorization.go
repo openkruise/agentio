@@ -65,10 +65,7 @@ func (s *Server) authorize(
 		}
 		proxy.OriginAuthority = net.JoinHostPort(host, strconv.Itoa(int(effective.Request.Port)))
 		if effective.Request.Scheme == "http" && effective.Request.Port == 80 {
-			wire := effective.Request.Headers.Last(":authority")
-			if wire == "" {
-				wire = effective.Request.Headers.Last("host")
-			}
+			wire := filter.EffectiveAuthority(stream.Request.Headers, ops)
 			if wire != "" && (!strings.Contains(wire, ":") || strings.HasSuffix(wire, "]")) {
 				proxy.OriginAuthority = wire
 			}
@@ -80,6 +77,7 @@ func (s *Server) authorize(
 	}
 	result := filter.RouteMutation{Upstream: target}
 	if route != nil {
+		result.Selection = route.Selection
 		result.ClearCache = route.ClearCache
 	}
 	return &result, nil

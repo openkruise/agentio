@@ -40,6 +40,44 @@ import (
 	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
 
+func TestProxyOriginAfterAuthorityRewrite(t *testing.T) {
+	server := NewServer(ServerDeps{AuthorizeRequest: egressauthz.NewAggregate(nil).Authorize})
+	st := &filter.Stream{RequestContext: filter.RequestContext{Request: httpreq.HTTPRequest{
+		Method:  "GET",
+		Scheme:  "http",
+		Host:    "origin.test",
+		Port:    80,
+		Headers: httpreq.Headers{":authority": {"origin.test"}, ":scheme": {"http"}, ":method": {"GET"}},
+	}}}
+	route := &filter.RouteMutation{Proxy: &filter.ProxySelection{}}
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{":authority", "Gateway.test.", "Gateway.test."},
+		{"Host", "Gateway.test.:80", "gateway.test:80"},
+		{":authority", "[2001:db8::1]", "[2001:db8::1]"},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			ops := []filter.HeaderOp{
+				{Kind: filter.HeaderSet, Name: ":authority", Value: "first.test:8080"},
+				{Kind: filter.HeaderSet, Name: tc.name, Value: tc.value},
+			}
+			got, reply := server.authorize(t.Context(), st, ops, route)
+			if reply != nil {
+				t.Fatalf("proxy authorization failed: %+v", reply)
+			}
+			if got.Proxy.OriginAuthority != tc.want {
+				t.Fatalf("proxy origin = %q, want %q", got.Proxy.OriginAuthority, tc.want)
+			}
+			if st.Request.Headers.Last(":authority") != "origin.test" || route.Proxy.OriginAuthority != "" {
+				t.Fatal("authorization changed the original request or proxy selection")
+			}
+		})
+	}
+}
+
 func TestFinalizedProxyDecisionPublishedOnlyAfterMCPBody(t *testing.T) {
 	var calls atomic.Int64
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

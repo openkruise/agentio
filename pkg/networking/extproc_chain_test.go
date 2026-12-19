@@ -108,6 +108,18 @@ func TestAdditionalExtProcChain(t *testing.T) {
 							if err := f.GetTypedConfig().UnmarshalTo(cfg); err != nil {
 								t.Fatal(err)
 							}
+							rules := cfg.GetMutationRules()
+							if !legacy && f.Name == "envoy.filters.http.ext_proc" {
+								if rules.GetAllowExpression().GetRegex() != "^:authority$" ||
+									rules.GetAllowAllRouting().GetValue() {
+									t.Errorf(
+										"primary EPE must allow only :authority among protected routing headers: %v",
+										rules,
+									)
+								}
+							} else if rules != nil {
+								t.Errorf("unexpected mutation rules for %s (legacy=%t): %v", f.Name, legacy, rules)
+							}
 							if slices.Contains(cfg.RequestAttributes, model.AttributeOuterSNI) == legacy {
 								t.Errorf(
 									"%s outer SNI attributes = %v, legacy = %t",

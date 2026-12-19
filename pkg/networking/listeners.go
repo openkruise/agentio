@@ -24,6 +24,7 @@ import (
 	xdscorev3 "github.com/cncf/xds/go/xds/core/v3"
 	xdsmatcherv3 "github.com/cncf/xds/go/xds/type/matcher/v3"
 	accesslogv3 "github.com/envoyproxy/go-control-plane/envoy/config/accesslog/v3"
+	mutationrulesv3 "github.com/envoyproxy/go-control-plane/envoy/config/common/mutation_rules/v3"
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
 	rbacv3 "github.com/envoyproxy/go-control-plane/envoy/config/rbac/v3"
@@ -757,12 +758,18 @@ func (b *resourceBuilder) extProcFilter(
 	}
 	// Only the primary EPE may publish the authorized upstream target.
 	var metadataOptions *extprocv3.MetadataOptions
+	var mutationRules *mutationrulesv3.HeaderMutationRules
 	statPrefix := ""
 	if name == "envoy.filters.http.ext_proc" {
 		metadataOptions = &extprocv3.MetadataOptions{
 			ReceivingNamespaces: &extprocv3.MetadataOptions_MetadataNamespaces{Untyped: []string{"agentio.route"}},
 		}
 		if !b.legacyGateway {
+			// Permit the EPE to send the authority it authorized. Keep the
+			// default restrictions on host, :scheme, :method and x-envoy-*.
+			mutationRules = &mutationrulesv3.HeaderMutationRules{
+				AllowExpression: &matcherv3.RegexMatcher{Regex: "^:authority$"},
+			}
 			metadataOptions.ReceivingNamespaces.Untyped = append(
 				metadataOptions.ReceivingNamespaces.Untyped,
 				"agentio.proxy",
@@ -818,6 +825,7 @@ func (b *resourceBuilder) extProcFilter(
 		ProcessingMode:     &extprocv3.ProcessingMode{RequestHeaderMode: requestMode, ResponseHeaderMode: responseMode},
 		RequestAttributes:  attributes,
 		MetadataOptions:    metadataOptions,
+		MutationRules:      mutationRules,
 		ResponseAttributes: provider.GetResponse().GetAttributes(),
 		MessageTimeout:     timeout,
 	})), nil
