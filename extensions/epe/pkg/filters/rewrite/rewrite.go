@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
+	"github.com/openkruise/agentio/pkg/forwarding"
 )
 
 // FilterName identifies the rewrite action in a rule's filter payloads.
@@ -69,7 +70,7 @@ func (f *Filter) OnRequestHeaders(_ context.Context, st *filter.Stream) (filter.
 				), nil
 			}
 			replacement = string(r.re.ExpandString(nil, r.Replacement, req.Path, match))
-			if err := validatePath("regex.replacement", replacement); err != nil {
+			if err := forwarding.ValidatePath("regex.replacement", replacement); err != nil {
 				return filter.Stop(
 					filter.Reply{Status: http.StatusForbidden, Details: "agentio_rewrite_invalid_path"},
 				), nil
@@ -84,14 +85,16 @@ func (f *Filter) OnRequestHeaders(_ context.Context, st *filter.Stream) (filter.
 		}
 	}
 
-	mutations := make([]filter.Mutation, 0, 2)
-	if f.cfg.Authority != "" {
-		mutations = append(mutations, filter.SetHeader(":authority", f.cfg.Authority))
+	if f.cfg.Authority == "" {
+		return filter.Continue(filter.SetPath(path, false)), nil
 	}
-	if f.cfg.Path != nil {
-		mutations = append(mutations, filter.SetPath(path, false))
+	if f.cfg.Path == nil {
+		return filter.Continue(filter.SetHeader(":authority", f.cfg.Authority)), nil
 	}
-	return filter.Continue(mutations...), nil
+	return filter.Continue(filter.Mutation{HeaderOps: []filter.HeaderOp{
+		{Kind: filter.HeaderSet, Name: ":authority", Value: f.cfg.Authority},
+		{Kind: filter.HeaderSet, Name: ":path", Value: path},
+	}}), nil
 }
 
 // Descriptor registers a non-terminal header-only filter.

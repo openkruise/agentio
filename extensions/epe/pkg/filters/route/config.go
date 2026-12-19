@@ -18,12 +18,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"net/netip"
 	"sort"
-	"strings"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
-	"github.com/openkruise/agentio/pkg/dns"
+	"github.com/openkruise/agentio/pkg/forwarding"
 )
 
 // Config stores cumulative weights computed once at projection time.
@@ -55,16 +53,9 @@ func parse(raw json.RawMessage) (Config, error) {
 		if d.Port == 0 {
 			return Config{}, fmt.Errorf("route.destinations[%d].port must be between 1 and 65535", i)
 		}
-		if ip, err := netip.ParseAddr(d.Host); err == nil {
-			if ip.Zone() != "" {
-				return Config{}, fmt.Errorf("route.destinations[%d].host must not include a zone", i)
-			}
-			d.Host = ip.Unmap().String()
-		} else {
-			if err := dns.ValidateHost(d.Host); err != nil {
-				return Config{}, fmt.Errorf("route.destinations[%d].host: %w", i, err)
-			}
-			d.Host = strings.ToLower(strings.TrimSuffix(d.Host, "."))
+		host, err := forwarding.NormalizeHost(d.Host)
+		if err != nil {
+			return Config{}, fmt.Errorf("route.destinations[%d].host: %w", i, err)
 		}
 		weight := uint32(1)
 		if d.Weight != nil {
@@ -76,7 +67,7 @@ func parse(raw json.RawMessage) (Config, error) {
 		cfg.total += uint64(weight)
 		cfg.destinations = append(cfg.destinations, destination{
 			selection: filter.RouteSelection{
-				Destination: filter.RouteDestination{Host: d.Host, Port: d.Port},
+				Destination: filter.RouteDestination{Host: host, Port: d.Port},
 				Weight:      weight,
 			},
 			end: cfg.total,

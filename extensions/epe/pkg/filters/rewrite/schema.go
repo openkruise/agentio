@@ -17,14 +17,10 @@ package rewrite
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
-	"net/url"
 	"regexp"
-	"strconv"
-	"strings"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
-	"github.com/openkruise/agentio/pkg/dns"
+	"github.com/openkruise/agentio/pkg/forwarding"
 )
 
 // Config changes the upstream authority, the request path, or both.
@@ -43,10 +39,7 @@ type PathRewrite struct {
 
 // PrefixRewrite replaces the case-sensitive string prefix once, preserving
 // the remaining bytes. Include a trailing slash to match a directory.
-type PrefixRewrite struct {
-	Match       string `json:"match"`
-	Replacement string `json:"replacement"`
-}
+type PrefixRewrite = forwarding.PrefixRewrite
 
 // RegexRewrite expands Go regexp captures from a single whole-path match.
 type RegexRewrite struct {
@@ -56,127 +49,30 @@ type RegexRewrite struct {
 }
 
 func parse(raw json.RawMessage) (Config, error) {
-	// Distinguish omitted fields from empty strings before building the
-	// request-time config. An explicit value always selects the value branch.
-	var spec struct {
-		Authority *string `json:"authority"`
-		Path      *struct {
-			Value  *string        `json:"value"`
-			Prefix *PrefixRewrite `json:"prefix"`
-			Regex  *RegexRewrite  `json:"regex"`
-		} `json:"path"`
-	}
+	var spec forwarding.RewriteSpec
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&spec); err != nil {
 		return Config{}, err
 	}
-	if spec.Authority == nil && spec.Path == nil {
-		return Config{}, fmt.Errorf("rewrite requires authority or path")
+	re, err := spec.Compile()
+	if err != nil {
+		return Config{}, err
 	}
 	var cfg Config
 	if spec.Authority != nil {
-		if err := validateAuthority(*spec.Authority); err != nil {
-			return Config{}, err
-		}
 		cfg.Authority = *spec.Authority
 	}
 	if p := spec.Path; p != nil {
-		branches := 0
-		for _, set := range []bool{p.Value != nil, p.Prefix != nil, p.Regex != nil} {
-			if set {
-				branches++
-			}
+		cfg.Path = &PathRewrite{Prefix: p.Prefix}
+		if p.Value != nil {
+			cfg.Path.Value = *p.Value
 		}
-		if branches != 1 {
-			return Config{}, fmt.Errorf("rewrite.path requires exactly one of value, prefix or regex")
-		}
-		switch {
-		case p.Value != nil:
-			if err := validatePath("value", *p.Value); err != nil {
-				return Config{}, err
-			}
-			cfg.Path = &PathRewrite{Value: *p.Value}
-		case p.Prefix != nil:
-			if err := validatePath("prefix.match", p.Prefix.Match); err != nil {
-				return Config{}, err
-			}
-			if err := validatePath("prefix.replacement", p.Prefix.Replacement); err != nil {
-				return Config{}, err
-			}
-			cfg.Path = &PathRewrite{Prefix: p.Prefix}
-		case p.Regex != nil:
-			if err := p.Regex.compile(); err != nil {
-				return Config{}, err
-			}
-			cfg.Path = &PathRewrite{Regex: p.Regex}
+		if r := p.Regex; r != nil {
+			cfg.Path.Regex = &RegexRewrite{Pattern: r.Pattern, Replacement: r.Replacement, re: re}
 		}
 	}
 	return cfg, nil
-}
-
-// ExpandString silently drops unknown captures. Check its greedy $name and
-// ${name} references at projection time, including a lone or malformed $.
-var replacementRef = regexp.MustCompile(`\$\$|\$\{[\pL\p{Nd}_]+\}|\$[\pL\p{Nd}_]*`)
-
-func (r *RegexRewrite) compile() error {
-	if r.Pattern == "" {
-		return fmt.Errorf("rewrite.path.regex.pattern is required")
-	}
-	re, err := regexp.Compile(r.Pattern)
-	if err != nil {
-		return fmt.Errorf("rewrite.path.regex.pattern: %w", err)
-	}
-	// A shorter first alternative must not hide a full match, e.g. /v1|/v1/chat.
-	re.Longest()
-	for _, ref := range replacementRef.FindAllString(r.Replacement, -1) {
-		if ref == "$$" {
-			continue
-		}
-		name := strings.Trim(ref[1:], "{}")
-		index, err := strconv.Atoi(name)
-		if err != nil || strconv.Itoa(index) != name {
-			index = re.SubexpIndex(name)
-		}
-		if index < 0 || index > re.NumSubexp() {
-			return fmt.Errorf("rewrite.path.regex.replacement: invalid capture reference %q", ref)
-		}
-	}
-	// A leading capture can supply the slash. Check the expanded path again
-	// at request time, when the actual contents of the captures are known.
-	path := r.Replacement
-	if strings.HasPrefix(path, "$") && !strings.HasPrefix(path, "$$") {
-		path = "/" + path
-	}
-	if err := validatePath("regex.replacement", path); err != nil {
-		return err
-	}
-	r.re = re
-	return nil
-}
-
-// The gateway uses the DNS name for upstream TLS SNI and certificate validation.
-func validateAuthority(authority string) error {
-	host, port, hasPort := strings.Cut(authority, ":")
-	if hasPort {
-		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
-			return fmt.Errorf("rewrite.authority port must be between 1 and 65535")
-		}
-	}
-	if err := dns.ValidateHost(host); err != nil {
-		return fmt.Errorf("rewrite.authority: %w", err)
-	}
-	return nil
-}
-
-func validatePath(field, path string) error {
-	if !strings.HasPrefix(path, "/") || strings.ContainsAny(path, " ?#") {
-		return fmt.Errorf("rewrite.path.%s must be an absolute path without spaces, query or fragment", field)
-	}
-	if _, err := url.ParseRequestURI(path); err != nil {
-		return fmt.Errorf("rewrite.path.%s: %w", field, err)
-	}
-	return nil
 }
 
 // Definition binds the filter's internal payload to its request-header handler.

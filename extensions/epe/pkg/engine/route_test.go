@@ -260,8 +260,17 @@ func TestRequestStreamViewReuse(t *testing.T) {
 			if routed {
 				walk.pending = []filter.Mutation{routeMutation("192.0.2.1:443", false)}
 			}
-			if _, err := walk.streamView(); err != nil {
+			before, err := walk.streamView()
+			if err != nil {
 				t.Fatal(err)
+			}
+			walk.pending = append(walk.pending, filter.SetPath("/after", false))
+			after, err := walk.streamView()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if before != after {
+				t.Fatal("path-only rewrite rebuilt the request view")
 			}
 			allocations := testing.AllocsPerRun(100, func() {
 				view, err := walk.streamView()
