@@ -81,7 +81,7 @@ func newBinder(regs []filter.Registration, targets *egressauthz.Aggregate) *bind
 // On failure, rules includes the failing rule for audit attribution.
 // The caller must discard the execution plan when err != nil.
 func (b *binder) bind(profiles []*Profile, req *httpreq.HTTPRequest, workload inputs.Workload) (binding, error) {
-	request := inputs.RequestFrom(*req)
+	var request inputs.Request
 
 	type checkpoint struct {
 		profileIndex int
@@ -104,6 +104,9 @@ func (b *binder) bind(profiles []*Profile, req *httpreq.HTTPRequest, workload in
 			matchIdx := rule.MatchingIndex(req)
 			if matchIdx < 0 {
 				continue
+			}
+			if len(bound.rules) == 0 {
+				request = inputs.RequestFrom(*req)
 			}
 			p, projErr := profile.projection(i, b.chain)
 			// Appended before the projection verdict: the rule matched, so its

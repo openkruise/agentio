@@ -101,34 +101,48 @@ func BenchmarkTCPPolicyRequest(b *testing.B) {
 	log.SetLogger(logr.Discard())
 	regs := claimAll(b, nil)
 	for _, count := range []int{1, 4, 16} {
-		for _, outcome := range []string{"fallthrough", "allow-last", "deny-first"} {
-			for _, host := range []string{"203.0.113.8", "cached.example"} {
+		for _, outcome := range []string{"fallthrough", "allow-last", "deny-first", "system-miss"} {
+			for _, host := range []string{"203.0.113.8", "cached.example", "pool.example"} {
 				b.Run("profiles="+strconv.Itoa(count)+"/"+outcome+"/"+host, func(b *testing.B) {
-					profiles := benchProfiles(b, regs, count, 4)
+					httpRules := 4
+					if outcome == "system-miss" {
+						httpRules = 0
+					}
+					profiles := benchProfiles(b, regs, count, httpRules)
 					want := engine.DispositionPassthrough
 					for i, profile := range profiles {
 						action := securityv1.TCPAction_TCP_ACTION_DENY
-						cidr := "10.0.0.0/8"
+						cidrs := []string{"10.0.0.0/8"}
 						if outcome == "allow-last" && i == count-1 {
 							action = securityv1.TCPAction_TCP_ACTION_ALLOW
-							cidr = "0.0.0.0/0"
+							cidrs[0] = "0.0.0.0/0"
 							want = engine.DispositionBypassed
 						} else if outcome == "deny-first" && i == 0 {
-							cidr = "0.0.0.0/0"
+							cidrs[0] = "0.0.0.0/0"
 							want = engine.DispositionBlocked
+						} else if outcome == "system-miss" && i == 0 {
+							// The shared system profile is evaluated before all user profiles.
+							cidrs = make([]string, 10_000)
+							for j := range cidrs {
+								cidrs[j] = fmt.Sprintf("10.2.%d.%d/32", j/256, j%256)
+							}
 						}
 						profile.TCPMatcher = testTCPMatcher(b, &securityv1.TCPRule{
 							Name:   "deny-private",
 							Action: action,
-							Match:  []*securityv1.TCPMatch{{Cidrs: []string{cidr}}},
+							Match:  []*securityv1.TCPMatch{{Cidrs: cidrs}},
 						})
+					}
+					addresses := []netip.Addr{netip.MustParseAddr("203.0.113.8")}
+					if host == "pool.example" {
+						addresses = append(addresses,
+							netip.MustParseAddr("203.0.113.9"),
+							netip.MustParseAddr("203.0.113.10"),
+						)
 					}
 					client := dns.NewClient(
 						dns.LookupFunc(func(context.Context, string, dns.Family) (dns.LookupResult, error) {
-							return dns.LookupResult{
-								Addresses: []netip.Addr{netip.MustParseAddr("203.0.113.8")},
-								TTL:       time.Hour,
-							}, nil
+							return dns.LookupResult{Addresses: addresses, TTL: time.Hour}, nil
 						}),
 						0,
 					)
@@ -138,8 +152,10 @@ func BenchmarkTCPPolicyRequest(b *testing.B) {
 					req := testRequest(host)
 					req.Port = 443
 					ctx := b.Context()
-					if _, err := client.Resolve(ctx, "cached.example", dns.IPv4Only); err != nil {
-						b.Fatal(err)
+					if _, err := netip.ParseAddr(host); err != nil {
+						if _, err := client.Resolve(ctx, host, dns.IPv4Only); err != nil {
+							b.Fatal(err)
+						}
 					}
 					b.ReportAllocs()
 					b.ResetTimer()
@@ -183,6 +199,10 @@ func BenchmarkResolverNoMatch(b *testing.B) {
 		b.Run("profiles="+strconv.Itoa(count), func(b *testing.B) {
 			resolve := NewResolver(benchStore{profiles: benchMissProfiles(b, regs, count, 8)}, regs, nil, nil)
 			req := testRequest("api.example.com")
+			req.Headers = make(map[string][]string, 16)
+			for i := range 16 {
+				req.Headers["x-test-"+strconv.Itoa(i)] = []string{"value"}
+			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
