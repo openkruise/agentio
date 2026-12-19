@@ -83,7 +83,11 @@ func TestTrafficPolicyLegacyProjection(t *testing.T) {
 				ext.Mode != extensionsv1.TrafficPolicyMode_CLIENT {
 				t.Fatalf("authorization=%v extension=%v", a, ext)
 			}
-			if a.Name != "api-egress" {
+			wantName := "api-egress"
+			if tc.source.Namespace == "agentio-system" {
+				wantName = "ns:api-egress"
+			}
+			if a.Name != wantName {
 				t.Fatalf("source name lost: %s", a.Name)
 			}
 			if len(a.Groups) != 2 || len(a.Groups[0].Rules[0].Matches[0].DestinationIps) != 1 ||

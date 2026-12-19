@@ -117,6 +117,46 @@ func TestTrafficPolicyCompilesBothResourcesWithOneResolution(t *testing.T) {
 	}, "priority-only update changes Authorization without changing native rules")
 }
 
+func TestTrafficPolicyRootAndGlobalAuthorizationsStayDistinct(t *testing.T) {
+	f := newIncrementalFixture(t)
+	worker := testWorkload("agentio-system", "client", "10.0.0.1")
+	f.workloads.UpdateObject(worker)
+	spec := compatibilityTraffic(agentsv1alpha1.RuleActionAllow, agentsv1alpha1.TrafficPolicyPeer{CIDR: "192.0.2.0/24"})
+	spec.Selector.MatchLabels = worker.Labels
+	global := model.TrafficPolicy{Name: "api", Global: true, Spec: spec}
+	root := model.TrafficPolicy{Name: "api", Namespace: worker.Namespace, Spec: spec}
+	f.trafficPolicies.UpdateObject(global)
+	f.trafficPolicies.UpdateObject(root)
+
+	check := func(names ...string) bool {
+		snapshot := currentSnapshot(t, f.compiler)
+		workload, _ := compatibilityWorkload(t, snapshot, worker.UID)
+		if !slices.Equal(workload.GetAuthorizationPolicies(), names) ||
+			len(snapshot.List(model.WorkloadAuthorizationType)) != len(names) {
+			return false
+		}
+		for _, name := range names {
+			resource, ok := snapshot.Get(model.ResourceKey{TypeURL: model.WorkloadAuthorizationType, Name: name})
+			if !ok {
+				return false
+			}
+			auth := new(securityv1.Authorization)
+			if err := proto.Unmarshal(resource.Value.Value, auth); err != nil {
+				t.Fatal(err)
+			}
+			if auth.Namespace+"/"+auth.Name != name || auth.Scope != securityv1.Scope_WORKLOAD_SELECTOR {
+				t.Fatalf("Authorization %s = %v", name, auth)
+			}
+		}
+		return true
+	}
+	const globalKey = "agentio-system/api-egress"
+	const rootKey = "agentio-system/ns:api-egress"
+	testutil.Eventually(t, func() bool { return check(globalKey, rootKey) }, "distinct Authorization references")
+	f.trafficPolicies.DeleteObject(root.ResourceName())
+	testutil.Eventually(t, func() bool { return check(globalKey) }, "global Authorization survives deletion")
+}
+
 func TestTrafficPolicyAuthorizationDirectionsUpdate(t *testing.T) {
 	fixture := newIncrementalFixture(t, func(i *Inputs) { i.SandboxMode = false })
 	workload := testWorkload("demo", "client", "10.0.0.1")
