@@ -115,7 +115,7 @@ type typeState struct {
 	names             map[string]*subscription
 	pending           map[string]struct{}
 	sharedAliases     map[string]map[string]struct{}
-	removed           map[string]bool
+	removed           map[string]uint64 // Epoch of each retained negative lookup.
 	aliases           map[string]string
 	resourceAliases   map[string][]string
 	rejectedInterests map[string][]string
@@ -162,7 +162,7 @@ func New(conn grpc.ClientConnInterface, cfg Config) (*Client, error) {
 			names:           map[string]*subscription{},
 			pending:         map[string]struct{}{},
 			sharedAliases:   map[string]map[string]struct{}{},
-			removed:         map[string]bool{},
+			removed:         map[string]uint64{},
 			aliases:         map[string]string{},
 			resourceAliases: map[string][]string{},
 			resources:       map[string]*Resource{},
@@ -298,6 +298,11 @@ func (c *Client) expireGraceLocked(st *typeState) {
 		if value.epoch != st.epoch {
 			st.removeResource(name)
 			st.changed(name, nil)
+		}
+	}
+	for name, epoch := range st.removed {
+		if epoch != st.epoch {
+			delete(st.removed, name)
 		}
 	}
 	c.notifyLocked()
@@ -476,7 +481,7 @@ func (c *Client) apply(r *discovery.DeltaDiscoveryResponse) error {
 				st.changed(name, nil)
 			}
 		}
-		st.removed = map[string]bool{}
+		st.removed = map[string]uint64{}
 		st.aliases = map[string]string{}
 		st.sharedAliases = map[string]map[string]struct{}{}
 		st.resourceAliases = map[string][]string{}
@@ -520,6 +525,7 @@ func (c *Client) apply(r *discovery.DeltaDiscoveryResponse) error {
 		}
 	}
 	for _, name := range r.RemovedResources {
+		st.forgetRetainedAlias(name)
 		for _, alias := range st.resourceAliases[name] {
 			touched[alias] = struct{}{}
 		}
