@@ -49,11 +49,10 @@ func systemTCPPolicyAt(t *testing.T, compiler *Compiler) *securityv1.TCPPolicy {
 	if err := res.Value.UnmarshalTo(p); err != nil {
 		t.Fatal(err)
 	}
-	profile, err := securityprofile.FromXDS(p, "", nil)
-	if err != nil {
+	if _, err := securityprofile.FromXDS(p, "", nil); err != nil {
 		t.Fatal(err)
 	}
-	return profile.TCPPolicy
+	return p.TcpPolicy
 }
 
 func TestSystemSecurityProfileKeepsWorkloadBinding(t *testing.T) {
