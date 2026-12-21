@@ -47,6 +47,12 @@ const (
 // ExtProc attributes requested by Envoy and consumed by Porter and EPE.
 const (
 	ExtProcAttributesKey       = "envoy.filters.http.ext_proc"
+	AttributeGatewayName       = "xds.node.metadata['POD_NAME']"
+	AttributeGatewayNamespace  = "xds.node.metadata['POD_NAMESPACE']"
+	AttributeGatewayIP         = "xds.node.metadata['INSTANCE_IP']"
+	AttributeGatewayUID        = "xds.node.metadata['POD_UID']"
+	AttributeGatewayNodeName   = "xds.node.metadata['NODE_NAME']"
+	AttributeGatewayClusterID  = "xds.node.metadata['CLUSTER_ID']"
 	AttributeWorkloadUID       = "filter_state['" + FilterStateWorkloadUID + "']"
 	AttributeWorkloadName      = "filter_state['" + FilterStateWorkloadName + "']"
 	AttributeWorkloadNamespace = "filter_state['" + FilterStateWorkloadNamespace + "']"

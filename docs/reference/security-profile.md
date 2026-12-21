@@ -471,6 +471,7 @@ Audit conditions, credential provider parameters, and API key header expressions
 | --- | --- | --- |
 | `request` | `map<string, dyn>` | `host`, `port` (int), `path`, `method`, `scheme`, `headers`, `queryParams`. |
 | `pod` | `map<string, dyn>` | `name`, `namespace`, `ip`, `labels`. |
+| `gateway` | `map<string, string>` | `name`, `namespace`, `ip`, `uid`, `nodeName`, `clusterID`. Missing fields are empty strings. |
 | `profile` | `map<string, string>` | `name`, `namespace` (empty for a global profile). |
 | `rule` | `map<string, string>` | `name`. |
 | `inputs` | `map<string, dyn>` | Named inline/ConfigMap inputs; nil when none are configured. Any read fails when the profile's inputs are unavailable. |
@@ -518,10 +519,10 @@ String helpers take the input last for pipelines, for example `{{ .Token | trimP
 
 | Template root | Values |
 | --- | --- |
-| `headerManipulation.set[].value` | `.Request`, `.Pod`, `.Profile`, `.Rule`, and `.Inputs`. |
-| Token transformation `apiKey.value.template` | `.Token`, `.Header.Name`, `.Header.Value`, `.Request`, `.Pod`, `.Profile`, `.Rule`, and lazy `.Inputs`. `.Pod` has `Name`, `Namespace`, `IP`, `Labels`, and `Label key`. |
+| `headerManipulation.set[].value` | `.Request`, `.Pod`, `.Gateway`, `.Profile`, `.Rule`, and `.Inputs`. |
+| Token transformation `apiKey.value.template` | `.Token`, `.Header.Name`, `.Header.Value`, `.Request`, `.Pod`, `.Gateway`, `.Profile`, `.Rule`, and lazy `.Inputs`. `.Pod` has `Name`, `Namespace`, `IP`, `Labels`, and `Label key`. |
 | Legacy token transformation `apiKey.valueTemplate` | The same context as `apiKey.value.template`; EPE normalizes the legacy single-header form to the same internal rule. |
-| Credential-provider parameter `template` | `.Request`, `.Pod`, `.Profile`, `.Rule`, `.Inputs`. `.Request` has `Host`, `Port`, `Path`, `Scheme`, `Method`, `Query`, `Header name`, and `QueryParam name`. |
+| Credential-provider parameter `template` | `.Request`, `.Pod`, `.Gateway`, `.Profile`, `.Rule`, `.Inputs`. `.Request` has `Host`, `Port`, `Path`, `Scheme`, `Method`, `Query`, `Header name`, and `QueryParam name`. |
 | Audit webhook URL, headers, and body | The shared roots above plus `.Result`, `.Reasons`, and `.MatchedCriteria`/`.Matched`. Use `{{ join "," .Reasons }}` for comma-separated codes. Matched fields are populated only when the corresponding rule match constrained them. |
 
 Use lower-risk data in audit and provider templates. Rendered values can be transmitted to external providers/webhooks, and the `json` helper serializes its argument rather than redacting it.

@@ -49,11 +49,22 @@ func (h Headers) LastValues() map[string]string {
 	return last
 }
 
+// Gateway identifies the Envoy instance processing the request.
+type Gateway struct {
+	Name      string
+	Namespace string
+	IP        string
+	UID       string
+	NodeName  string
+	ClusterID string
+}
+
 // HTTPRequest is the request tuple parsed from Envoy request headers: what
 // the caller asked for.
 type HTTPRequest struct {
-	Host string
-	Port int32
+	Gateway Gateway
+	Host    string
+	Port    int32
 	// OriginalDestination is the restored downstream IP:port supplied by Envoy.
 	// A zero value means it is unavailable. It is never taken from HTTP headers,
 	// and a CONNECT proxy's listener address is not a tunnel destination.

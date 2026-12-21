@@ -66,6 +66,10 @@ spec:
                   value: example-api
                 namespace:
                   template: "{{ .Pod.Namespace }}"
+                gatewayPod:
+                  template: "{{ .Gateway.Name }}"
+                gatewayIP:
+                  cel: gateway.ip
                 tenant:
                   cel: inputs.routing.tenant
           apiKey:
@@ -77,6 +81,21 @@ spec:
 ```
 
 Apply it with `kubectl apply -f example-api-credentials.yaml`. The source identity's bearer token and Sandbox client ID travel only from EPE to the configured provider; neither is available to CEL nor to policy templates.
+
+### Gateway identity in provider parameters
+
+`.Pod` identifies the calling Sandbox. `.Gateway` identifies the egress gateway that processed this request. The primary EPE receives these fields from Envoy node metadata. Each missing field evaluates to an empty string, including on legacy gateways.
+
+| Go template | CEL |
+| --- | --- |
+| `{{ .Gateway.Name }}` | `gateway.name` |
+| `{{ .Gateway.Namespace }}` | `gateway.namespace` |
+| `{{ .Gateway.IP }}` | `gateway.ip` |
+| `{{ .Gateway.UID }}` | `gateway.uid` |
+| `{{ .Gateway.NodeName }}` | `gateway.nodeName` |
+| `{{ .Gateway.ClusterID }}` | `gateway.clusterID` |
+
+Only configured parameters enter `extraMetadata`. Including gateway-specific values creates separate credential cache entries when those values differ.
 
 ### Restrict where the transformed request can go
 

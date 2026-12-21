@@ -790,6 +790,16 @@ func (b *resourceBuilder) extProcFilter(
 			attributes = append(attributes, attribute)
 		}
 	}
+	if !b.legacyGateway && name == model.ExtProcAttributesKey {
+		for _, attr := range []string{
+			model.AttributeGatewayName, model.AttributeGatewayNamespace, model.AttributeGatewayIP,
+			model.AttributeGatewayUID, model.AttributeGatewayNodeName, model.AttributeGatewayClusterID,
+		} {
+			if !slices.Contains(attributes, attr) {
+				attributes = append(attributes, attr)
+			}
+		}
+	}
 	upstreamAttributes := []string{model.AttributeRouteUpstream}
 	if !b.legacyGateway || len(config.gateway.GetServiceEntries()) > 0 {
 		for _, attribute := range upstreamAttributes {
