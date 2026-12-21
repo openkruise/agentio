@@ -17,48 +17,70 @@ package policy
 import (
 	extensionsv1 "github.com/openkruise/agentio/api/extensions/v1"
 	securityv1 "github.com/openkruise/agentio/api/security/v1"
-	"github.com/openkruise/agentio/pkg/model"
 )
 
 // CompiledAuthorization is the authorization specialization of the shared compiled policy.
 type CompiledAuthorization = CompiledPolicy[*securityv1.Authorization]
 
-// TrafficPolicyAsAuthorizations projects a shared policy into the Workload wire
-// format. Sandbox inline rules are compiled separately and never enter this path.
-func TrafficPolicyAsAuthorizations(
-	compiled CompiledTrafficPolicy,
-	source model.TrafficPolicy,
-	rootNamespace string,
-) ([]CompiledAuthorization, error) {
-	name, namespace, priority := source.Name, source.Namespace, source.Spec.Priority
-	scope := securityv1.Scope_NAMESPACE
-	if source.Global {
-		namespace = rootNamespace
+type authorizationDirection struct {
+	suffix string
+	mode   extensionsv1.TrafficPolicyMode
+	rules  *securityv1.TrafficPolicy_RuleSet
+}
+
+// Keep Workload references and resource names in the same order. A non-nil
+// direction with no resolved rules still needs its default-deny Authorization.
+func authorizationDirections(p *securityv1.TrafficPolicy) [2]authorizationDirection {
+	return [2]authorizationDirection{
+		{"-egress", extensionsv1.TrafficPolicyMode_CLIENT, p.GetEgress()},
+		{"-ingress", extensionsv1.TrafficPolicyMode_SERVER, p.GetIngress()},
 	}
-	if namespace == rootNamespace {
-		scope = securityv1.Scope_GLOBAL
+}
+
+func authorizationTarget(a *PolicyAttachment, rootNamespace string) (string, securityv1.Scope) {
+	namespace, scope := a.SourceNamespace, securityv1.Scope_NAMESPACE
+	if a.Target.Global {
+		namespace, scope = rootNamespace, securityv1.Scope_GLOBAL
 	}
-	if !selectorEmpty(source.Spec.Selector) {
+	if !selectorEmpty(a.Target.Selector) {
 		scope = securityv1.Scope_WORKLOAD_SELECTOR
 	}
+	return namespace, scope
+}
+
+// WorkloadAuthorizationNames returns only explicit references. Global and
+// namespace Authorizations apply through their scope.
+func WorkloadAuthorizationNames(compiled CompiledTrafficPolicy, rootNamespace string) []string {
+	namespace, scope := authorizationTarget(compiled.Attachment, rootNamespace)
+	if scope != securityv1.Scope_WORKLOAD_SELECTOR {
+		return nil
+	}
+	var names []string
+	for _, direction := range authorizationDirections(compiled.Policy) {
+		if direction.rules != nil {
+			names = append(names, namespace+"/"+compiled.Attachment.SourceName+direction.suffix)
+		}
+	}
+	return names
+}
+
+// TrafficPolicyAsAuthorizations builds the compatibility payloads for xDS encoding.
+func TrafficPolicyAsAuthorizations(
+	compiled CompiledTrafficPolicy,
+	rootNamespace string,
+) ([]CompiledAuthorization, error) {
+	namespace, scope := authorizationTarget(compiled.Attachment, rootNamespace)
 	result := make([]CompiledAuthorization, 0, 2)
-	for _, direction := range []struct {
-		suffix string
-		mode   extensionsv1.TrafficPolicyMode
-		rules  *securityv1.TrafficPolicy_RuleSet
-	}{
-		{"egress", extensionsv1.TrafficPolicyMode_CLIENT, compiled.Policy.GetEgress()},
-		{"ingress", extensionsv1.TrafficPolicyMode_SERVER, compiled.Policy.GetIngress()},
-	} {
+	for _, direction := range authorizationDirections(compiled.Policy) {
 		if direction.rules == nil {
 			continue
 		}
-		extension, err := newTrafficPolicyExtension(priority, direction.mode)
+		extension, err := newTrafficPolicyExtension(compiled.Attachment.Priority, direction.mode)
 		if err != nil {
 			return nil, err
 		}
 		authorization := &securityv1.Authorization{
-			Name:           name + "-" + direction.suffix,
+			Name:           compiled.Attachment.SourceName + direction.suffix,
 			Namespace:      namespace,
 			Scope:          scope,
 			Action:         securityv1.Action_ALLOW,

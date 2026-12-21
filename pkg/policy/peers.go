@@ -15,8 +15,12 @@
 package policy
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"net/netip"
+	"slices"
+	"strings"
 
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -59,23 +63,82 @@ func (i TrafficPolicyInputs) validate() error {
 	return nil
 }
 
-// Peer resolution keeps Pod readiness and deletion state from removing a
-// selected IP from policy control; namespace and labels define the peer set.
-func resolvePeers(ctx krt.HandlerContext, peers []agentsv1alpha1.TrafficPolicyPeer, policyNamespace string, inputs TrafficPolicyInputs) []*securityv1.Address {
-	result := make([]*securityv1.Address, 0)
-	add := func(value string) {
-		prefix, err := parsePrefix(value)
-		if err != nil {
-			return
-		}
-		result = append(result, &securityv1.Address{Address: prefix.Addr().AsSlice(), Length: uint32(prefix.Bits())})
+type peerPod struct {
+	name string
+	ips  []corev1.PodIP
+}
+
+func projectPeerPod(p *corev1.Pod) peerPod {
+	ips := p.Status.PodIPs
+	if len(ips) == 0 && p.Status.PodIP != "" {
+		ips = []corev1.PodIP{{IP: p.Status.PodIP}}
 	}
+	return peerPod{name: p.Name, ips: ips}
+}
+
+type workloadPeerResult struct {
+	ref       *agentsv1alpha1.TrafficPolicyWorkloadRef
+	addresses []*securityv1.TrafficPolicy_Address
+}
+
+// Share lookups only within one compilation so each KRT context registers
+// its own dependencies, including selectors that currently match no Pods.
+type workloadPeerCache []workloadPeerResult
+
+func (cache *workloadPeerCache) resolve(
+	ctx krt.HandlerContext,
+	ref *agentsv1alpha1.TrafficPolicyWorkloadRef,
+	inputs TrafficPolicyInputs,
+) []*securityv1.TrafficPolicy_Address {
+	for _, hit := range *cache {
+		if hit.ref.Namespace == ref.Namespace && maps.Equal(hit.ref.Selector, ref.Selector) {
+			return hit.addresses
+		}
+	}
+	// PartialFetch still invalidates when a Pod enters or leaves the selector.
+	pods := krt.PartialFetch(ctx, inputs.Pods, projectPeerPod, func(a, b peerPod) bool {
+		return a.name == b.name && slices.Equal(a.ips, b.ips)
+	}, krt.FilterLabel(ref.Selector), krt.FilterIndex(inputs.PodsByNamespace, ref.Namespace))
+	slices.SortFunc(pods, func(a, b peerPod) int { return cmp.Compare(a.name, b.name) })
+	var count int
+	for _, pod := range pods {
+		count += len(pod.ips)
+	}
+	addresses := make([]*securityv1.TrafficPolicy_Address, 0, count)
+	for _, pod := range pods {
+		for _, ip := range pod.ips {
+			addresses = appendAddress(addresses, ip.IP)
+		}
+	}
+	*cache = append(*cache, workloadPeerResult{ref: ref, addresses: addresses})
+	return addresses
+}
+
+func appendAddress(addresses []*securityv1.TrafficPolicy_Address, value string) []*securityv1.TrafficPolicy_Address {
+	prefix, err := parsePrefix(value)
+	if err != nil {
+		return addresses
+	}
+	return append(addresses, &securityv1.TrafficPolicy_Address{
+		Address: prefix.Addr().AsSlice(),
+		Length:  uint32(prefix.Bits()),
+	})
+}
+
+func resolvePeers(
+	ctx krt.HandlerContext,
+	peers []agentsv1alpha1.TrafficPolicyPeer,
+	policyNamespace string,
+	inputs TrafficPolicyInputs,
+	cache *workloadPeerCache,
+) []*securityv1.TrafficPolicy_Address {
+	result := make([]*securityv1.TrafficPolicy_Address, 0)
 	for _, peer := range peers {
 		switch {
 		case peer.CIDR != "":
-			add(peer.CIDR)
+			result = appendAddress(result, peer.CIDR)
 		case peer.Service != nil:
-			resolveServicePeer(ctx, peer.Service.Namespace, peer.Service.Name, policyNamespace, inputs, add)
+			result = appendServiceAddresses(ctx, result, peer.Service, policyNamespace, inputs)
 		case peer.FQDN != "":
 			resolved := []netip.Addr(nil)
 			if inputs.Resolve != nil {
@@ -83,31 +146,30 @@ func resolvePeers(ctx krt.HandlerContext, peers []agentsv1alpha1.TrafficPolicyPe
 			}
 			for _, address := range resolved {
 				if address.IsValid() {
-					add(address.String())
+					result = append(result, &securityv1.TrafficPolicy_Address{
+						Address: address.AsSlice(),
+						Length:  uint32(address.BitLen()),
+					})
 				}
 			}
 		case peer.Workload != nil:
-			pods := krt.FetchSorted(ctx, inputs.Pods,
-				krt.FilterLabel(peer.Workload.Selector),
-				krt.FilterIndex(inputs.PodsByNamespace, peer.Workload.Namespace),
-			)
-			for _, pod := range pods {
-				if len(pod.Status.PodIPs) > 0 {
-					for _, address := range pod.Status.PodIPs {
-						add(address.IP)
-					}
-				} else if pod.Status.PodIP != "" {
-					add(pod.Status.PodIP)
-				}
+			addresses := cache.resolve(ctx, peer.Workload, inputs)
+			// A single peer can share the immutable slice across rules.
+			if len(peers) == 1 {
+				return addresses
 			}
+			result = append(result, addresses...)
 		}
 	}
 	return result
 }
 
 func parsePrefix(value string) (netip.Prefix, error) {
-	if prefix, err := netip.ParsePrefix(value); err == nil {
-		return prefix, nil
+	// Pod and Service IPs have no prefix length. Avoid a parse error for each address.
+	if strings.Contains(value, "/") {
+		if prefix, err := netip.ParsePrefix(value); err == nil {
+			return prefix, nil
+		}
 	}
 	address, err := netip.ParseAddr(value)
 	if err != nil {
@@ -116,33 +178,63 @@ func parsePrefix(value string) (netip.Prefix, error) {
 	return netip.PrefixFrom(address, address.BitLen()), nil
 }
 
-func resolveServicePeer(ctx krt.HandlerContext, peerNamespace, peerName, policyNamespace string, inputs TrafficPolicyInputs, add func(string)) {
-	namespace := peerNamespace
-	if namespace == "" {
-		namespace = policyNamespace
+type peerService struct {
+	name      string
+	clusterIP string
+}
+
+type peerSlice struct {
+	name      string
+	endpoints []discoveryv1.Endpoint
+}
+
+func projectPeerSlice(s *discoveryv1.EndpointSlice) peerSlice {
+	if s.AddressType == discoveryv1.AddressTypeFQDN {
+		return peerSlice{name: s.Name}
 	}
-	services := []*corev1.Service(nil)
-	if peerName == "" || peerName == "*" {
-		services = krt.FetchSorted(ctx, inputs.Services,
-			krt.FilterIndex(inputs.ServicesByNamespace, namespace))
-	} else if service := krt.FetchOne(ctx, inputs.Services,
-		krt.FilterKey(namespace+"/"+peerName)); service != nil {
-		services = append(services, *service)
+	return peerSlice{name: s.Name, endpoints: s.Endpoints}
+}
+
+func (a peerSlice) equal(b peerSlice) bool {
+	// Readiness and ports do not change which addresses the policy covers.
+	return a.name == b.name && slices.EqualFunc(a.endpoints, b.endpoints, func(x, y discoveryv1.Endpoint) bool {
+		return slices.Equal(x.Addresses, y.Addresses)
+	})
+}
+
+func appendServiceAddresses(
+	ctx krt.HandlerContext,
+	addresses []*securityv1.TrafficPolicy_Address,
+	ref *agentsv1alpha1.TrafficPolicyServiceRef,
+	policyNamespace string,
+	inputs TrafficPolicyInputs,
+) []*securityv1.TrafficPolicy_Address {
+	namespace := cmp.Or(ref.Namespace, policyNamespace)
+	name := cmp.Or(ref.Name, "*")
+	var filter krt.FetchOption
+	if name == "*" {
+		filter = krt.FilterIndex(inputs.ServicesByNamespace, namespace)
+	} else {
+		filter = krt.FilterKey(namespace + "/" + name)
 	}
+	services := krt.PartialFetchComparable(ctx, inputs.Services, func(s *corev1.Service) peerService {
+		return peerService{name: s.Name, clusterIP: s.Spec.ClusterIP}
+	}, filter)
+	slices.SortFunc(services, func(a, b peerService) int { return cmp.Compare(a.name, b.name) })
 	for _, service := range services {
-		if service.Spec.ClusterIP != "" && service.Spec.ClusterIP != corev1.ClusterIPNone {
-			add(service.Spec.ClusterIP)
+		if service.clusterIP != "" && service.clusterIP != corev1.ClusterIPNone {
+			addresses = appendAddress(addresses, service.clusterIP)
 		}
-		for _, slice := range krt.FetchSorted(ctx, inputs.EndpointSlices,
-			krt.FilterIndex(inputs.EndpointSlicesByService, service.Namespace+"/"+service.Name)) {
-			if slice.AddressType == discoveryv1.AddressTypeFQDN {
-				continue
-			}
-			for _, endpoint := range slice.Endpoints {
-				for _, address := range endpoint.Addresses {
-					add(address)
+		parts := krt.PartialFetch(ctx, inputs.EndpointSlices, projectPeerSlice, peerSlice.equal,
+			krt.FilterIndex(inputs.EndpointSlicesByService, namespace+"/"+service.name))
+		slices.SortFunc(parts, func(a, b peerSlice) int { return cmp.Compare(a.name, b.name) })
+		for _, part := range parts {
+			for _, endpoint := range part.endpoints {
+				for _, ip := range endpoint.Addresses {
+					addresses = appendAddress(addresses, ip)
 				}
 			}
 		}
 	}
+	return addresses
 }

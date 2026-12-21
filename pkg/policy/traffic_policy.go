@@ -16,7 +16,6 @@ package policy
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
@@ -28,18 +27,7 @@ import (
 )
 
 // CompiledTrafficPolicy contains native rules and their shared-policy attachment.
-type CompiledTrafficPolicy struct {
-	CompiledPolicy[*securityv1.TrafficPolicy]
-
-	// Legacy compatibility projection, compiled once per shared source.
-	AsAuthorization []CompiledAuthorization
-}
-
-// Equals compares native policy output and its legacy authorization projection.
-func (p CompiledTrafficPolicy) Equals(other CompiledTrafficPolicy) bool {
-	return p.CompiledPolicy.Equals(other.CompiledPolicy) &&
-		slices.EqualFunc(p.AsAuthorization, other.AsAuthorization, CompiledAuthorization.Equals)
-}
+type CompiledTrafficPolicy = CompiledPolicy[*securityv1.TrafficPolicy]
 
 // CompileTrafficPolicy preserves rule actions and both directions in one
 // payload with shared-policy attachment metadata.
@@ -63,14 +51,11 @@ func CompileTrafficPolicy(
 	if err != nil {
 		return nil, err
 	}
-	compiled := &CompiledTrafficPolicy{
-		CompiledPolicy: CompiledPolicy[*securityv1.TrafficPolicy]{
-			Name:       attachment.Name,
-			Policy:     result,
-			Attachment: &attachment,
-		},
-	}
-	return compiled, nil
+	return &CompiledTrafficPolicy{
+		Name:       attachment.Name,
+		Policy:     result,
+		Attachment: &attachment,
+	}, nil
 }
 
 // TrafficPolicyAttachment selects Pods without resolving rule peers.
@@ -125,10 +110,11 @@ func CompileTrafficPolicyRules(
 	}
 	result := &securityv1.TrafficPolicy{}
 	var err error
-	if result.Ingress, err = compileNativeDirection(ctx, rules.Ingress, namespace, inputs, true); err != nil {
+	var cache workloadPeerCache
+	if result.Ingress, err = compileNativeDirection(ctx, rules.Ingress, namespace, inputs, true, &cache); err != nil {
 		return nil, err
 	}
-	if result.Egress, err = compileNativeDirection(ctx, rules.Egress, namespace, inputs, false); err != nil {
+	if result.Egress, err = compileNativeDirection(ctx, rules.Egress, namespace, inputs, false, &cache); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -140,6 +126,7 @@ func compileNativeDirection(
 	namespace string,
 	inputs TrafficPolicyInputs,
 	ingress bool,
+	cache *workloadPeerCache,
 ) (*securityv1.TrafficPolicy_RuleSet, error) {
 	if direction == nil {
 		return nil, nil
@@ -172,15 +159,15 @@ func compileNativeDirection(
 		if result == nil {
 			result = &securityv1.TrafficPolicy_RuleSet{}
 		}
-		addresses := resolvePeers(ctx, peers, namespace, inputs)
+		addresses := resolvePeers(ctx, peers, namespace, inputs, cache)
 		if len(addresses) == 0 {
 			continue
 		}
 		match := &securityv1.TrafficPolicy_Match{Ports: ports}
 		if ingress {
-			match.SourceIps = nativeAddresses(addresses)
+			match.SourceIps = addresses
 		} else {
-			match.DestinationIps = nativeAddresses(addresses)
+			match.DestinationIps = addresses
 		}
 		result.Rules = append(result.Rules, &securityv1.TrafficPolicy_Rule{
 			Action: action,
@@ -231,16 +218,4 @@ func compileNativePorts(ports []agentsv1alpha1.TrafficPolicyPort) ([]*securityv1
 		result = append(result, match)
 	}
 	return result, nil
-}
-
-// nativeAddresses adapts the shared peer resolver's result to the native API.
-func nativeAddresses(addresses []*securityv1.Address) []*securityv1.TrafficPolicy_Address {
-	result := make([]*securityv1.TrafficPolicy_Address, 0, len(addresses))
-	for _, address := range addresses {
-		result = append(result, &securityv1.TrafficPolicy_Address{
-			Address: append([]byte(nil), address.Address...),
-			Length:  address.Length,
-		})
-	}
-	return result
 }

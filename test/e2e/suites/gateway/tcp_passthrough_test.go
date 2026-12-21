@@ -30,19 +30,14 @@ import (
 	"github.com/openkruise/agentio/test/e2e/suites/internal/harness"
 )
 
-func applyTCPPassthrough(t *testing.T, environment *e2e.Environment, scope *kube.ResourceScope, rules string) {
-	t.Helper()
-	rig.ApplyConfig(t, scope, map[string]any{
-		"Namespace": resolvedAgentioConfig.Namespace,
-		"Rules":     rules,
-	}, `
+const tcpPassthroughConfig = `
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: `+harness.ConfigMapName+`
+  name: ` + harness.ConfigMapName + `
 data:
   config: |
-`+gatewayTraversalConfig+`    egressPolicies:
+` + gatewayTraversalConfig + `    egressPolicies:
     - gateway:
         service: egress-gateway.{{ .Namespace }}.svc.cluster.local
       policy: GATEWAY
@@ -50,7 +45,14 @@ data:
     - name: egress-gateway
       namespace: {{ .Namespace }}
       tcpPassthrough: {{ .Rules }}
-`)
+`
+
+func applyTCPPassthrough(t *testing.T, environment *e2e.Environment, scope *kube.ResourceScope, rules string) {
+	t.Helper()
+	rig.ApplyConfig(t, scope, map[string]any{
+		"Namespace": resolvedAgentioConfig.Namespace,
+		"Rules":     rules,
+	}, tcpPassthroughConfig)
 	waitForGatewayConfig(t, environment, 200*time.Millisecond, func(dump string) error {
 		// Removed listeners may still drain after the active route has changed.
 		if strings.Contains(dump, `"tcp-passthrough-0"`) != (rules != "[]") {

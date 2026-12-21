@@ -20,11 +20,13 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/watch"
 	kubernetesfake "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gatewayfake "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned/fake"
 
+	"github.com/openkruise/agentio/internal/testutil"
 	"github.com/openkruise/agentio/pkg/kube"
 )
 
@@ -70,5 +72,38 @@ func TestInformerRegistrationPreservesScopeAndSelectors(t *testing.T) {
 				t.Fatal("List or Watch lost selectors")
 			}
 		})
+	}
+}
+
+func TestFakeInformerPreservesReplayedObject(t *testing.T) {
+	client := kube.NewFakeClient()
+	pods := client.Kube().CoreV1().Pods("demo")
+	reg := registrationFor[*corev1.Pod](client)
+	// An object created between LIST and WATCH is replayed from the tracker.
+	startWatch := reg.Watch
+	reg.Watch = func(ctx context.Context, ns string, opts metav1.ListOptions) (watch.Interface, error) {
+		_, err := pods.Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+			Name:          "worker",
+			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "test"}},
+		}}, metav1.CreateOptions{})
+		if err != nil {
+			return nil, err
+		}
+		return startWatch(ctx, ns, opts)
+	}
+	informer := NewFilteredFor[*corev1.Pod](client, reg, Filter{Namespace: "demo"})
+	informer.Start(t.Context().Done())
+	testutil.Eventually(t, func() bool {
+		return informer.Get("worker", "demo") != nil
+	}, "informer to receive the replayed Pod")
+	if informer.Get("worker", "demo").ManagedFields != nil {
+		t.Fatal("informer retained managed fields")
+	}
+	stored, err := pods.Get(t.Context(), "worker", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.ManagedFields) != 1 {
+		t.Fatal("informer stripped managed fields from the fake client's object")
 	}
 }

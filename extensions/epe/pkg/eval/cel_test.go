@@ -51,6 +51,7 @@ func TestCompileBool(t *testing.T) {
 	}{
 		{"empty", "", true, ""},
 		{"valid bool", `pod.namespace == "ns"`, false, ""},
+		{"regex audit condition", `regex.extract(request.path, '^/v[0-9]+/').hasValue()`, false, ""},
 		{"non-bool", `pod.namespace`, false, "must return bool"},
 		{"syntax error", `pod.`, false, "compile when"},
 		{"unsupported response", `response.status == 503`, false, "undeclared reference to 'response'"},
@@ -262,6 +263,9 @@ func TestEvalValueResultIsJSONNative(t *testing.T) {
 		{"string", `pod.namespace`, "ns"},
 		{"int", `request.port`, int64(443)},
 		{"bool", `request.path.startsWith("/v1")`, true},
+		{"regex capture", `regex.extract(request.path, '^/v([0-9]+)').orValue('unknown')`, "1"},
+		{"regex no match", `regex.extract(request.path, '^/teams/([^/]+)').orValue('unknown')`, "unknown"},
+		{"regex matches", `regex.extractAll(request.host, '[^.]+')`, []any{"api", "example", "com"}},
 		{"double", `1.5`, 1.5},
 		{"list", `[request.host, request.path]`, []any{"api.example.com", "/v1"}},
 		{"string-keyed map slot", `request.headers`, map[string]any{"x-tenant": "a"}},

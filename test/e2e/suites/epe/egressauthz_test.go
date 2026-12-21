@@ -441,6 +441,7 @@ spec:
     image: {{ .Image }}
     args:
     - --namespace={{ .Namespace }}
+    - --security-profile-source=xds
     - --xds-address=agentiod.{{ .Namespace }}.svc:15012
     - --xds-root-path=/var/run/xds-root/root-cert.pem
     - --xds-token-path=/var/run/xds-token/token

@@ -122,11 +122,36 @@ In this example the primary `egressPolicies` list replaces the complete list gen
 | `additionalExtProcs` | `ExtProcProvider[]` | Empty | Ordered processors appended after the effective sandbox provider. Disabled when that provider is absent or explicitly disabled. |
 | `egressPolicies` | `EgressPolicy[]` | Empty | Ordered egress routing rules. The first matching policy is applied. |
 | `egressAuthorization` | `EgressAuthorization` | Built-in destination restrictions | Additional denied destination CIDRs for all native Envoy egress gateways, independently of EPE. |
+| [`protectedBackends`](#protected-backends) | `ProtectedBackend[]` | Helm-managed Services | Deny all TCP ports on selected Service ClusterIPs and backend addresses through a shared xDS SecurityProfile. |
 | `sandboxIgnoredLabels` | `string[]` | Built-in list | Label names or path-style patterns removed from Sandbox workload metadata to reduce configuration size. |
 | `egressGateways` | `EgressGateway[]` | Empty | Per-gateway HTTP, TCP, TLS, external processing, and CONNECT limit settings. |
 | `trustedEPEIdentities` | `string[]` | Empty; Helm adds the managed EPE identity | Exact SPIFFE identities authorized for EPE Workload and TrafficPolicy discovery. Empty disables EPE access. |
 | `extensionProviders` | `ExtensionProvider[]` | EPE environment defaults | Named HTTP callout and credential services used by EPE. |
 | `defaultProviders` | `DefaultExtensionProviders` | EPE environment defaults | Default credential provider selection. See [extension providers](epe-configuration.md#extension-providers). |
+
+## Protected backends
+
+Set `protectedBackends` in ConfigMap `data.config` or under Helm's `agentiod.config.values`. Each entry requires `kind: Service`, `namespace`, and `name`. List each Service once. Agentiod watches the referenced Services and their EndpointSlices across namespaces, including headless Services and Services without selectors.
+
+The chart includes Agentiod, its optional policy pool and CRL Service, and managed EPE. The following example assumes managed EPE and CRL are enabled, the policy pool is disabled, and all Services use their default names.
+
+```yaml
+protectedBackends:
+  - kind: Service
+    namespace: agentio-system
+    name: agentiod
+  - kind: Service
+    namespace: agentio-system
+    name: agentiod-crl
+    allowPorts: [80]
+  - kind: Service
+    namespace: agentio-system
+    name: agentio-epe
+```
+
+**An explicit list replaces the entire inherited list.** Include the managed Services you want to keep when adding another backend. Setting `protectedBackends: []` clears all rules in the shared system profile and keeps its Workload binding.
+
+The optional `allowPorts` list grants access to declared TCP Service ports on ClusterIPs only. These exceptions take precedence over user policies. The shared profile denies every TCP port on backend IPs, including ports the Service does not expose. See [evaluation order and scope](security-profile.md#built-in-protection-for-managed-services).
 
 ## Egress authorization
 

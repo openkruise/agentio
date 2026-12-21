@@ -59,7 +59,7 @@ func NewFakeClient(objects ...runtime.Object) Client {
 	// client-go's object tracker does not implement WatchList initial-event
 	// bookmarks. Marking that capability accurately makes Reflector use the
 	// compatible LIST/WATCH initialization path in tests.
-	informers.unsupportedWatchListMode = true
+	informers.fakeClient = true
 	// The generic object tracker pluralizes Gateway as "gatewaies" when it
 	// infers a resource from the kind. Seed the simple tracker with the exact
 	// generated-client GVR instead.

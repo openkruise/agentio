@@ -20,8 +20,6 @@ import (
 	"os"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
-	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/tools/leaderelection"
@@ -31,7 +29,6 @@ import (
 	"github.com/openkruise/agentio/pkg/kube"
 	"github.com/openkruise/agentio/pkg/kube/controllers"
 	agentlog "github.com/openkruise/agentio/pkg/log"
-	"github.com/openkruise/agentio/pkg/policy"
 	kubernetesregistry "github.com/openkruise/agentio/pkg/registry/kubernetes"
 	"github.com/openkruise/agentio/pkg/validation"
 )
@@ -42,39 +39,19 @@ var log = agentlog.New("policy-status")
 type Controller struct {
 	client     kube.Client
 	namespace  string
-	traffic    policy.TrafficPolicyInputs
 	references *validation.ReferenceChecker
 	results    krt.Collection[result]
 }
 
 // New reuses the registry's informers for API validation and reference checks.
 func New(client kube.Client, registry *kubernetesregistry.Registry, namespace string,
-	references *validation.ReferenceChecker, resolve policy.HostnameResolver, stop <-chan struct{},
+	references *validation.ReferenceChecker, stop <-chan struct{},
 ) (*Controller, error) {
 	opts := krt.NewOptionsBuilder(stop, "policy-status", nil)
 	c := &Controller{
 		client:     client,
 		namespace:  namespace,
 		references: references,
-	}
-	c.traffic = policy.TrafficPolicyInputs{
-		RootNamespace:  namespace,
-		Services:       registry.KubernetesServices,
-		EndpointSlices: registry.EndpointSlices,
-		Pods:           registry.Pods,
-		Resolve:        resolve,
-		PodsByNamespace: krt.NewIndex(registry.Pods, "status-pods-by-namespace",
-			func(p *corev1.Pod) []string { return []string{p.Namespace} }),
-		ServicesByNamespace: krt.NewIndex(registry.KubernetesServices, "status-services-by-namespace",
-			func(s *corev1.Service) []string { return []string{s.Namespace} }),
-		EndpointSlicesByService: krt.NewIndex(registry.EndpointSlices, "status-endpoints-by-service",
-			func(s *discoveryv1.EndpointSlice) []string {
-				name := s.Labels[discoveryv1.LabelServiceName]
-				if name == "" {
-					return nil
-				}
-				return []string{s.Namespace + "/" + name}
-			}),
 	}
 	sources := newSources(registry, opts)
 	profiles := krt.NewCollection(sources, func(_ krt.HandlerContext, s source) *compiledProfile {

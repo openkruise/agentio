@@ -18,12 +18,10 @@ import (
 	"fmt"
 	"testing"
 
-	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/pkg/krt"
-	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/policy"
 )
 
@@ -45,24 +43,20 @@ func BenchmarkWorkloadPolicyProjection(b *testing.B) {
 					},
 				}}
 			}
-			compiled := policy.CompiledTrafficPolicy{CompiledPolicy: policy.CompiledPolicy[*securityv1.TrafficPolicy]{
-				Name:       "trafficPolicies/shared",
-				Attachment: &policy.PolicyAttachment{Name: "trafficPolicies/shared"},
-				Policy:     &securityv1.TrafficPolicy{Egress: &securityv1.TrafficPolicy_RuleSet{Rules: rules}},
-			}}
-			var err error
-			compiled.AsAuthorization, err = policy.TrafficPolicyAsAuthorizations(compiled, model.TrafficPolicy{
-				Name:      "shared",
-				Namespace: "demo",
-				Spec: agentsv1alpha1.TrafficPolicySpec{
-					Selector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "client"}},
+			compiled := policy.CompiledTrafficPolicy{
+				Name: "namespaces/demo/trafficPolicies/shared",
+				Attachment: &policy.PolicyAttachment{
+					SourceName:      "shared",
+					SourceNamespace: "demo",
+					Target: policy.AttachmentTarget{
+						Selector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "client"}},
+					},
 				},
-			}, "agentio-system")
-			if err != nil {
-				b.Fatal(err)
+				Policy: &securityv1.TrafficPolicy{Egress: &securityv1.TrafficPolicy_RuleSet{Rules: rules}},
 			}
 			trafficBindings := newTrafficWorkloadBindings(
 				krt.NewStaticCollection(nil, []policy.CompiledTrafficPolicy{compiled}, opts...),
+				"agentio-system",
 				krt.NewOptionsBuilder(stop, "", nil).WithName,
 			)
 			if !trafficBindings.WaitUntilSynced(stop) {

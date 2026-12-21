@@ -25,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/openkruise/agentio/test/e2e"
+	"github.com/openkruise/agentio/test/e2e/components/echo"
 	e2econfig "github.com/openkruise/agentio/test/e2e/config"
 	"github.com/openkruise/agentio/test/e2e/kube"
 	"github.com/openkruise/agentio/test/e2e/suites/internal/harness"
@@ -47,7 +48,7 @@ func TestSandboxUpstreamTLS(t *testing.T) {
 	}, "testdata/upstream-tls.yaml").ApplyOrFail(t, kube.CreateOnly)
 	readyCtx, readyCancel := e2e.Context(t, 2*time.Minute)
 	defer readyCancel()
-	pods, err := environment.Kube.WaitReadyPods(readyCtx, namespace, "app=upstream-tls", 1)
+	_, err := environment.Kube.WaitReadyPods(readyCtx, namespace, "app=upstream-tls", 1)
 	if err != nil {
 		t.Fatalf("TLS upstream not ready: %v", err)
 	}
@@ -151,17 +152,28 @@ data:
 	t.Run("trust bundle updates", func(t *testing.T) {
 		ctx, cancel := e2e.Context(t, 10*time.Minute)
 		defer cancel()
+		// Agentiod is protected from sandbox traffic. Observe compiler failures
+		// from the control plane and keep the TLS probes on the sandbox client.
+		reader := echo.Deploy(t, environment, echo.Config{
+			Name:      "upstream-tls-config-reader",
+			Namespace: namespace,
+		})
+		pod, err := environment.Cluster.Kube.CoreV1().Pods(namespace).
+			Get(ctx, reader.WorkloadsOrFail(t)[0].Name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
 		token, err := environment.Cluster.Kube.CoreV1().
 			ServiceAccounts(namespace).
-			CreateToken(ctx, pods[0].Spec.ServiceAccountName,
+			CreateToken(ctx, pod.Spec.ServiceAccountName,
 				&authenticationv1.TokenRequest{
 					Spec: authenticationv1.TokenRequestSpec{
 						Audiences: []string{"agentio-ca"},
 						BoundObjectRef: &authenticationv1.BoundObjectReference{
 							APIVersion: "v1",
 							Kind:       "Pod",
-							Name:       pods[0].Name,
-							UID:        pods[0].UID,
+							Name:       pod.Name,
+							UID:        pod.UID,
 						},
 					},
 				}, metav1.CreateOptions{})
@@ -201,9 +213,11 @@ data:
 			harness.RetryAssertion(t, time.Minute, time.Second, func() error {
 				probeCtx, probeCancel := e2e.Context(t, 15*time.Second)
 				defer probeCancel()
-				stdout, stderr, err := externalCurl(probeCtx, "--fail-with-body", "--max-time", "10",
-					"-H", "Authorization: Bearer "+token.Status.Token,
-					fmt.Sprintf("http://agentiod.%s.svc.cluster.local:15014/debug/configz", namespace))
+				stdout, stderr, err := reader.Exec(probeCtx, []string{
+					"curl", "-sS", "--fail-with-body", "--max-time", "10",
+					"-H", "Authorization: Bearer " + token.Status.Token,
+					fmt.Sprintf("http://agentiod.%s.svc.cluster.local:15014/debug/configz", namespace),
+				})
 				if err != nil {
 					return fmt.Errorf("read compiler failures: %w; stderr=%s", err, stderr)
 				}

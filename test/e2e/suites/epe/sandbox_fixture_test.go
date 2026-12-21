@@ -467,7 +467,7 @@ func (f *sandboxPolicyFixture) check(
 	return reply
 }
 
-func (f *sandboxPolicyFixture) compileFailure(t *testing.T, caller sandboxCaller) {
+func (f *sandboxPolicyFixture) wantCompileFailure(t *testing.T, caller sandboxCaller, want bool) {
 	t.Helper()
 	harness.RetryAssertion(t, time.Minute, time.Second, func() error {
 		ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
@@ -492,32 +492,15 @@ func (f *sandboxPolicyFixture) compileFailure(t *testing.T, caller sandboxCaller
 		if err := json.NewDecoder(response.Body).Decode(&dump); err != nil {
 			return err
 		}
+		failed := false
 		for _, failure := range dump.Failures {
 			if failure.Key == "SandboxPolicies/"+caller.id {
-				return nil
+				failed = true
+				break
 			}
 		}
-		return fmt.Errorf("Sandbox compiler has not reported the invalid update")
-	})
-}
-
-func (f *sandboxPolicyFixture) staleProfiles(t *testing.T, want int) {
-	t.Helper()
-	endpoint := fmt.Sprintf(
-		"http://%s.%s.svc.cluster.local:%d/metrics",
-		epeName,
-		resolvedAgentioConfig.Namespace,
-		epeMetricsPort,
-	)
-	harness.RetryAssertion(t, time.Minute, time.Second, func() error {
-		ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
-		defer cancel()
-		output, stderr, err := trafficFixture.Client.Exec(ctx, []string{"curl", "-fsS", "--max-time", "8", endpoint})
-		if err != nil {
-			return fmt.Errorf("read EPE policy state: %w; stderr=%s", err, stderr)
-		}
-		if !strings.Contains(output, fmt.Sprintf("\nepe_profile_stale{scope=\"pod\"} %d\n", want)) {
-			return fmt.Errorf("EPE has not observed the Sandbox policy state, want stale=%d", want)
+		if failed != want {
+			return fmt.Errorf("Sandbox %s compile failure = %t, want %t", caller.id, failed, want)
 		}
 		return nil
 	})

@@ -17,6 +17,7 @@ package securityprofile
 import (
 	"context"
 	"net/netip"
+	"strconv"
 	"testing"
 	"time"
 
@@ -31,7 +32,22 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 	"github.com/openkruise/agentio/pkg/dns"
+	"github.com/openkruise/agentio/pkg/policy"
 )
+
+func testTCPMatcher(t testing.TB, rules ...*securityv1.TCPRule) policy.TCPMatcher {
+	t.Helper()
+	for i, rule := range rules {
+		if rule.Name == "" {
+			rule.Name = strconv.Itoa(i)
+		}
+	}
+	matcher, err := policy.NewTCPMatcher(&securityv1.TCPPolicy{Rules: rules})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return matcher
+}
 
 func TestHTTPAndTCPProfilePriority(t *testing.T) {
 	regs, err := filter.Build(block.Definition(), bypass.Definition())
@@ -66,16 +82,16 @@ func TestHTTPAndTCPProfilePriority(t *testing.T) {
 			b := compile(t, regs, "b", "ns", "1", []agents.SecurityRule{bRule})
 			a.Meta.SourceIdentity.UID = "a"
 			b.Meta.SourceIdentity.UID = "b"
-			a.TCPPolicy = &securityv1.TCPPolicy{
-				Rules: []*securityv1.TCPRule{
-					{Name: "first", Action: tc.firstTCP, Match: []*securityv1.TCPMatch{{Cidrs: []string{tc.cidr}}}},
-				},
-			}
-			b.TCPPolicy = &securityv1.TCPPolicy{
-				Rules: []*securityv1.TCPRule{
-					{Name: "own-deny", Action: securityv1.TCPAction_TCP_ACTION_DENY, Match: []*securityv1.TCPMatch{{}}},
-				},
-			}
+			a.TCPMatcher = testTCPMatcher(t, &securityv1.TCPRule{
+				Name:   "first",
+				Action: tc.firstTCP,
+				Match:  []*securityv1.TCPMatch{{Cidrs: []string{tc.cidr}}},
+			})
+			b.TCPMatcher = testTCPMatcher(t, &securityv1.TCPRule{
+				Name:   "own-deny",
+				Action: securityv1.TCPAction_TCP_ACTION_DENY,
+				Match:  []*securityv1.TCPMatch{{}},
+			})
 			req := testRequest("203.0.113.8")
 			req.Port = 443
 			req.Scheme = "https"
@@ -110,14 +126,14 @@ func TestHTTPAndTCPProfilePriority(t *testing.T) {
 
 func TestTCPCheckpointKeepsEarlierRestrictionsAfterTargetChange(t *testing.T) {
 	profiles := []*Profile{
-		{TCPPolicy: &securityv1.TCPPolicy{Rules: []*securityv1.TCPRule{{
+		{TCPMatcher: testTCPMatcher(t, &securityv1.TCPRule{
 			Match:  []*securityv1.TCPMatch{{Cidrs: []string{"10.0.0.0/8"}}},
 			Action: securityv1.TCPAction_TCP_ACTION_DENY,
-		}}}},
-		{TCPPolicy: &securityv1.TCPPolicy{Rules: []*securityv1.TCPRule{{
+		})},
+		{TCPMatcher: testTCPMatcher(t, &securityv1.TCPRule{
 			Match:  []*securityv1.TCPMatch{{Cidrs: []string{"0.0.0.0/0"}}},
 			Action: securityv1.TCPAction_TCP_ACTION_ALLOW,
-		}}}},
+		})},
 	}
 	a := &tcpAuthorizer{profiles: profiles}
 	stream := &filter.Stream{RequestContext: filter.RequestContext{
@@ -144,18 +160,18 @@ func TestTCPCheckpointKeepsEarlierRestrictionsAfterTargetChange(t *testing.T) {
 
 func TestTCPReauthorizationRecordsAllowMatchAfterTargetChange(t *testing.T) {
 	profile := compile(t, nil, "higher", "ns", "1", nil)
-	profile.TCPPolicy = &securityv1.TCPPolicy{Rules: []*securityv1.TCPRule{
-		{
+	profile.TCPMatcher = testTCPMatcher(t,
+		&securityv1.TCPRule{
 			Name:   "deny-test-net",
 			Action: securityv1.TCPAction_TCP_ACTION_DENY,
 			Match:  []*securityv1.TCPMatch{{Cidrs: []string{"192.0.2.0/24"}}},
 		},
-		{
+		&securityv1.TCPRule{
 			Name:   "allow-private",
 			Action: securityv1.TCPAction_TCP_ACTION_ALLOW,
 			Match:  []*securityv1.TCPMatch{{Cidrs: []string{"10.0.0.0/8"}}},
 		},
-	}}
+	)
 	a := &tcpAuthorizer{profiles: []*Profile{profile}}
 	stream := &filter.Stream{RequestContext: filter.RequestContext{
 		Request:  httpreq.HTTPRequest{Host: "203.0.113.8", Port: 443},
@@ -188,10 +204,10 @@ func TestTCPCheckpointFiltersDNSCandidatesAndPreservesOriginalTarget(t *testing.
 			client := dns.NewClient(dns.LookupFunc(func(context.Context, string, dns.Family) (dns.LookupResult, error) {
 				return dns.LookupResult{Addresses: []netip.Addr{private.Addr(), public.Addr()}, TTL: time.Minute}, nil
 			}), 0)
-			a := &tcpAuthorizer{profiles: []*Profile{{TCPPolicy: &securityv1.TCPPolicy{Rules: []*securityv1.TCPRule{{
+			a := &tcpAuthorizer{profiles: []*Profile{{TCPMatcher: testTCPMatcher(t, &securityv1.TCPRule{
 				Match:  []*securityv1.TCPMatch{{Cidrs: []string{"10.0.0.0/8"}}},
 				Action: securityv1.TCPAction_TCP_ACTION_DENY,
-			}}}}}}
+			})}}}
 			stream := &filter.Stream{RequestContext: filter.RequestContext{
 				Request:  httpreq.HTTPRequest{Host: "api.example.com", Port: 443, OriginalDestination: original},
 				Policies: filter.PolicySnapshot{DestinationAuthorizer: a},
@@ -240,7 +256,7 @@ func TestTCPCheckpointMixedDNSDecisions(t *testing.T) {
 			client := dns.NewClient(dns.LookupFunc(func(context.Context, string, dns.Family) (dns.LookupResult, error) {
 				return dns.LookupResult{Addresses: []netip.Addr{private, public}}, nil
 			}), 0)
-			a := &tcpAuthorizer{profiles: []*Profile{{TCPPolicy: &securityv1.TCPPolicy{Rules: tc.rules}}}}
+			a := &tcpAuthorizer{profiles: []*Profile{{TCPMatcher: testTCPMatcher(t, tc.rules...)}}}
 			stream := &filter.Stream{RequestContext: filter.RequestContext{
 				Request:  httpreq.HTTPRequest{Host: "mixed.example", Port: 443},
 				Policies: filter.PolicySnapshot{DestinationAuthorizer: a},

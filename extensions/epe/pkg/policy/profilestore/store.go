@@ -459,6 +459,10 @@ func boundProfilesFor(snap *profileSnapshot, workload subject.Workload) ([]*secu
 			return nil, fmt.Errorf("invalid SecurityProfile reference %q", name)
 		}
 		seen[name] = true
+		// This built-in profile has no CR and is enforced only by xDS consumers.
+		if name == model.SystemSecurityProfileKey {
+			continue
+		}
 		profile := snap.references[name]
 		if profile == nil {
 			if retired, ok := snap.retired[name]; ok && time.Now().Before(retired.expires) {

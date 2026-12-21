@@ -399,12 +399,12 @@ func (m MatchMode) String() string {
 // GlobalSecurityProfile with its label selector, rule regexps, and audit
 // entries compiled once at write time.
 type Profile struct {
-	SNIPolicy *securityv1.SNIPolicy `json:"-"`
-	TCPPolicy *securityv1.TCPPolicy `json:"-"`
-	Meta      Meta
-	Selector  labels.Selector
-	Rules     []Rule         // parallel to the source Spec.Rules
-	Audits    []*audit.Audit // spec-level compiled audit entries
+	policy.TCPMatcher `json:"-"`
+	SNIPolicy         *securityv1.SNIPolicy `json:"-"`
+	Meta              Meta
+	Selector          labels.Selector
+	Rules             []Rule         // parallel to the source Spec.Rules
+	Audits            []*audit.Audit // spec-level compiled audit entries
 	// Spec retains the immutable profile spec for input resolution and inspection.
 	Spec *v1alpha1.SecurityProfileSpec `json:"-"`
 	// Projections holds each rule's per-filter configuration, parallel to
@@ -505,15 +505,15 @@ func newProfile(meta Meta, spec *v1alpha1.SecurityProfileSpec) (*Profile, error)
 	if err != nil {
 		return nil, err
 	}
-	tcp, err := policy.CompileTCPRules(spec.TCPRules)
+	tcp, err := policy.CompileTCPMatcher(spec.TCPRules)
 	if err != nil {
 		return nil, err
 	}
 	sp := &Profile{
-		TCPPolicy: tcp,
-		Meta:      meta,
-		Spec:      spec,
-		Rules:     rules,
+		TCPMatcher: tcp,
+		Meta:       meta,
+		Spec:       spec,
+		Rules:      rules,
 	}
 	if err := sp.compileAudits(spec); err != nil {
 		return nil, err

@@ -56,14 +56,23 @@ func TestTrafficPolicyLegacyProjection(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.source.Name, tc.source.Spec.Priority = "api", 42
-			converted, err := TrafficPolicyAsAuthorizations(
-				CompiledTrafficPolicy{CompiledPolicy: CompiledPolicy[*securityv1.TrafficPolicy]{Policy: body}},
-				tc.source,
-				"agentio-system",
-			)
+			attachment, err := TrafficPolicyAttachment(tc.source, "agentio-system")
+			if err != nil {
+				t.Fatal(err)
+			}
+			compiled := CompiledTrafficPolicy{Policy: body, Attachment: &attachment}
+			converted, err := TrafficPolicyAsAuthorizations(compiled, "agentio-system")
 
 			if err != nil || len(converted) != 1 {
 				t.Fatalf("converted=%v err=%v", converted, err)
+			}
+			names := WorkloadAuthorizationNames(compiled, "agentio-system")
+			if tc.scope == securityv1.Scope_WORKLOAD_SELECTOR {
+				if len(names) != 1 || names[0] != tc.namespace+"/api-egress" || names[0] != converted[0].Name {
+					t.Fatalf("workload references %v do not match %s", names, converted[0].Name)
+				}
+			} else if len(names) != 0 {
+				t.Fatalf("unexpected workload references %v", names)
 			}
 			a := converted[0].Policy
 			ext := &extensionsv1.TrafficPolicyExtension{}
@@ -100,8 +109,10 @@ func TestTrafficPolicyLegacyEmptyDirections(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			converted, err := TrafficPolicyAsAuthorizations(
-				CompiledTrafficPolicy{CompiledPolicy: CompiledPolicy[*securityv1.TrafficPolicy]{Policy: tc.body}},
-				model.TrafficPolicy{Name: "api", Namespace: "demo"},
+				CompiledTrafficPolicy{
+					Policy:     tc.body,
+					Attachment: &PolicyAttachment{SourceName: "api", SourceNamespace: "demo"},
+				},
 				"agentio-system",
 			)
 			if err != nil || len(converted) != tc.count {

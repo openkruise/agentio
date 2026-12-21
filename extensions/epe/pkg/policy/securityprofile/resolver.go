@@ -27,7 +27,6 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/inputs"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 	"github.com/openkruise/agentio/pkg/features"
-	"github.com/openkruise/agentio/pkg/policy"
 )
 
 // Matcher is the profile lookup NewResolver needs. It is declared here, on
@@ -115,7 +114,7 @@ func deniesTLSConnection(profiles []*Profile, conn *httpreq.TLSConnection) bool 
 				return rule.GetAction() == securityv1.SniAction_SNI_ACTION_DENY
 			}
 		}
-		if _, index := policy.MatchTCPRules(profile.TCPPolicy.GetRules(), conn.Destination); index >= 0 {
+		if _, index := profile.MatchTCP(conn.Destination); index >= 0 {
 			return false
 		}
 	}

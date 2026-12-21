@@ -56,7 +56,11 @@ func TestPolicyReferenceUIDChangesReachWorkload(t *testing.T) {
 				if err := extension.Config.UnmarshalTo(references); err != nil {
 					t.Fatal(err)
 				}
-				if len(references.Resources) != 1 || references.Resources[0].Uid != uid {
+				user := 0
+				if references.TypeUrl == model.SecurityProfileType {
+					user = 1 // The system profile always comes first.
+				}
+				if len(references.Resources) != user+1 || references.Resources[user].Uid != uid {
 					return false
 				}
 				matched++
@@ -677,7 +681,7 @@ func TestWorkloadInlineSNIPolicyLifecycle(t *testing.T) {
 	failures := newFailureRecorder()
 	policies := policyCollections{
 		policyBindings:   bindings.AsCollection(),
-		securityProfiles: payloads.AsCollection(),
+		securityBindings: newSecurityWorkloadBindings(payloads.AsCollection(), options),
 		trafficPolicies:  krt.NewStaticCollection[policy.CompiledTrafficPolicy](nil, nil, options("traffic")...),
 	}
 	compatibility := newWorkloadPolicies(
@@ -855,7 +859,7 @@ func TestSNIRulesOnlyUpdateDoesNotRecomputeWorkloadBindings(t *testing.T) {
 	inputs.Workloads = workloads.AsCollection()
 	resources := newWorkloadPolicies(inputs, policyCollections{
 		policyBindings:   bindings,
-		securityProfiles: compiled,
+		securityBindings: newSecurityWorkloadBindings(compiled, builder.WithName),
 		trafficPolicies:  krt.NewStaticCollection[policy.CompiledTrafficPolicy](nil, nil, options...),
 	}, krt.NewStaticCollection[compiledSandbox](nil, nil, options...), newFailureRecorder(), builder.WithName)
 	if !observedBindings.WaitUntilSynced(stop) || !resources.WaitUntilSynced(stop) {

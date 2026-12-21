@@ -207,19 +207,12 @@ impl<H: EnvoyHttpFilter> HttpFilter<H> for Filter {
         }
     }
     fn on_scheduled(&self, envoy: &mut H, _: u64) {
-        let result = self
-            .resolution
-            .borrow_mut()
-            .take()
-            .expect("DNS query scheduled")
-            .finish();
-        match result {
+        let Some(resolution) = self.resolution.take() else {
+            return;
+        };
+        let route = self.route.take().expect("pending route config");
+        match resolution.finish() {
             Ok(candidates) => {
-                let route = self
-                    .route
-                    .borrow_mut()
-                    .take()
-                    .expect("pending route config");
                 if Self::authorize(envoy, &route, candidates) == Status::Continue {
                     envoy.continue_decoding();
                 }
@@ -235,6 +228,15 @@ impl<H: EnvoyHttpFilter> HttpFilter<H> for Filter {
 mod tests {
     use super::*;
     use envoy_proxy_dynamic_modules_rust_sdk::{EnvoyBuffer, MockEnvoyHttpFilter};
+
+    #[test]
+    fn late_notification_cannot_resume_a_retired_request() {
+        let filter = Filter {
+            route: RefCell::new(None),
+            resolution: RefCell::new(None),
+        };
+        filter.on_scheduled(&mut MockEnvoyHttpFilter::new(), 0);
+    }
 
     #[test]
     fn missing_route_policy_fails_closed() {

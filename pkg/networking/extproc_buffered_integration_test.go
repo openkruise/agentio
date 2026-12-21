@@ -231,6 +231,14 @@ func TestEnvoyBufferedEPEForwarding(t *testing.T) {
 			epeCluster := cluster("epe", listener.Addr().(*net.TCPAddr).Port)
 			epeCluster["http2_protocol_options"] = map[string]any{}
 			config := map[string]any{
+				"bootstrap_extensions": []any{map[string]any{
+					"name": "envoy.bootstrap.dynamic_modules",
+					"typed_config": map[string]any{
+						"@type":                 "type.googleapis.com/envoy.extensions.bootstrap.dynamic_modules.v3.DynamicModuleBootstrapExtension",
+						"dynamic_module_config": module,
+						"extension_name":        "agentio.dns_lifecycle",
+					},
+				}},
 				"admin": map[string]any{
 					"address": map[string]any{
 						"socket_address": map[string]any{"address": "127.0.0.1", "port_value": 0},

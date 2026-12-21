@@ -1,7 +1,16 @@
 {{- $defaults := dict -}}
+{{- $backends := list (dict "kind" "Service" "namespace" .Release.Namespace "name" (include "agentiod.fullname" .)) -}}
+{{- if .Values.agentiod.policyPool.enabled -}}
+{{- $backends = append $backends (dict "kind" "Service" "namespace" .Release.Namespace "name" (include "agentiod.policyFullname" .)) -}}
+{{- end -}}
+{{- if .Values.agentiod.mitm.crlOrigin -}}
+{{- $backends = append $backends (dict "kind" "Service" "namespace" .Release.Namespace "name" (include "agentiod.crlFullname" .) "allowPorts" (list 80)) -}}
+{{- end -}}
 {{- if eq .Values.epe.mode "managed" -}}
+{{- $backends = append $backends (dict "kind" "Service" "namespace" .Release.Namespace "name" (include "epe.fullname" .)) -}}
 {{- $_ := set $defaults "trustedEPEIdentities" (list (printf "spiffe://%s/ns/%s/sa/%s" .Values.global.trustDomain .Release.Namespace (include "epe.serviceAccountName" .))) -}}
 {{- end -}}
+{{- $_ := set $defaults "protectedBackends" $backends -}}
 {{- if .Values.egressGateway.enabled -}}
 {{- $gateway := dict "name" (include "gateway.fullname" .) "namespace" .Release.Namespace -}}
 {{- $_ := set $defaults "egressGateways" (list $gateway) -}}
