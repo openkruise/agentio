@@ -284,14 +284,39 @@ func TestClientTrustFixtureIsAvailableForReleaseAndPresubmit(t *testing.T) {
 			t.Fatalf("%s must follow the selected fixture requirements", name)
 		}
 	}
-	for _, name := range []string{"Start local image registry", "Delete local image registry"} {
-		index := namedStepIndex(t, steps, name)
-		if index < 0 ||
-			!strings.Contains(
-				stringValue(t, steps[index].(map[string]any), "if"),
-				"contains(matrix.fixtures, 'clienttrust')",
-			) {
-			t.Fatalf("%s must support release sidecar jobs without candidate archives", name)
+}
+
+func TestEchoFixtureIsAvailableToEveryKindJob(t *testing.T) {
+	presubmit := loadWorkflow(t, "agentio-e2e-presubmit.yml")
+	build := workflowStep(t, presubmit, "build-candidates", "Build echo candidate")
+	if mapValue(t, build, "with")["file"] != "test/fixtures/echo/Dockerfile" {
+		t.Fatal("presubmit must build echo from source")
+	}
+	save := workflowStep(t, presubmit, "build-candidates", "Build repository-owned and test fixture candidates")
+	if !strings.Contains(stringValue(t, save, "run"), "agentio-e2e.local/echo:") {
+		t.Fatal("echo is missing from the candidate archive")
+	}
+	product := loadWorkflow(t, "agentio-e2e.yml")
+	for job, steps := range map[string][]string{
+		"build-test-fixtures": {"Build echo fixture", "Upload echo fixture"},
+		"product-e2e":         {"Download echo fixture", "Load echo fixture"},
+	} {
+		for _, name := range steps {
+			if workflowStep(t, product, job, name)["if"] != "inputs.candidate_image_artifact == ''" {
+				t.Errorf("%s must run only without a candidate archive", name)
+			}
+		}
+	}
+	for job, workflow := range map[string]map[string]any{
+		"product-e2e":     product,
+		"framework-smoke": loadWorkflow(t, "agentio-e2e-framework.yml"),
+	} {
+		start := workflowStep(t, workflow, job, "Start isolated KinD cluster with echo")
+		if start["if"] != nil || start["run"] != "bash bin/start_e2e_cluster.sh" {
+			t.Errorf("%s must always set up the registry and echo image", job)
+		}
+		if workflowStep(t, workflow, job, "Delete local image registry")["if"] != "always()" {
+			t.Errorf("%s must always clean up the registry", job)
 		}
 	}
 }
@@ -308,19 +333,19 @@ func TestReleaseBuildsExtProcFixtureWhenNoOverrideIsSupplied(t *testing.T) {
 	}
 	e2e := loadWorkflow(t, "agentio-e2e.yml")
 	jobs := workflowJobs(t, e2e)
-	if !slices.Contains(jobNeeds(t, jobs, "product-e2e"), "build-ext-proc-fixture") {
+	if !slices.Contains(jobNeeds(t, jobs, "product-e2e"), "build-test-fixtures") {
 		t.Fatal("E2E must wait for the source-built ext-proc fixture")
 	}
-	if _, conditional := workflowJob(t, jobs, "build-ext-proc-fixture")["if"]; conditional {
+	if _, conditional := workflowJob(t, jobs, "build-test-fixtures")["if"]; conditional {
 		t.Fatal("skipping the fixture job would also skip E2E for image-override callers")
 	}
-	build := workflowStep(t, e2e, "build-ext-proc-fixture", "Build ext-proc fixture")
+	build := workflowStep(t, e2e, "build-test-fixtures", "Build ext-proc fixture")
 	if build["if"] != "inputs.candidate_image_artifact == '' && inputs.ext_proc_image == ''" {
 		t.Fatal("source fixture must only be built when neither an image override nor candidates are supplied")
 	}
-	for _, name := range []string{"Download ext-proc fixture", "Publish ext-proc fixture to local registry", "Start local image registry", "Delete local image registry"} {
+	for _, name := range []string{"Download ext-proc fixture", "Publish ext-proc fixture to local registry"} {
 		step := workflowStep(t, e2e, "product-e2e", name)
-		if !strings.Contains(stringValue(t, step, "if"), "needs.build-ext-proc-fixture.outputs.artifact != ''") {
+		if !strings.Contains(stringValue(t, step, "if"), "needs.build-test-fixtures.outputs.ext_proc_artifact != ''") {
 			t.Errorf("%s must support the source-built fixture", name)
 		}
 	}
