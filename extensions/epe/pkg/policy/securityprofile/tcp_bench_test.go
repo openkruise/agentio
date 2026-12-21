@@ -64,7 +64,6 @@ func BenchmarkTCPProfileMatch(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		profiles := []*Profile{profile}
 		name := fmt.Sprintf("rules=%d/cidrsPerRule=%d", size.rules, size.perRule)
 		b.Run(name+"/load", func(b *testing.B) {
 			b.ReportAllocs()
@@ -86,7 +85,7 @@ func BenchmarkTCPProfileMatch(b *testing.B) {
 				target := netip.MustParseAddrPort(tc.target)
 				b.ReportAllocs()
 				for b.Loop() {
-					if decision := matchTCPProfiles(profiles, target); decision.allow != tc.allow {
+					if allow, _ := profile.MatchTCP(target); allow != tc.allow {
 						b.Fatal("unexpected TCP decision")
 					}
 				}
@@ -101,11 +100,15 @@ func BenchmarkTCPPolicyRequest(b *testing.B) {
 	log.SetLogger(logr.Discard())
 	regs := claimAll(b, nil)
 	for _, count := range []int{1, 4, 16} {
-		for _, outcome := range []string{"fallthrough", "allow-last", "deny-first", "system-miss"} {
+		for _, outcome := range []string{"fallthrough", "allow-last", "deny-first", "system-miss", "system-partial"} {
 			for _, host := range []string{"203.0.113.8", "cached.example", "pool.example"} {
+				if outcome == "system-partial" && host != "pool.example" {
+					continue
+				}
 				b.Run("profiles="+strconv.Itoa(count)+"/"+outcome+"/"+host, func(b *testing.B) {
+					system := outcome == "system-miss" || outcome == "system-partial"
 					httpRules := 4
-					if outcome == "system-miss" {
+					if system {
 						httpRules = 0
 					}
 					profiles := benchProfiles(b, regs, count, httpRules)
@@ -120,11 +123,14 @@ func BenchmarkTCPPolicyRequest(b *testing.B) {
 						} else if outcome == "deny-first" && i == 0 {
 							cidrs[0] = "0.0.0.0/0"
 							want = engine.DispositionBlocked
-						} else if outcome == "system-miss" && i == 0 {
+						} else if system && i == 0 {
 							// The shared system profile is evaluated before all user profiles.
 							cidrs = make([]string, 10_000)
 							for j := range cidrs {
 								cidrs[j] = fmt.Sprintf("10.2.%d.%d/32", j/256, j%256)
+							}
+							if outcome == "system-partial" {
+								cidrs[0] = "203.0.113.10/32"
 							}
 						}
 						profile.TCPMatcher = testTCPMatcher(b, &securityv1.TCPRule{

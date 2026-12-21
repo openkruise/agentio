@@ -53,24 +53,24 @@ func (a *Aggregate) Authorize(
 		// Envoy resolves the proxy and enforces the gateway's mandatory CIDRs.
 		return nil, nil, validateProxyOrigin(&stream.Request)
 	}
-	candidates, err := a.Candidates(ctx, stream)
+	var candidates []netip.AddrPort
+	var err error
+	if authorizer := stream.Policies.DestinationAuthorizer; authorizer != nil {
+		candidates, err = authorizer.Authorize(ctx, stream, a)
+		// Resolution failures already carry their own audit reason.
+		if err != nil && stream.Info != nil && stream.Info.Authorization == nil {
+			stream.Info.RecordAuthorization(
+				filter.AuthorizationDecision{Action: "error", Reason: filter.AuthorizationReasonPolicyLoadFailed},
+			)
+		}
+	} else {
+		candidates, err = a.Candidates(ctx, stream)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
 	if len(candidates) == 0 {
 		return denied()
-	}
-	if authorizer := stream.Policies.DestinationAuthorizer; authorizer != nil {
-		candidates, err = authorizer.Authorize(ctx, stream, candidates)
-		if err != nil {
-			stream.Info.RecordAuthorization(
-				filter.AuthorizationDecision{Action: "error", Reason: filter.AuthorizationReasonPolicyLoadFailed},
-			)
-			return nil, nil, err
-		}
-		if len(candidates) == 0 {
-			return denied()
-		}
 	}
 
 	selected := selectRandomCandidate(candidates)

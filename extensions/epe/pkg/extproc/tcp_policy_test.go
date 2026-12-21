@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -299,6 +300,63 @@ func TestSecurityProfileWholeProfilePriority(t *testing.T) {
 	}
 }
 
+func TestHTTPBypassKeepsEarlierTCPFilteringWithinEachRequest(t *testing.T) {
+	regs, err := filter.Build(bypass.Definition())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := profilestore.MakeFakeStore(regs...)
+	store.ProfileSet(&agents.SecurityProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: "first", Namespace: "ns"},
+		Spec: agents.SecurityProfileSpec{
+			Priority: new(int32(100)),
+			TCPRules: []agents.TCPRule{{
+				Name:   "deny-private",
+				Action: agents.TCPActionDeny,
+				Match:  []agents.TCPMatch{{CIDRs: []string{"10.0.0.0/8"}}},
+			}},
+		},
+	})
+	store.ProfileSet(&agents.SecurityProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: "second", Namespace: "ns"},
+		Spec: agents.SecurityProfileSpec{
+			Priority: new(int32(200)),
+			Rules: []agents.SecurityRule{{
+				Name:    "bypass",
+				Match:   []agents.RuleMatch{{Domains: []string{"*"}}},
+				Actions: agents.SecurityRuleActions{Bypass: true},
+			}},
+		},
+	})
+	lookups := 0
+	lookup := dns.LookupFunc(func(context.Context, string, dns.Family) (dns.LookupResult, error) {
+		lookups++
+		return dns.LookupResult{Addresses: []netip.Addr{
+			netip.MustParseAddr("10.1.2.3"),
+			netip.AddrFrom4([4]byte{203, 0, 113, byte(lookups)}),
+		}}, nil
+	})
+	targets := egressauthz.NewAggregate(dns.NewClient(lookup, 0, dns.WithCache(0)))
+	server := NewServer(ServerDeps{
+		Registrations:    regs,
+		Resolve:          securityprofile.NewResolver(store, regs, nil, targets),
+		AuthorizeRequest: targets.Authorize,
+	})
+	for i, want := range []string{"203.0.113.1:443", "203.0.113.2:443"} {
+		responses, err := server.HandleRequestHeaders(
+			t.Context(), makeRequestHeaders("pool.example:443", "/", "GET"),
+			makeAttrsWithLabels("ns", "pod", ""), newStreamState(),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := responseUpstream(responses[0]).GetFields()[upstreamAddressField].GetStringValue()
+		if got != want || lookups != i+1 {
+			t.Fatalf("request %d: upstream=%s lookups=%d, want %s and one lookup per request", i+1, got, lookups, want)
+		}
+	}
+}
+
 // A checkpoint must fail locally just like final authorization; a transport
 // error could let Envoy continue when failureModeAllow is enabled.
 func TestTCPCheckpointResolutionFailureReturnsLocalReply(t *testing.T) {
@@ -307,11 +365,11 @@ func TestTCPCheckpointResolutionFailureReturnsLocalReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, failure := range []error{errors.New("private DNS failure"), context.DeadlineExceeded} {
-		for _, checkpoint := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%v/checkpoint=%v", failure, checkpoint), func(t *testing.T) {
+		for _, path := range []string{"no-tcp", "checkpoint", "bypass-before-checkpoint"} {
+			t.Run(fmt.Sprintf("%v/%s", failure, path), func(t *testing.T) {
 				store := profilestore.MakeFakeStore(regs...)
 				spec := agents.SecurityProfileSpec{}
-				if checkpoint {
+				if path != "no-tcp" {
 					spec.TCPRules = []agents.TCPRule{
 						{
 							Name:   "deny-all",
@@ -319,6 +377,13 @@ func TestTCPCheckpointResolutionFailureReturnsLocalReply(t *testing.T) {
 							Match:  []agents.TCPMatch{{CIDRs: []string{"0.0.0.0/0"}}},
 						},
 					}
+				}
+				if path == "bypass-before-checkpoint" {
+					spec.Rules = []agents.SecurityRule{{
+						Name:    "bypass",
+						Match:   []agents.RuleMatch{{Domains: []string{"*"}}},
+						Actions: agents.SecurityRuleActions{Bypass: true},
+					}}
 				}
 				store.ProfileSet(
 					&agents.SecurityProfile{
