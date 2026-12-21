@@ -15,12 +15,14 @@
 package echo
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,7 +37,11 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-const DefaultImage = "gcr.io/istio-testing/app@sha256:0005e05c6fed4cd804b5de65fcae8dc9e707d36e360ec58fe8b9361bf3920bf1"
+// DefaultImage is shared by generated manifests and suite-specific templates.
+var DefaultImage = cmp.Or(
+	os.Getenv("AGENTIO_E2E_ECHO_IMAGE"),
+	"gcr.io/istio-testing/app@sha256:0005e05c6fed4cd804b5de65fcae8dc9e707d36e360ec58fe8b9361bf3920bf1",
+)
 
 type Config struct {
 	Name             string
