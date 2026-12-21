@@ -91,7 +91,6 @@ Apply it with `kubectl apply -f example-api-credentials.yaml`. The source identi
 | `{{ .Gateway.Name }}` | `gateway.name` |
 | `{{ .Gateway.Namespace }}` | `gateway.namespace` |
 | `{{ .Gateway.IP }}` | `gateway.ip` |
-| `{{ .Gateway.UID }}` | `gateway.uid` |
 | `{{ .Gateway.NodeName }}` | `gateway.nodeName` |
 | `{{ .Gateway.ClusterID }}` | `gateway.clusterID` |
 

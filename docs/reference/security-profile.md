@@ -471,7 +471,7 @@ Audit conditions, credential provider parameters, and API key header expressions
 | --- | --- | --- |
 | `request` | `map<string, dyn>` | `host`, `port` (int), `path`, `method`, `scheme`, `headers`, `queryParams`. |
 | `pod` | `map<string, dyn>` | `name`, `namespace`, `ip`, `labels`. |
-| `gateway` | `map<string, string>` | `name`, `namespace`, `ip`, `uid`, `nodeName`, `clusterID`. Missing fields are empty strings. |
+| `gateway` | `map<string, string>` | `name`, `namespace`, `ip`, `nodeName`, `clusterID`. Missing fields are empty strings. |
 | `profile` | `map<string, string>` | `name`, `namespace` (empty for a global profile). |
 | `rule` | `map<string, string>` | `name`. |
 | `inputs` | `map<string, dyn>` | Named inline/ConfigMap inputs; nil when none are configured. Any read fails when the profile's inputs are unavailable. |

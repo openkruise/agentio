@@ -166,7 +166,7 @@ func TestEgressAuthorizationPinsOriginalDstTarget(t *testing.T) {
 					cfg.GetProcessingMode().GetRequestHeaderMode() != extproc.ProcessingMode_SKIP {
 					t.Fatal("provider failure and header modes must be preserved")
 				}
-				for _, key := range []string{"POD_NAME", "POD_NAMESPACE", "INSTANCE_IP", "POD_UID", "NODE_NAME", "CLUSTER_ID"} {
+				for _, key := range []string{"POD_NAME", "POD_NAMESPACE", "INSTANCE_IP", "NODE_NAME", "CLUSTER_ID"} {
 					if !slices.Contains(cfg.RequestAttributes, "xds.node.metadata['"+key+"']") {
 						t.Errorf("missing gateway attribute %s", key)
 					}

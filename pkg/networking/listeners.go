@@ -793,7 +793,7 @@ func (b *resourceBuilder) extProcFilter(
 	if !b.legacyGateway && name == model.ExtProcAttributesKey {
 		for _, attr := range []string{
 			model.AttributeGatewayName, model.AttributeGatewayNamespace, model.AttributeGatewayIP,
-			model.AttributeGatewayUID, model.AttributeGatewayNodeName, model.AttributeGatewayClusterID,
+			model.AttributeGatewayNodeName, model.AttributeGatewayClusterID,
 		} {
 			if !slices.Contains(attributes, attr) {
 				attributes = append(attributes, attr)

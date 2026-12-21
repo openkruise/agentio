@@ -133,7 +133,6 @@ func Extract(
 		Name:      fields[model.AttributeGatewayName].GetStringValue(),
 		Namespace: fields[model.AttributeGatewayNamespace].GetStringValue(),
 		IP:        fields[model.AttributeGatewayIP].GetStringValue(),
-		UID:       fields[model.AttributeGatewayUID].GetStringValue(),
 		NodeName:  fields[model.AttributeGatewayNodeName].GetStringValue(),
 		ClusterID: fields[model.AttributeGatewayClusterID].GetStringValue(),
 	}

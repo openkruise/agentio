@@ -208,7 +208,6 @@ func (s *Scope) buildBag() map[string]any {
 			"name":      s.request.gateway.Name,
 			"namespace": s.request.gateway.Namespace,
 			"ip":        s.request.gateway.IP,
-			"uid":       s.request.gateway.UID,
 			"nodeName":  s.request.gateway.NodeName,
 			"clusterID": s.request.gateway.ClusterID,
 		},

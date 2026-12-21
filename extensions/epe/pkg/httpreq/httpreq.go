@@ -54,7 +54,6 @@ type Gateway struct {
 	Name      string
 	Namespace string
 	IP        string
-	UID       string
 	NodeName  string
 	ClusterID string
 }
