@@ -1,7 +1,7 @@
 // Copyright 2026 The Kruise Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::wire::agentio::security::{TcpAction, TcpPolicy};
+use crate::wire::agentio::security::{TcpAction, TcpMatch, TcpPolicy};
 use anyhow::{Context, Result, ensure};
 use std::net::IpAddr;
 
@@ -13,29 +13,24 @@ pub struct Policy {
 struct Rule {
     name: String,
     allow: bool,
-    clauses: Vec<Clause>,
-}
-#[derive(Debug)]
-struct Clause {
-    networks: Vec<(IpAddr, u8)>,
-    ports: Vec<u32>,
+    clauses: Vec<TcpMatch>,
 }
 
 impl Policy {
     pub fn compile(value: TcpPolicy) -> Result<Self> {
         let mut rules = Vec::new();
-        for rule in value.rules {
+        for mut rule in value.rules {
             let action = TcpAction::try_from(rule.action)?;
             ensure!(action != TcpAction::Unspecified, "unspecified TCP action");
             ensure!(!rule.r#match.is_empty(), "TCP rule requires match");
-            let mut clauses = Vec::new();
-            for clause in rule.r#match {
+            for clause in &mut rule.r#match {
                 ensure!(
                     clause.ports.iter().all(|p| (1..=65535).contains(p)),
                     "invalid TCP port"
                 );
-                let mut networks = Vec::new();
-                for cidr in clause.cidrs {
+                // Porter forwards CIDRs as text on every CONNECT. Canonicalize
+                // once per xDS update, leaving destination matching to Envoy.
+                for cidr in &mut clause.cidrs {
                     let (ip, length) = cidr.split_once('/').context("invalid CIDR")?;
                     let ip: IpAddr = ip.parse()?;
                     let length: u8 = length.parse()?;
@@ -44,17 +39,13 @@ impl Policy {
                         "invalid prefix length"
                     );
                     ensure!(ip.to_canonical() == ip, "IPv4-mapped CIDR is unsupported");
-                    networks.push((ip, length));
+                    *cidr = format!("{ip}/{length}");
                 }
-                clauses.push(Clause {
-                    networks,
-                    ports: clause.ports,
-                });
             }
             rules.push(Rule {
                 name: rule.name,
                 allow: action == TcpAction::Allow,
-                clauses,
+                clauses: rule.r#match,
             });
         }
         Ok(Self { rules })
@@ -88,15 +79,7 @@ impl Policy {
                                             object([
                                                 (
                                                     "cidrs".into(),
-                                                    list(
-                                                        clause
-                                                            .networks
-                                                            .iter()
-                                                            .map(|(ip, bits)| {
-                                                                string(format!("{ip}/{bits}"))
-                                                            })
-                                                            .collect(),
-                                                    ),
+                                                    list(clause.cidrs.iter().map(string).collect()),
                                                 ),
                                                 (
                                                     "ports".into(),
@@ -128,7 +111,7 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::agentio::security::{TcpMatch, TcpRule};
+    use crate::wire::agentio::security::TcpRule;
     #[test]
     fn validates_and_projects_tcp_rules() {
         let rules = vec![
@@ -149,10 +132,9 @@ mod tests {
                 }],
             },
         ];
-        let policy = Policy::compile(TcpPolicy {
-            rules: rules.clone(),
-        })
-        .unwrap();
+        let mut input = rules.clone();
+        input[1].r#match[0].cidrs[1] = "fc00:0:0::/07".into();
+        let policy = Policy::compile(TcpPolicy { rules: input }).unwrap();
         let expected = crate::view::object([("rules".into(), crate::view::list(vec![]))]);
         assert_eq!(
             Policy::compile(TcpPolicy::default()).unwrap().project(),
