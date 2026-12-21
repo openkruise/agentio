@@ -17,9 +17,9 @@ package securityprofile
 import (
 	"context"
 	"net/netip"
+	"slices"
 	"strconv"
 	"testing"
-	"time"
 
 	agents "github.com/openkruise/agents-api/agents/v1alpha1"
 
@@ -124,75 +124,100 @@ func TestHTTPAndTCPProfilePriority(t *testing.T) {
 	}
 }
 
-func TestTCPCheckpointKeepsEarlierRestrictionsAfterTargetChange(t *testing.T) {
-	profiles := []*Profile{
-		{TCPMatcher: testTCPMatcher(t, &securityv1.TCPRule{
-			Match:  []*securityv1.TCPMatch{{Cidrs: []string{"10.0.0.0/8"}}},
-			Action: securityv1.TCPAction_TCP_ACTION_DENY,
-		})},
-		{TCPMatcher: testTCPMatcher(t, &securityv1.TCPRule{
-			Match:  []*securityv1.TCPMatch{{Cidrs: []string{"0.0.0.0/0"}}},
-			Action: securityv1.TCPAction_TCP_ACTION_ALLOW,
-		})},
-	}
-	a := &tcpAuthorizer{profiles: profiles}
-	stream := &filter.Stream{RequestContext: filter.RequestContext{
-		Request:  httpreq.HTTPRequest{Host: "203.0.113.8", Port: 443},
-		Policies: filter.PolicySnapshot{DestinationAuthorizer: a},
-	}}
+func TestTCPCheckpointUsesReplacementDestination(t *testing.T) {
+	profile := &Profile{TCPMatcher: testTCPMatcher(t, &securityv1.TCPRule{
+		Match:  []*securityv1.TCPMatch{{Cidrs: []string{"10.0.0.0/8"}}, {Ports: []uint32{8443}}},
+		Action: securityv1.TCPAction_TCP_ACTION_DENY,
+	})}
 	targets := egressauthz.NewAggregate(dns.NewClient(nil, 0))
-	action, err := a.checkpoint(0, targets)(t.Context(), stream)
-	if err != nil || action.Kind() != filter.KindContinue {
-		t.Fatalf("first checkpoint: action=%v err=%v", action.Kind(), err)
-	}
-	stream.Request.Host = "10.1.2.3"
-	// A lower HTTP bypass must still reauthorize the previously visited prefix.
-	_, reply, err := targets.Authorize(t.Context(), stream)
-	if err != nil || reply == nil || reply.Status != 403 {
-		t.Fatalf("rewritten target: reply=%v err=%v", reply, err)
-	}
-	// A lower TCP allow must not restore a candidate rejected by that prefix.
-	action, err = a.checkpoint(1, targets)(t.Context(), stream)
-	if err != nil || action.Kind() != filter.KindStop {
-		t.Fatalf("second checkpoint: action=%v err=%v", action.Kind(), err)
+	for _, tc := range []struct {
+		name  string
+		ops   []filter.HeaderOp
+		route *filter.RouteMutation
+		want  string
+	}{
+		{name: "port", ops: filter.SetHeader(":authority", "203.0.113.8:8443").HeaderOps, want: "203.0.113.8:8443"},
+		{name: "host", ops: filter.SetHeader(":authority", "10.1.2.3:443").HeaderOps, want: "10.1.2.3:443"},
+		{
+			name: "upstream",
+			route: &filter.RouteMutation{Upstream: &filter.UpstreamTarget{
+				Address: new(netip.MustParseAddrPort("10.1.2.3:8443")),
+			}},
+			want: "10.1.2.3:8443",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &tcpAuthorizer{}
+			stream := &filter.Stream{RequestContext: filter.RequestContext{
+				Request:  httpreq.HTTPRequest{Host: "203.0.113.8", Port: 443},
+				Policies: filter.PolicySnapshot{DestinationAuthorizer: a},
+			}}
+			action, err := a.checkpoint(profile, targets)(t.Context(), stream)
+			if err != nil || action.Kind() != filter.KindContinue {
+				t.Fatalf("checkpoint: action=%v err=%v", action.Kind(), err)
+			}
+			view := stream.AuthorizationView(tc.ops, tc.route)
+			upstream, reply, err := targets.Authorize(t.Context(), view)
+			if err != nil || reply != nil || upstream == nil || upstream.Address.String() != tc.want {
+				t.Fatalf("upstream=%v reply=%v err=%v, want %s", upstream, reply, err, tc.want)
+			}
+		})
 	}
 }
 
-func TestTCPReauthorizationRecordsAllowMatchAfterTargetChange(t *testing.T) {
-	profile := compile(t, nil, "higher", "ns", "1", nil)
-	profile.TCPMatcher = testTCPMatcher(t,
+func TestTCPCheckpointCarriesSurvivorsAcrossProfiles(t *testing.T) {
+	private := netip.MustParseAddr("10.1.2.3")
+	public := netip.MustParseAddr("203.0.113.8")
+	other := netip.MustParseAddr("192.0.2.4")
+	lookups := 0
+	lookup := dns.LookupFunc(func(context.Context, string, dns.Family) (dns.LookupResult, error) {
+		lookups++
+		return dns.LookupResult{Addresses: []netip.Addr{private, public, other}}, nil
+	})
+	targets := egressauthz.NewAggregate(dns.NewClient(lookup, 0, dns.WithCache(0)))
+	first := &Profile{TCPMatcher: testTCPMatcher(t, &securityv1.TCPRule{
+		Match:  []*securityv1.TCPMatch{{Cidrs: []string{"10.0.0.0/8"}}},
+		Action: securityv1.TCPAction_TCP_ACTION_DENY,
+	})}
+	second := compile(t, nil, "second", "ns", "1", nil)
+	second.TCPMatcher = testTCPMatcher(t,
 		&securityv1.TCPRule{
-			Name:   "deny-test-net",
-			Action: securityv1.TCPAction_TCP_ACTION_DENY,
-			Match:  []*securityv1.TCPMatch{{Cidrs: []string{"192.0.2.0/24"}}},
-		},
-		&securityv1.TCPRule{
-			Name:   "allow-private",
 			Action: securityv1.TCPAction_TCP_ACTION_ALLOW,
 			Match:  []*securityv1.TCPMatch{{Cidrs: []string{"10.0.0.0/8"}}},
 		},
+		&securityv1.TCPRule{
+			Action: securityv1.TCPAction_TCP_ACTION_ALLOW,
+			Match:  []*securityv1.TCPMatch{{Cidrs: []string{"203.0.113.0/24"}}},
+		},
+		&securityv1.TCPRule{Action: securityv1.TCPAction_TCP_ACTION_DENY, Match: []*securityv1.TCPMatch{{}}},
 	)
-	a := &tcpAuthorizer{profiles: []*Profile{profile}}
+	a := &tcpAuthorizer{}
 	stream := &filter.Stream{RequestContext: filter.RequestContext{
-		Request:  httpreq.HTTPRequest{Host: "203.0.113.8", Port: 443},
+		Request:  httpreq.HTTPRequest{Host: "mixed.example", Port: 443},
 		Policies: filter.PolicySnapshot{DestinationAuthorizer: a},
 	}}
-	stream.Info = &filter.StreamInfo{}
-	targets := egressauthz.NewAggregate(dns.NewClient(nil, 0))
-	action, err := a.checkpoint(0, targets)(t.Context(), stream)
+	stream.Info = filter.NewStreamInfo()
+	action, err := a.checkpoint(first, targets)(t.Context(), stream)
 	if err != nil || action.Kind() != filter.KindContinue {
-		t.Fatalf("initial checkpoint: action=%v err=%v", action.Kind(), err)
+		t.Fatalf("first checkpoint: action=%v err=%v", action.Kind(), err)
 	}
-	rewritten := netip.MustParseAddrPort("10.1.2.3:443")
-	stream.Upstream = &filter.UpstreamTarget{Address: &rewritten}
-	upstream, reply, err := targets.Authorize(t.Context(), stream)
-	if err != nil || reply != nil || upstream == nil || *upstream.Address != rewritten {
-		t.Fatalf("rewritten target: upstream=%v reply=%v err=%v", upstream, reply, err)
+	want := netip.AddrPortFrom(public, 443)
+	if !slices.Equal(a.candidates, []netip.AddrPort{want, netip.AddrPortFrom(other, 443)}) {
+		t.Fatalf("remaining candidates=%v", a.candidates)
+	}
+	action, err = a.checkpoint(second, targets)(t.Context(), stream)
+	if err != nil || action.Kind() != filter.KindBypass {
+		t.Fatalf("second checkpoint: action=%v err=%v", action.Kind(), err)
+	}
+	view := stream.AuthorizationView(nil, action.Mutations()[0].Route)
+	upstream, reply, err := targets.Authorize(t.Context(), view)
+	if err != nil || reply != nil || upstream == nil || *upstream.Address != want || lookups != 1 {
+		t.Fatalf("upstream=%v reply=%v err=%v lookups=%d", upstream, reply, err, lookups)
 	}
 	record := stream.Info.Authorization
-	if record == nil || record.Action != "allow" || record.Destination != rewritten.String() ||
-		record.Policy != profile.ResourceName() || record.RuleIndex == nil || *record.RuleIndex != 1 {
-		t.Fatalf("authorization=%+v, want allow from %s rule 1 for %s", record, profile.ResourceName(), rewritten)
+	if record == nil || record.Action != "allow" || record.Destination != want.String() ||
+		record.Policy != second.ResourceName() || record.RuleIndex == nil || *record.RuleIndex != 1 {
+		t.Fatalf("authorization=%+v, want allow from %s rule 1", record, second.ResourceName())
 	}
 }
 
@@ -201,19 +226,29 @@ func TestTCPCheckpointFiltersDNSCandidatesAndPreservesOriginalTarget(t *testing.
 	public := netip.MustParseAddrPort("203.0.113.8:443")
 	for _, original := range []netip.AddrPort{{}, private, public} {
 		t.Run(original.String(), func(t *testing.T) {
+			lookups := 0
 			client := dns.NewClient(dns.LookupFunc(func(context.Context, string, dns.Family) (dns.LookupResult, error) {
-				return dns.LookupResult{Addresses: []netip.Addr{private.Addr(), public.Addr()}, TTL: time.Minute}, nil
-			}), 0)
-			a := &tcpAuthorizer{profiles: []*Profile{{TCPMatcher: testTCPMatcher(t, &securityv1.TCPRule{
-				Match:  []*securityv1.TCPMatch{{Cidrs: []string{"10.0.0.0/8"}}},
-				Action: securityv1.TCPAction_TCP_ACTION_DENY,
-			})}}}
+				lookups++
+				return dns.LookupResult{Addresses: []netip.Addr{private.Addr(), public.Addr()}}, nil
+			}), 0, dns.WithCache(0))
+			a := &tcpAuthorizer{}
+			var profiles []*Profile
+			for _, cidr := range []string{"192.0.2.0/24", "10.0.0.0/8"} {
+				profiles = append(profiles, &Profile{TCPMatcher: testTCPMatcher(t, &securityv1.TCPRule{
+					Match:  []*securityv1.TCPMatch{{Cidrs: []string{cidr}}},
+					Action: securityv1.TCPAction_TCP_ACTION_DENY,
+				})})
+			}
 			stream := &filter.Stream{RequestContext: filter.RequestContext{
 				Request:  httpreq.HTTPRequest{Host: "api.example.com", Port: 443, OriginalDestination: original},
 				Policies: filter.PolicySnapshot{DestinationAuthorizer: a},
 			}}
 			targets := egressauthz.NewAggregate(client)
-			action, err := a.checkpoint(0, targets)(t.Context(), stream)
+			action, err := a.checkpoint(profiles[0], targets)(t.Context(), stream)
+			if err != nil || action.Kind() != filter.KindContinue {
+				t.Fatalf("first checkpoint: action=%v err=%v", action.Kind(), err)
+			}
+			action, err = a.checkpoint(profiles[1], targets)(t.Context(), stream)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -229,6 +264,9 @@ func TestTCPCheckpointFiltersDNSCandidatesAndPreservesOriginalTarget(t *testing.
 			upstream, reply, err := targets.Authorize(t.Context(), stream)
 			if err != nil || reply != nil || upstream == nil || *upstream.Address != public {
 				t.Fatalf("upstream=%v reply=%v err=%v", upstream, reply, err)
+			}
+			if lookups != 1 {
+				t.Fatalf("DNS lookups=%d, want one across both checkpoints and final selection", lookups)
 			}
 		})
 	}
@@ -256,16 +294,30 @@ func TestTCPCheckpointMixedDNSDecisions(t *testing.T) {
 			client := dns.NewClient(dns.LookupFunc(func(context.Context, string, dns.Family) (dns.LookupResult, error) {
 				return dns.LookupResult{Addresses: []netip.Addr{private, public}}, nil
 			}), 0)
-			a := &tcpAuthorizer{profiles: []*Profile{{TCPMatcher: testTCPMatcher(t, tc.rules...)}}}
+			a := &tcpAuthorizer{}
+			profile := compile(t, nil, "mixed", "ns", "1", nil)
+			profile.TCPMatcher = testTCPMatcher(t, tc.rules...)
 			stream := &filter.Stream{RequestContext: filter.RequestContext{
 				Request:  httpreq.HTTPRequest{Host: "mixed.example", Port: 443},
 				Policies: filter.PolicySnapshot{DestinationAuthorizer: a},
 			}}
-			action, err := a.checkpoint(0, egressauthz.NewAggregate(client))(t.Context(), stream)
+			stream.Info = filter.NewStreamInfo()
+			action, err := a.checkpoint(profile, egressauthz.NewAggregate(client))(t.Context(), stream)
 			if err != nil || action.Kind() != tc.want {
 				t.Fatalf("action=%v want=%v err=%v", action.Kind(), tc.want, err)
 			}
-			if tc.want == filter.KindBypass {
+			switch tc.want {
+			case filter.KindContinue:
+				if stream.Info.Authorization != nil {
+					t.Fatalf("partial denial recorded a final decision: %+v", stream.Info.Authorization)
+				}
+			case filter.KindStop:
+				record := stream.Info.Authorization
+				if record == nil || record.Action != "deny" || record.Policy != profile.ResourceName() ||
+					record.RuleIndex == nil || *record.RuleIndex != 0 || record.Destination != "203.0.113.8:443" {
+					t.Fatalf("denial audit=%+v", record)
+				}
+			case filter.KindBypass:
 				mutations := action.Mutations()
 				if len(mutations) != 1 || *mutations[0].Route.Upstream.Address != netip.AddrPortFrom(public, 443) {
 					t.Fatalf("bypass did not pin the explicitly allowed address: %+v", mutations)

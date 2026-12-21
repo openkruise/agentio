@@ -34,7 +34,11 @@ SP A: HTTP rules → TCP rules → SP B: HTTP rules → TCP rules → Sandbox SP
                    allow/deny ── stop           allow/deny ── stop
 ```
 
-Only nonterminal HTTP actions and unmatched TCP rules continue. For example, SP A's TCP deny cannot be overridden by SP B's HTTP bypass; SP A's TCP allow also skips SP B's HTTP block. Each TCP checkpoint resolves the effective HTTP target, applies independent platform restrictions, and evaluates the TCP rules through the current profile once. For direct forwarding, final authorization resolves the final target, applies platform restrictions, rechecks the visited TCP prefix, and pins the selected address. Candidate resolution does not invoke the request-bound TCP authorizer. Resolution or authorization errors at either a checkpoint or final authorization produce a local error response, so ext_proc transport fail-open cannot skip a failed authorization.
+The first TCP checkpoint resolves the direct destination once for the request. Each checkpoint evaluates only its own profile against the remaining addresses. It removes denied addresses and passes unmatched addresses to the next profile. If any address matches an allow rule, EPE selects from the explicitly allowed addresses, pins the selected address and skips later profiles. If all addresses are denied, EPE returns HTTP 403.
+
+An HTTP bypass or the end of the chain selects from the remaining addresses. If the request reached no checkpoint, EPE resolves the target at final selection. A DNS update during evaluation takes effect on a subsequent request. A trusted forwarding action that replaces the destination supplies a new target without replaying earlier profiles. Changing only the path preserves the filtered addresses. The native gateway still enforces its destination restrictions on the actual connection address.
+
+Resolution or authorization errors at a checkpoint or final selection produce a local error response, so ext_proc transport fail-open cannot skip a failed authorization.
 
 After TLS termination, HTTP requests evaluate the complete profile chain from the highest priority. EPE does not consume a TLS selection cursor. Explicit SNI passthrough supplies a TCP view ending before the matched profile; post-termination processing uses the full snapshot.
 

@@ -141,7 +141,11 @@ func TestCandidatesSkipRequestPolicyAndFinalAuthorizationInvokesItOnce(t *testin
 func (f authorizerFunc) Authorize(
 	ctx context.Context,
 	stream *filter.Stream,
-	candidates []netip.AddrPort,
+	resolver filter.DestinationResolver,
 ) ([]netip.AddrPort, error) {
+	candidates, err := resolver.Candidates(ctx, stream)
+	if err != nil {
+		return nil, err
+	}
 	return f(ctx, stream, candidates)
 }

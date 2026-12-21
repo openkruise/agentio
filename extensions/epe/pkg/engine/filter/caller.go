@@ -30,9 +30,14 @@ import (
 // ContextResolver prepares request-owned identity and policy data before filters execute.
 type ContextResolver func(context.Context, RequestContext) (RequestContext, error)
 
-// DestinationAuthorizer evaluates immutable policies against a request's targets.
+// DestinationResolver returns request-owned direct targets before TCP filtering.
+type DestinationResolver interface {
+	Candidates(context.Context, *Stream) ([]netip.AddrPort, error)
+}
+
+// DestinationAuthorizer can reuse the candidates filtered during request headers.
 type DestinationAuthorizer interface {
-	Authorize(context.Context, *Stream, []netip.AddrPort) ([]netip.AddrPort, error)
+	Authorize(context.Context, *Stream, DestinationResolver) ([]netip.AddrPort, error)
 }
 
 // CallerContext carries the request's Workload/Sandbox identities and its credential.

@@ -168,6 +168,9 @@ func TestResolverInterleavesTCPCheckpointsAndPreservesAuditIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if res.DestinationAuthorizer == nil {
+		t.Fatal("TCP checkpoints require a final destination authorizer")
+	}
 	want := []filter.UnitID{
 		{Scope: "ns/a", Name: "first", Ordinal: 0},
 		{Scope: "ns/a", Name: "tcpRules", Ordinal: 1},
@@ -215,6 +218,9 @@ func TestResolverSuppliesStreamLoggerWhenPolicyMatches(t *testing.T) {
 	}
 	if len(res.Units) != 1 {
 		t.Fatalf("units = %d, want 1", len(res.Units))
+	}
+	if res.DestinationAuthorizer != nil {
+		t.Fatal("HTTP-only profile installed a TCP destination authorizer")
 	}
 	wantWorkload := inputs.Workload{
 		Name:      "pod",

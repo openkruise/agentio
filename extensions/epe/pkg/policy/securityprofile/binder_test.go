@@ -117,7 +117,9 @@ func TestBindOrdersUnitsByProfileThenRule(t *testing.T) {
 	p1 := compile(t, regs, "alpha", "ns", "1", []v1alpha1.SecurityRule{matchAllRule("r1"), matchAllRule("r2")})
 	p2 := compile(t, regs, "beta", "ns", "1", []v1alpha1.SecurityRule{matchAllRule("r3")})
 
-	bound, err := b.bind([]*Profile{p1, p2}, testRequest("example.com"), inputs.Workload{Namespace: "ns"})
+	req := testRequest("example.com")
+	req.Headers = httpreq.Headers{"x-values": {"first", "last"}}
+	bound, err := b.bind([]*Profile{p1, p2}, req, inputs.Workload{Namespace: "ns"})
 	if err != nil {
 		t.Fatalf("bind: %v", err)
 	}
@@ -137,7 +139,7 @@ func TestBindOrdersUnitsByProfileThenRule(t *testing.T) {
 		if u.Cfgs[0] == nil || u.Cfgs[0].(string) != want[i].Name {
 			t.Errorf("unit %d cfg = %v, want %q", i, u.Cfgs[0], want[i].Name)
 		}
-		if u.Scope == nil || u.Scope.Rule().Name != want[i].Name {
+		if u.Scope == nil || u.Scope.Rule().Name != want[i].Name || u.Scope.Request().Header("x-values") != "last" {
 			t.Errorf("unit %d scope rule = %+v", i, u.Scope)
 		}
 	}

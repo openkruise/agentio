@@ -173,13 +173,13 @@ func BenchmarkSystemSecurityProfileMiss(b *testing.B) {
 			for i := range addresses {
 				addresses[i] = fmt.Sprintf("10.2.%d.%d", i/256, i%256)
 			}
-			tcp, err := policy.CompileTCPRules(systemTCPRules(addresses, nil))
+			tcp, err := policy.CompileTCPMatcher(systemTCPRules(addresses, nil))
 			if err != nil {
 				b.Fatal(err)
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, index := policy.MatchTCPRules(tcp.Rules, target); index != -1 {
+				if _, index := tcp.MatchTCP(target); index != -1 {
 					b.Fatal("unexpected match")
 				}
 			}
