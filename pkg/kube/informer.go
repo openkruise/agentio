@@ -23,6 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/tools/cache"
 )
@@ -82,10 +83,10 @@ type informerKey struct {
 }
 
 type informerFactory struct {
-	mu                       sync.Mutex
-	informers                map[informerKey]builtInformer
-	started                  sets.Set[informerKey]
-	unsupportedWatchListMode bool
+	mu         sync.Mutex
+	informers  map[informerKey]builtInformer
+	started    sets.Set[informerKey]
+	fakeClient bool
 }
 
 type builtInformer struct {
@@ -141,7 +142,15 @@ func (f *informerFactory) informerFor(
 		0,
 		cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc},
 	)
-	_ = informer.SetTransform(transform)
+	cacheTransform := transform
+	if f.fakeClient {
+		// client-go replays objects added between LIST and WATCH without
+		// copying them. Keep in-place transforms off the tracker's objects.
+		cacheTransform = func(obj any) (any, error) {
+			return transform(obj.(runtime.Object).DeepCopyObject())
+		}
+	}
+	utilruntime.Must(informer.SetTransform(cacheTransform))
 	f.informers[key] = builtInformer{
 		informer:  informer,
 		transform: transform,
@@ -150,7 +159,7 @@ func (f *informerFactory) informerFor(
 }
 
 func (f *informerFactory) IsWatchListSemanticsUnSupported() bool {
-	return f.unsupportedWatchListMode
+	return f.fakeClient
 }
 
 func (f *informerFactory) startable(informer cache.SharedIndexInformer, key informerKey) StartableInformer {
