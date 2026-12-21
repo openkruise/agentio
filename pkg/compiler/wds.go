@@ -40,7 +40,6 @@ type wdsProjection struct {
 	Workload                  model.Workload
 	Endpoints                 []model.Endpoint
 	Services                  []model.Service
-	SNIPolicy                 *extensionsv1.SniTrafficPolicy
 	EgressPolicies            *extensionsv1.EgressPolicies
 	AuthorizationNames        []string
 	TrafficPolicyReferences   []*extensionsv1.PolicyResourceReference
@@ -148,16 +147,6 @@ func buildWDSAddress(input wdsProjection) (*model.Resource, error) {
 			extensions,
 			&workloadv1.Extension{Name: "egress-policies", Config: config},
 		)
-	}
-	if input.SNIPolicy != nil {
-		config, err := marshalDeterministicAny(input.SNIPolicy)
-		if err != nil {
-			return nil, fmt.Errorf("marshal SNI policy for workload %s: %w", input.Workload.UID, err)
-		}
-		extensions = append(extensions, &workloadv1.Extension{
-			Name:   "sni-traffic-policy",
-			Config: config,
-		})
 	}
 
 	trafficPolicyNames := make([]string, 0, len(input.TrafficPolicyReferences))

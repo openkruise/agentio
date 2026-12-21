@@ -227,7 +227,6 @@ func TestUpstreamProxyOnMixedSNIHBONEStreams(t *testing.T) {
 						Name:      "egress",
 						Config:    &configv1.EgressGateway{},
 					},
-					DiscoveryAddress:    "unused:15012",
 					TrustDomain:         "cluster.local",
 					UpstreamTrustBundle: caA.pem,
 					ProxyTrustBundle:    proxyCA.pem,

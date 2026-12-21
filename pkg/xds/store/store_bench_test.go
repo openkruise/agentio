@@ -155,44 +155,41 @@ func BenchmarkAuthorizationDependencyExpansion(b *testing.B) {
 }
 
 // Two global gateway publications arrive while the same clients are behind.
-// Each gateway has legacy and native resources with the same wire name.
 func BenchmarkStoreGatewayBacklog(b *testing.B) {
 	for _, gateways := range []int{100, 1000} {
-		resources := make([]model.Resource, 0, gateways*2)
-		forward := make([]model.ResourceChange, 0, gateways*2)
-		reverse := make([]model.ResourceChange, 0, gateways*2)
+		resources := make([]model.Resource, 0, gateways)
+		forward := make([]model.ResourceChange, 0, gateways)
+		reverse := make([]model.ResourceChange, 0, gateways)
 		for gateway := range gateways {
 			owner := fmt.Sprintf("demo/gateway-%04d", gateway)
-			for _, native := range []bool{false, true} {
-				key := model.ResourceKey{
-					TypeURL: model.ClusterType,
-					Name:    fmt.Sprintf("%s|native=%t|sandbox-ext-proc", owner, native),
-				}
-				facts := model.ResourceFacts{GatewayOwner: owner, AgentioEgress: native}
-				old, err := model.NewResource(
-					key,
-					"sandbox-ext-proc",
-					model.Prebuilt(&anypb.Any{TypeUrl: model.ClusterType, Value: []byte("old")}),
-					nil,
-					facts,
-				)
-				if err != nil {
-					b.Fatal(err)
-				}
-				next, err := model.NewResource(
-					key,
-					"sandbox-ext-proc",
-					model.Prebuilt(&anypb.Any{TypeUrl: model.ClusterType, Value: []byte("new")}),
-					nil,
-					facts,
-				)
-				if err != nil {
-					b.Fatal(err)
-				}
-				resources = append(resources, old)
-				forward = append(forward, model.ResourceChange{Key: key, Old: &old, New: &next})
-				reverse = append(reverse, model.ResourceChange{Key: key, Old: &next, New: &old})
+			key := model.ResourceKey{
+				TypeURL: model.ClusterType,
+				Name:    owner + "|sandbox-ext-proc",
 			}
+			facts := model.ResourceFacts{GatewayOwner: owner}
+			old, err := model.NewResource(
+				key,
+				"sandbox-ext-proc",
+				model.Prebuilt(&anypb.Any{TypeUrl: model.ClusterType, Value: []byte("old")}),
+				nil,
+				facts,
+			)
+			if err != nil {
+				b.Fatal(err)
+			}
+			next, err := model.NewResource(
+				key,
+				"sandbox-ext-proc",
+				model.Prebuilt(&anypb.Any{TypeUrl: model.ClusterType, Value: []byte("new")}),
+				nil,
+				facts,
+			)
+			if err != nil {
+				b.Fatal(err)
+			}
+			resources = append(resources, old)
+			forward = append(forward, model.ResourceChange{Key: key, Old: &old, New: &next})
+			reverse = append(reverse, model.ResourceChange{Key: key, Old: &next, New: &old})
 		}
 		initial, err := model.NewResourceSet(resources)
 		if err != nil {

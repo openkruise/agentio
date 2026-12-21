@@ -50,7 +50,6 @@ func TestWireMessageNamesAndTypeURLs(t *testing.T) {
 		{&extensionsv1.WorkloadMetadata{}, "agentio.extensions.WorkloadMetadata"},
 		{&extensionsv1.PolicyReference{}, "agentio.extensions.PolicyReference"},
 		{&extensionsv1.PolicyResourceReference{}, "agentio.extensions.PolicyResourceReference"},
-		{&extensionsv1.SniTrafficPolicy{}, "agentio.extensions.SniTrafficPolicy"},
 	}
 
 	for _, tc := range cases {

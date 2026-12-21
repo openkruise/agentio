@@ -135,7 +135,6 @@ func TestCompilerOptionalSandboxInputs(t *testing.T) {
 					"traffic-policy-reference",
 					"security-profile-reference",
 					"egress-policies",
-					"sni-traffic-policy",
 				}
 				if !reflect.DeepEqual(extensionNames(wire.Extensions), wantExtensions) {
 					t.Fatalf("Workload extensions = %v, want %v", extensionNames(wire.Extensions), wantExtensions)
@@ -157,14 +156,6 @@ func TestCompilerOptionalSandboxInputs(t *testing.T) {
 						wire.AuthorizationPolicies,
 					)
 				}
-				sni := new(extensionsv1.SniTrafficPolicy)
-				wantSNIRules := 1
-				if sandboxMode && withSandbox {
-					wantSNIRules++
-				}
-				if !compatibilityExtension(t, wire, "sni-traffic-policy", sni) || len(sni.Rules) != wantSNIRules {
-					t.Fatalf("Workload SNI rules = %v, want %d", sni, wantSNIRules)
-				}
 				binding := compiler.Bindings().GetKey(worker.UID)
 				if binding == nil || !reflect.DeepEqual(binding.PolicyNames(policy.PolicyKindTrafficPolicy),
 					[]string{"namespaces/demo/trafficPolicies/allow"}) {
@@ -173,7 +164,7 @@ func TestCompilerOptionalSandboxInputs(t *testing.T) {
 				if sandboxMode && withSandbox {
 					manifest := manifestAt(t, compiler, "actor")
 					if manifest == nil ||
-						manifest.GetAttester().GetWorkloadUid() != worker.UID || len(manifest.Extensions) != 2 {
+						manifest.GetAttester().GetWorkloadUid() != worker.UID || len(manifest.Extensions) != 1 {
 						t.Fatalf("Sandbox inline output = %v", manifest)
 					}
 					if compiler.Bindings().GetKey("actor") != nil {
@@ -296,7 +287,6 @@ func TestSandboxLifecyclePreservesWorkloadPolicies(t *testing.T) {
 							"traffic-policy-reference",
 							"security-profile-reference",
 							"egress-policies",
-							"sni-traffic-policy",
 						},
 					) {
 					return false

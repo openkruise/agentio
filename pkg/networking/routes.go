@@ -203,7 +203,7 @@ func (b *resourceBuilder) buildRoutes(gateway *configv1.EgressGateway) ([]*route
 		}
 		vhost.Routes = nil
 	}
-	http := b.buildForwardRoute(b.httpForwardName(), gateway)
+	http := b.buildForwardRoute(HTTPForwardProxy, gateway)
 	tls := b.buildForwardRoute(TLSConnectOriginate, gateway)
 	for _, route := range []*routev3.RouteConfiguration{connect, http, tls} {
 		if err := route.ValidateAll(); err != nil {
@@ -316,17 +316,12 @@ func (b *resourceBuilder) buildForwardRoute(name string, gateway *configv1.Egres
 	if terminatedTLS {
 		connectCluster, defaultPort = TLSProxyOriginate, 443
 	}
-	if !b.legacyGateway {
-		result.TypedPerFilterConfig = map[string]*anypb.Any{
-			"agentio.egress_authorization": b.egressAuthorizationRouteConfig(tcpDynamicForward, defaultPort),
-		}
+	result.TypedPerFilterConfig = map[string]*anypb.Any{
+		"agentio.egress_authorization": b.egressAuthorizationRouteConfig(tcpDynamicForward, defaultPort),
 	}
 	routesForHost := func(settings *configv1.HttpRouteSettings) []*routev3.Route {
 		forward := forwardRoute(name, settings)
 		connect := forwardProxyConnectRoute(connectCluster)
-		if b.legacyGateway {
-			return []*routev3.Route{connect, forward}
-		}
 		if !terminatedTLS {
 			forward.GetRoute().ClusterSpecifier = &routev3.RouteAction_Cluster{Cluster: PassthroughCluster}
 			connect.TypedPerFilterConfig = map[string]*anypb.Any{

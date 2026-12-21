@@ -36,9 +36,8 @@ func TestStaticFiltersConcurrentBuildAndPatch(t *testing.T) {
 	test.SetForTest(t, &features.EnableSNITrafficPolicy, true)
 	test.SetForTest(t, &features.GatewayRootCAPath, "/etc/ssl/cert.pem")
 	inputs := Inputs{
-		Gateway:          testGateway(nil),
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
+		Gateway:     testGateway(nil),
+		TrustDomain: "cluster.local",
 	}
 	want, err := Build(inputs)
 	if err != nil {

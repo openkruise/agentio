@@ -25,7 +25,6 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	extensionsv1 "github.com/openkruise/agentio/api/extensions/v1"
 	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/pkg/upstreamproxy"
 )
@@ -211,23 +210,4 @@ func NormalizeDomain(value string) (string, error) {
 		return "", fmt.Errorf("invalid DNS name %q: %s", value, strings.Join(problems, "; "))
 	}
 	return normalized, nil
-}
-
-// LegacySNIPolicy projects only the actions understood by old Workload/Sandbox clients.
-func LegacySNIPolicy(native *securityv1.SNIPolicy) *extensionsv1.SniTrafficPolicy {
-	if native == nil {
-		return nil
-	}
-	result := &extensionsv1.SniTrafficPolicy{}
-	for _, rule := range native.Rules {
-		action := extensionsv1.SniAction(rule.Action)
-		if rule.GetProxyAddress() != nil {
-			action = extensionsv1.SniAction_SNI_ACTION_DENY
-		}
-		result.Rules = append(result.Rules, &extensionsv1.SniRule{
-			Match:  &extensionsv1.SniMatch{Sni: rule.Match.Sni, Ports: rule.Match.Ports},
-			Action: action,
-		})
-	}
-	return result
 }

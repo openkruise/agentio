@@ -70,8 +70,8 @@ func TestExtProcEndpointsFollowServiceAndReadiness(t *testing.T) {
 				}
 				count++
 			}
-			return count == 2
-		}, "legacy and native EDS assignments for "+owner+"/"+name)
+			return count == 1
+		}, "EDS assignment for "+owner+"/"+name)
 	}
 	expectEndpoints("demo/egress-a", networking.ExtProcCluster, nil)
 	expectEndpoints("demo/egress-a", "agentio.additional-ext-proc.scanner", nil)
@@ -209,8 +209,8 @@ func TestExtProcEndpointsUpdateDuringGatewayFailure(t *testing.T) {
 				}
 				count++
 			}
-			return count == 2
-		}, "last accepted target's endpoints for legacy and native gateways")
+			return count == 1
+		}, "last accepted target's endpoints")
 	}
 	expectEndpoints([]string{ep.Address})
 	before := gatewayGraphHashes(currentSnapshot(t, fixture.compiler), "demo/egress")

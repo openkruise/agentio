@@ -66,7 +66,7 @@ func TestTrafficPolicyBodyUpdateDoesNotRecomputeWorkloadPolicies(t *testing.T) {
 			builder.WithName,
 			builder,
 		)
-		workloads := newWorkloadPolicies(inputs, policies, nil, failures, builder.WithName)
+		workloads := newWorkloadPolicies(inputs, policies, failures, builder.WithName)
 		if !workloads.WaitUntilSynced(stop) {
 			t.Fatal("Workload policies did not sync")
 		}
@@ -141,7 +141,7 @@ func TestSecurityProfileBodyUpdateDoesNotRecomputeWorkloadPolicies(t *testing.T)
 		failures := newFailureRecorder()
 		policies := newPolicyCollections(inputs, newConfiguration(inputs, failures, builder.WithName),
 			newTrafficPolicyInputs(inputs), failures, builder.WithName, builder)
-		workloads := newWorkloadPolicies(inputs, policies, nil, failures, builder.WithName)
+		workloads := newWorkloadPolicies(inputs, policies, failures, builder.WithName)
 		bodies := newSecurityProfileResources(policies.securityProfiles, failures, builder.WithName)
 		if !workloads.WaitUntilSynced(stop) || !bodies.WaitUntilSynced(stop) {
 			t.Fatal("profile and Workload collections did not sync")
@@ -167,6 +167,12 @@ func TestSecurityProfileBodyUpdateDoesNotRecomputeWorkloadPolicies(t *testing.T)
 			},
 			func() { source.Spec.TCPRules[0].Match[0].CIDRs[0] = "10.0.0.2" },
 			func() { source.Spec.Rules = []agents.SecurityRule{{Name: "http"}} },
+			func() {
+				source.Spec.Rules = []agents.SecurityRule{{Name: "tls",
+					Match:   []agents.RuleMatch{{Domains: []string{"example.com"}}},
+					Actions: agents.SecurityRuleActions{TLS: &agents.TLSAction{Action: agents.TLSActionDeny}},
+				}}
+			},
 			func() {
 				source.Spec.Inputs = []agents.SecurityProfileInput{{Name: "settings", Inline: map[string]string{"key": "value"}}}
 			},
@@ -201,22 +207,12 @@ func TestSecurityProfileBodyUpdateDoesNotRecomputeWorkloadPolicies(t *testing.T)
 		if got := workloads.Metadata()["recomputeTotal"].(uint64); got != recomputes+count {
 			t.Fatalf("UID change recomputed %d Workloads, want %d", got-recomputes, count)
 		}
-		source.Spec = *source.Spec.DeepCopy()
-		source.Spec.Rules = []agents.SecurityRule{{Name: "tls",
-			Match:   []agents.RuleMatch{{Domains: []string{"example.com"}}},
-			Actions: agents.SecurityRuleActions{TLS: &agents.TLSAction{Action: agents.TLSActionDeny}},
-		}}
-		sources.UpdateObject(source)
-		synctest.Wait()
 		for _, client := range clients {
 			matched := workloads.GetKey(client.UID)
 			if matched == nil || len(matched.SecurityProfileReferences) != 2 ||
-				matched.SecurityProfileReferences[1].Uid != "new" || len(matched.SNIPolicy.GetRules()) != 1 {
-				t.Fatal("identity or SNI change did not reach the bound Workload")
+				matched.SecurityProfileReferences[1].Uid != "new" {
+				t.Fatal("UID change did not reach the bound Workload")
 			}
-		}
-		if got := workloads.Metadata()["recomputeTotal"].(uint64); got != recomputes+2*count {
-			t.Fatalf("SNI change did not recompute exactly the bound Workloads: %d", got)
 		}
 		sources.DeleteObject(source.ResourceName())
 		synctest.Wait()

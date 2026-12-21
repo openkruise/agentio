@@ -29,7 +29,7 @@ import (
 )
 
 func TestProxyUsesIndependentTrustAndIsolatedPools(t *testing.T) {
-	input := Inputs{Gateway: testGateway(nil), DiscoveryAddress: "unused:15012", TrustDomain: "cluster.local"}
+	input := Inputs{Gateway: testGateway(nil), TrustDomain: "cluster.local"}
 	if _, err := Build(input); err != nil {
 		t.Fatalf("ordinary gateway requires a custom proxy CA: %v", err)
 	}
@@ -130,16 +130,6 @@ func TestProxyUsesIndependentTrustAndIsolatedPools(t *testing.T) {
 			}
 		}
 	}
-	input.LegacyGateway = true
-	legacy, err := Build(input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, resource := range legacy {
-		if resource.XDSName == UpstreamProxyHTTP {
-			t.Fatal("legacy variant advertises unsupported proxy forwarding")
-		}
-	}
 }
 
 func TestOrdinaryPrimaryEPESkipRemainsValid(t *testing.T) {
@@ -149,7 +139,6 @@ func TestOrdinaryPrimaryEPESkipRemainsValid(t *testing.T) {
 			Port:    9002,
 			Request: &configv1.ProcessingModeOptions{HeaderMode: configv1.HeaderSendMode_SKIP},
 		}}),
-		DiscoveryAddress:    "unused:15012",
 		TrustDomain:         "cluster.local",
 		UpstreamTrustBundle: "origin trust",
 		ProxyTrustBundle:    "proxy trust",

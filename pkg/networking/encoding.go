@@ -34,7 +34,6 @@ import (
 // failure; the entry points discard the entire result if any extension failed.
 type resourceBuilder struct {
 	proxyTrustBundle    string
-	legacyGateway       bool
 	upstreamTrustBundle string
 	egressAuthorization *configv1.EgressAuthorization
 	dnsCacheSettings    *configv1.DnsCacheSettings

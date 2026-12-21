@@ -88,7 +88,7 @@ func TestDemandCompletion(t *testing.T) {
 				}
 			})
 			scope := model.ClientScope{
-				Class:       model.ClientEgressGateway,
+				Class:       model.ClientAgentioEgress,
 				WorkloadUID: "gateway",
 				GatewayKey:  "demo/gateway",
 				Source:      model.SourceRef{Registry: "kubernetes/test", Key: "gateway"},

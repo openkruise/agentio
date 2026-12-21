@@ -36,7 +36,6 @@ func BenchmarkStaticFilters(b *testing.B) {
 		build func() proto.Message
 	}{
 		{"ConnectAuthority", func() proto.Message { return connectAuthorityHTTPFilter }},
-		{"LegacyPeerMetadata", func() proto.Message { return legacyPeerMetadataFilter }},
 		{"SNIHostRBAC", func() proto.Message { return sniHostMatchRBACFilter }},
 		{"ConnectTLSIdentity", func() proto.Message { return connectProxyTLSIdentityHTTPFilter }},
 		{"RelayDownstream", func() proto.Message { return relayDownstreamFilter }},
@@ -93,8 +92,7 @@ func BenchmarkGatewayBuild(b *testing.B) {
 					MessageTimeout:   "350ms",
 					FailureModeAllow: true,
 				},
-				DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-				TrustDomain:      "cluster.local",
+				TrustDomain: "cluster.local",
 			}
 			b.ReportAllocs()
 			for b.Loop() {

@@ -303,8 +303,8 @@ func gatewayHasTrust(t *testing.T, compiled *Compiler, gateway string, wantProxy
 			}
 		}
 	}
-	// Two ordinary origination clusters per variant, plus the proxy tunnel to the origin.
-	return proxyCount == 1 && originCount == 5
+	// Two ordinary origination clusters, plus the proxy tunnel to the origin.
+	return proxyCount == 1 && originCount == 3
 }
 
 func TestGatewayUpstreamTrustMissingSourceUsesPublicCA(t *testing.T) {
