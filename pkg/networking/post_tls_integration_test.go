@@ -574,8 +574,8 @@ func startTLSEnvoy(t *testing.T, binary string, certificate pki.IssuedCertificat
 				b.buildInternalCluster(MainInternal),
 				b.buildInternalCluster(MainForward),
 				b.buildTLSOriginateCluster(TLSProxyOriginate, b.tlsOriginateSocket(nil, b.upstreamTrustBundle)),
-				b.buildForwardCluster(TLSConnectOriginate, false, true, nil),
-				b.buildForwardCluster(TLSPassthrough, true, false, nil),
+				b.buildHTTPSCluster(nil),
+				b.buildPassthroughCluster(TLSPassthrough),
 			},
 		},
 	}

@@ -36,9 +36,8 @@ func TestGatewayClustersUseConfiguredConnectTimeoutAndRootCA(t *testing.T) {
 	test.SetForTest(t, &features.GatewayConnectTimeout, 7*time.Second)
 	test.SetForTest(t, &features.GatewayRootCAPath, rootCAPath)
 	resources, err := Build(Inputs{
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
-		Gateway:          testGateway(nil),
+		TrustDomain: "cluster.local",
+		Gateway:     testGateway(nil),
 		GlobalExtProc: &configv1.ExtProcProvider{
 			Service: "epe.agentio-system.svc",
 			Port:    9002,
@@ -73,9 +72,8 @@ func TestGatewayProxyTCPUserTimeout(t *testing.T) {
 		t.Run(timeout.String(), func(t *testing.T) {
 			test.SetForTest(t, &features.GatewayProxyTCPUserTimeout, timeout)
 			resources, err := Build(Inputs{
-				DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-				TrustDomain:      "cluster.local",
-				Gateway:          testGateway(nil),
+				TrustDomain: "cluster.local",
+				Gateway:     testGateway(nil),
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -105,41 +103,36 @@ func TestGatewayTLSOriginationUsesSharedPublicTrustBundle(t *testing.T) {
 	const bundle = "validated public CA bundle from trustPackage"
 	// Inline trust must not depend on a gateway-local CA path.
 	test.SetForTest(t, &features.GatewayRootCAPath, "unused-relative-path")
-	for _, legacy := range []bool{false, true} {
-		resources, err := Build(Inputs{
-			LegacyGateway:       legacy,
-			DiscoveryAddress:    "agentiod.agentio-system.svc:15012",
-			TrustDomain:         "cluster.local",
-			Gateway:             testGateway(nil),
-			UpstreamTrustBundle: bundle,
-		})
-		if err != nil {
+	resources, err := Build(Inputs{
+		TrustDomain:         "cluster.local",
+		Gateway:             testGateway(nil),
+		UpstreamTrustBundle: bundle,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clusters := messagesOf(
+		t,
+		resources,
+		model.ClusterType,
+		func() *clusterv3.Cluster { return &clusterv3.Cluster{} },
+	)
+	for _, name := range []string{TLSConnectOriginate, TLSProxyOriginate} {
+		ctx := &tlsv3.UpstreamTlsContext{}
+		if err := clusters[name].GetTransportSocket().GetTypedConfig().UnmarshalTo(ctx); err != nil {
 			t.Fatal(err)
 		}
-		clusters := messagesOf(
-			t,
-			resources,
-			model.ClusterType,
-			func() *clusterv3.Cluster { return &clusterv3.Cluster{} },
-		)
-		for _, name := range []string{TLSConnectOriginate, TLSProxyOriginate} {
-			ctx := &tlsv3.UpstreamTlsContext{}
-			if err := clusters[name].GetTransportSocket().GetTypedConfig().UnmarshalTo(ctx); err != nil {
-				t.Fatal(err)
-			}
-			ca := ctx.GetCommonTlsContext().GetValidationContext().GetTrustedCa()
-			if ca.GetInlineString() != bundle || ca.GetFilename() != "" {
-				t.Fatalf("legacy=%t cluster=%s trusted CA=%v", legacy, name, ca)
-			}
+		ca := ctx.GetCommonTlsContext().GetValidationContext().GetTrustedCa()
+		if ca.GetInlineString() != bundle || ca.GetFilename() != "" {
+			t.Fatalf("cluster=%s trusted CA=%v", name, ca)
 		}
 	}
 }
 
 func TestGatewayTLSOriginationUsesDefaultSessionCache(t *testing.T) {
 	resources, err := Build(Inputs{
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
-		Gateway:          testGateway(nil),
+		TrustDomain: "cluster.local",
+		Gateway:     testGateway(nil),
 	})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
@@ -180,9 +173,8 @@ func TestGatewayTLSOriginationUsesDefaultSessionCache(t *testing.T) {
 
 func TestGatewayClustersUseAgentioStatsAndCircuitBreakers(t *testing.T) {
 	resources, err := Build(Inputs{
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
-		Gateway:          testGateway(nil),
+		TrustDomain: "cluster.local",
+		Gateway:     testGateway(nil),
 		GlobalExtProc: &configv1.ExtProcProvider{
 			Service: "epe.agentio-system.svc",
 			Port:    9002,
@@ -213,9 +205,8 @@ func TestGatewayClustersUseAgentioStatsAndCircuitBreakers(t *testing.T) {
 
 func TestGatewayClustersUseAgentioDownstreamIdleTimeout(t *testing.T) {
 	resources, err := Build(Inputs{
-		DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-		TrustDomain:      "cluster.local",
-		Gateway:          testGateway(nil),
+		TrustDomain: "cluster.local",
+		Gateway:     testGateway(nil),
 	})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
@@ -269,9 +260,8 @@ func TestGatewayUpstreamTLS(t *testing.T) {
 					current.Name = "other"
 				}
 				resources, err := Build(Inputs{
-					DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-					TrustDomain:      "cluster.local",
-					Gateway:          current,
+					TrustDomain: "cluster.local",
+					Gateway:     current,
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -342,8 +332,7 @@ func TestGatewayBuildRejectsInvalidUpstreamTLS(t *testing.T) {
 		{CipherSuites: []string{"ALL"}},
 	} {
 		_, err := Build(Inputs{
-			DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-			TrustDomain:      "cluster.local",
+			TrustDomain: "cluster.local",
 			Gateway: testGateway(&configv1.EgressGateway{
 				Tls: &configv1.GatewayTlsSettings{
 					Origination: settings,
@@ -364,10 +353,9 @@ func TestExtProcWorkloadMTLS(t *testing.T) {
 	}
 	resources, err := Build(
 		Inputs{
-			DiscoveryAddress: "agentiod.system.svc:15012",
-			TrustDomain:      "cluster.local",
-			Gateway:          testGateway(nil),
-			GlobalExtProc:    provider,
+			TrustDomain:   "cluster.local",
+			Gateway:       testGateway(nil),
+			GlobalExtProc: provider,
 		},
 	)
 	if err != nil {

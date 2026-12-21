@@ -293,7 +293,7 @@ func TestPodStreamLimitPreservesExistingAndSystemStreams(t *testing.T) {
 		}
 		server.server.scopeFuncs = fakeResolver{scope: gatewayScope()}.scopeFuncs()
 		system := newFakeStream(t.Context(), 1)
-		system.send(nodeRequest(model.AddressType))
+		system.send(nodeRequest(model.WorkloadType))
 		system.closeRequests()
 		if err := <-server.start(system); err != nil {
 			t.Fatal(err)

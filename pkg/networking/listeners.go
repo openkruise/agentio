@@ -32,7 +32,6 @@ import (
 	ratelimitv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/common/ratelimit/v3"
 	skipactionv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/common/matcher/action/v3"
 	setstatecommonv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/common/set_filter_state/v3"
-	dfphttpv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/dynamic_forward_proxy/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	localratelimitv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/local_ratelimit/v3"
 	rbachttpv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/rbac/v3"
@@ -44,7 +43,6 @@ import (
 	directresponsev3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/direct_response/v3"
 	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	setstatenetworkv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/set_filter_state/v3"
-	dfpnetworkv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/sni_dynamic_forward_proxy/v3"
 	tcpproxyv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/tcp_proxy/v3"
 	matchinginputv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/matching/common_inputs/network/v3"
 	rlexprv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/rate_limit_descriptors/expr/v3"
@@ -80,14 +78,7 @@ const (
 	upstreamServerNameKey         = "envoy.network.upstream_server_name"
 	upstreamSubjectAltNamesKey    = "envoy.network.upstream_subject_alt_names"
 	connectProxyTLSIdentityFilter = "agentio.connect_proxy_tls_identity"
-	connectAuthorityKey           = "io.istio.connect_authority"
-	dynamicHostKey                = "envoy.upstream.dynamic_host"
-	dynamicPortKey                = "envoy.upstream.dynamic_port"
-	originalPortFormat            = "%FILTER_STATE(envoy.filters.listener.original_dst.local_ip:FIELD:port)%"
-
-	fqdnDialHostFormat = `%CEL(request.method != 'CONNECT' ? ` +
-		`re.extract(request.host, '^([^:]+)[.](:[0-9]+)?$', r'\1\2') : '')%`
-	fqdnTLSNameFormat = `%CEL(request.method != 'CONNECT' ? ` +
+	fqdnTLSNameFormat             = `%CEL(request.method != 'CONNECT' ? ` +
 		`re.extract(request.host, '^([^:]+)[.](:[0-9]+)?$', r'\1') : '')%`
 )
 
@@ -120,26 +111,13 @@ var (
 		"agentio.deny_client_connect", "deny-client-connect", mustParseCEL("request.method == 'CONNECT'"),
 	)
 
-	connectProxyTLSIdentityHTTPFilter = buildConnectProxyTLSIdentityHTTPFilter(
-		outerSNIKey, "",
-	)
-
-	connectAuthorityHTTPFilter = buildConnectAuthorityFilter(
-		"envoy.hashable_string",
-		model.FilterStatePeerPrincipal,
-		model.FilterStateLocalPrincipal,
-		false,
-	)
-
-	relayDownstreamFilter = buildRelayDownstreamFilter(
-		"envoy.hashable_string",
-		model.FilterStatePeerPrincipal,
-		model.FilterStateLocalPrincipal,
-	)
+	connectProxyTLSIdentityHTTPFilter = buildConnectProxyTLSIdentityHTTPFilter("")
+	connectAuthorityHTTPFilter        = buildConnectAuthorityFilter()
+	relayDownstreamFilter             = buildRelayDownstreamFilter()
 
 	// Shared state must be Hashable to isolate internal connections by outer SNI.
-	captureSNIFilter       = buildCaptureSNIFilter("envoy.hashable_string", outerSNIKey)
-	outerTLSIdentityFilter = buildOuterTLSIdentityFilter(outerSNIKey)
+	captureSNIFilter       = buildCaptureSNIFilter()
+	outerTLSIdentityFilter = buildOuterTLSIdentityFilter()
 
 	inspectionDeadlineFilter = buildInspectionDeadlineListenerFilter()
 	originalDstFilter        = listenerFilter(
@@ -156,7 +134,6 @@ var (
 		"envoy.filters.listener.http_inspector",
 		mustPack(&httpinspectorv3.HttpInspector{}),
 	)
-	inspectorsHTTPFirst = []*listenerv3.ListenerFilter{originalDstFilter, httpInspectorFilter, tlsInspectorFilter}
 )
 
 func buildHTTPDenyFilter(name, policy string, expression *exprpb.Expr) *hcmv3.HttpFilter {
@@ -179,12 +156,8 @@ func buildHTTPDenyFilter(name, policy string, expression *exprpb.Expr) *hcmv3.Ht
 
 func (b *resourceBuilder) buildTCPDenyChain(name, reason string) *listenerv3.FilterChain {
 	key := telemetry.DenialReasonFilterStateKey
-	if b.legacyGateway {
-		key = "io.kruise.egress_denial_reason"
-	} else {
-		// Preserve the decision's reason; only supply a fallback when none was captured.
-		reason = fmt.Sprintf("%%CEL('%s' in filter_state ? '' : '%s')%%", key, reason)
-	}
+	// Preserve the decision's reason; only supply a fallback when none was captured.
+	reason = fmt.Sprintf("%%CEL('%s' in filter_state ? '' : '%s')%%", key, reason)
 	return &listenerv3.FilterChain{
 		Name: name,
 		Filters: []*listenerv3.Filter{
@@ -199,7 +172,7 @@ func (b *resourceBuilder) buildTCPDenyChain(name, reason string) *listenerv3.Fil
 							FormatString: formatString(reason),
 						},
 						ReadOnly:    true,
-						SkipIfEmpty: !b.legacyGateway,
+						SkipIfEmpty: true,
 					},
 				},
 			})),
@@ -209,19 +182,19 @@ func (b *resourceBuilder) buildTCPDenyChain(name, reason string) *listenerv3.Fil
 }
 
 // TCP payload cannot supply a new TLS identity after termination.
-func buildOuterTLSIdentityFilter(key string) *listenerv3.Filter {
+func buildOuterTLSIdentityFilter() *listenerv3.Filter {
 	config := &setstatenetworkv3.Config{
 		OnNewConnection: []*setstatecommonv3.FilterStateValue{
 			{
 				Key: &setstatecommonv3.FilterStateValue_ObjectKey{ObjectKey: upstreamServerNameKey},
 				Value: &setstatecommonv3.FilterStateValue_FormatString{
-					FormatString: formatString("%FILTER_STATE(" + key + ":PLAIN)%"),
+					FormatString: formatString("%FILTER_STATE(" + outerSNIKey + ":PLAIN)%"),
 				},
 			},
 			{
 				Key: &setstatecommonv3.FilterStateValue_ObjectKey{ObjectKey: upstreamSubjectAltNamesKey},
 				Value: &setstatecommonv3.FilterStateValue_FormatString{
-					FormatString: formatString("%FILTER_STATE(" + key + ":PLAIN)%"),
+					FormatString: formatString("%FILTER_STATE(" + outerSNIKey + ":PLAIN)%"),
 				},
 			},
 		},
@@ -229,23 +202,12 @@ func buildOuterTLSIdentityFilter(key string) *listenerv3.Filter {
 	return networkFilter("envoy.filters.network.set_filter_state", mustPack(config))
 }
 
-func (b *resourceBuilder) sniDFPFilter() *listenerv3.Filter {
-	return networkFilter("envoy.filters.network.sni_dynamic_forward_proxy", b.pack(&dfpnetworkv3.FilterConfig{
-		DnsCacheConfig: b.dnsCacheConfig(),
-		PortSpecifier:  &dfpnetworkv3.FilterConfig_PortValue{PortValue: 443},
-	}))
-}
-
 func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain string) ([]*listenerv3.Listener, error) {
-	tcpTLSIdentityFilter := outerTLSIdentityFilter
-	if b.legacyGateway {
-		tcpTLSIdentityFilter = legacyOuterTLSIdentityFilter
-	}
 	connectHCM, err := b.buildConnectHCM(config)
 	if err != nil {
 		return nil, err
 	}
-	httpInternal, err := b.buildForwardHCM(b.httpForwardName(), config, false)
+	httpInternal, err := b.buildForwardHCM(HTTPForwardProxy, config, false)
 	if err != nil {
 		return nil, err
 	}
@@ -281,46 +243,36 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 				networkFilter("envoy.filters.network.http_connection_manager", b.pack(httpInternal)),
 			},
 		},
-		{Name: forwardTCPChain, Filters: b.originalDestinationTCPFilters(config, nil, PassthroughCluster, tcpSettings)},
+		{Name: forwardTCPChain, Filters: b.originalDestinationTCPFilters(config)},
+		{
+			Name: forwardTLSChain,
+			Filters: b.applicationTCPFilters(
+				config,
+				[]*listenerv3.Filter{b.tcpPolicyFilter(tcpDynamicForward)},
+				TLSPassthrough,
+				tcpSettings,
+			),
+		},
 	}
-	passthrough := forwardTCPChain
-	if !b.legacyGateway {
-		passthrough = forwardTLSChain
-		internalChains = append(internalChains, &listenerv3.FilterChain{
-			Name:    forwardTLSChain,
-			Filters: b.sniForwardFilters(config, nil),
-		})
-	}
-	if features.EnableSNITrafficPolicy {
+	if features.EnableSNITrafficPolicy || config.gateway.GetTlsTermination() != nil {
 		internalChains = append(internalChains, b.buildTLSTerminateChain(tcpSettings))
-	} else if tlsTermination := config.gateway.GetTlsTermination(); tlsTermination != nil {
-		internalChains = append(internalChains, b.buildTLSTerminateChain(tcpSettings))
 	}
-	if features.EnableSNITrafficPolicy || !b.legacyGateway {
-		internalChains = append(internalChains, b.buildTCPDenyChain(sniDenyChain, "sni_policy_denied"))
-	}
+	internalChains = append(internalChains, b.buildTCPDenyChain(sniDenyChain, "sni_policy_denied"))
 	mainInternal := &listenerv3.Listener{
 		Name: MainInternal,
 		ListenerSpecifier: &listenerv3.Listener_InternalListener{
 			InternalListener: &listenerv3.Listener_InternalListenerConfig{},
 		},
-		TrafficDirection:   corev3.TrafficDirection_INBOUND,
-		ListenerFilters:    inspectorsHTTPFirst,
-		FilterChains:       internalChains,
-		FilterChainMatcher: b.internalChainMatcher(config, passthrough),
-		// Close on timeout so delayed client bytes cannot bypass inspection.
-		ListenerFiltersTimeout:           durationpb.New(features.GatewayInspectionTimeout),
-		ContinueOnListenerFiltersTimeout: false,
-	}
-	if !b.legacyGateway {
-		mainInternal.ListenerFilters = append(
-			append([]*listenerv3.ListenerFilter{}, inspectorsHTTPFirst...),
+		TrafficDirection: corev3.TrafficDirection_INBOUND,
+		ListenerFilters: []*listenerv3.ListenerFilter{
+			originalDstFilter,
+			httpInspectorFilter,
+			tlsInspectorFilter,
 			b.sniPolicyListenerFilter(),
-		)
-	}
-	tcpForwardFilters := []*listenerv3.Filter{tcpTLSIdentityFilter}
-	if !b.legacyGateway {
-		tcpForwardFilters = append(tcpForwardFilters, b.tcpPolicyFilter(tcpDynamicForward))
+		},
+		FilterChains:           internalChains,
+		FilterChainMatcher:     b.internalChainMatcher(config, forwardTLSChain),
+		ListenerFiltersTimeout: durationpb.New(features.GatewayInspectionTimeout),
 	}
 	mainForward := &listenerv3.Listener{
 		Name: MainForward,
@@ -328,7 +280,10 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 			InternalListener: &listenerv3.Listener_InternalListenerConfig{},
 		},
 		TrafficDirection: corev3.TrafficDirection_INBOUND,
-		ListenerFilters:  []*listenerv3.ListenerFilter{originalDstFilter, httpInspectorFilter},
+		ListenerFilters: []*listenerv3.ListenerFilter{
+			originalDstFilter,
+			httpInspectorFilter,
+		},
 		FilterChains: []*listenerv3.FilterChain{
 			{
 				Name: forwardHTTPChain,
@@ -340,7 +295,7 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 				Name: forwardTCPChain,
 				Filters: b.applicationTCPFilters(
 					config,
-					tcpForwardFilters,
+					[]*listenerv3.Filter{outerTLSIdentityFilter, b.tcpPolicyFilter(tcpDynamicForward)},
 					TLSProxyOriginate,
 					tcpSettings,
 				),
@@ -351,7 +306,7 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 		ListenerFiltersTimeout:           durationpb.New(features.GatewayInspectionTimeout),
 		ContinueOnListenerFiltersTimeout: false,
 	}
-	if features.GatewayNetworkLimits && !b.legacyGateway {
+	if features.GatewayNetworkLimits {
 		for _, listener := range []*listenerv3.Listener{mainInternal, mainForward} {
 			// The guard keeps the 1s inspection deadline but excludes CONNECT pacing waits.
 			listener.ListenerFiltersTimeout = durationpb.New(0)
@@ -363,20 +318,18 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 	b.bindServiceEntryEndpoints(mainInternal, config, httpInternal, false)
 	b.bindServiceEntryEndpoints(mainForward, config, httpForward, true)
 	listeners := []*listenerv3.Listener{connect, mainInternal, mainForward}
-	if !b.legacyGateway {
-		var accessLogs []*accesslogv3.AccessLog
-		if config.telemetry != nil {
-			accessLogs = config.telemetry.TCPAccessLogs
-		}
-		proxyTCP := b.tcpProxy(UpstreamProxyHTTP, tcpSettings, accessLogs)
-		proxyTCP.StatPrefix = "agentio.proxy.tls_passthrough"
-		mainInternal.FilterChains = append(mainInternal.FilterChains, &listenerv3.FilterChain{
-			Name:    ProxyTLSChain,
-			Filters: []*listenerv3.Filter{b.tcpPolicyFilter(tcpProxyEndpoint), b.proxyTCPFilter(proxyTCP)},
-		})
-		// HTTP logs each request sharing the tunnel. Only log flagged tunnel connections.
-		listeners = append(listeners, b.proxyTunnelListener(telemetry.WithResponseFlags(accessLogs)))
+	var accessLogs []*accesslogv3.AccessLog
+	if config.telemetry != nil {
+		accessLogs = config.telemetry.TCPAccessLogs
 	}
+	proxyTCP := b.tcpProxy(UpstreamProxyHTTP, tcpSettings, accessLogs)
+	proxyTCP.StatPrefix = "agentio.proxy.tls_passthrough"
+	mainInternal.FilterChains = append(mainInternal.FilterChains, &listenerv3.FilterChain{
+		Name:    ProxyTLSChain,
+		Filters: []*listenerv3.Filter{b.tcpPolicyFilter(tcpProxyEndpoint), b.proxyTCPFilter(proxyTCP)},
+	})
+	// HTTP logs each request sharing the tunnel. Only log flagged tunnel connections.
+	listeners = append(listeners, b.proxyTunnelListener(telemetry.WithResponseFlags(accessLogs)))
 	if len(config.gateway.GetTcpPassthrough()) > 0 {
 		listeners = append(listeners, &listenerv3.Listener{
 			Name: TCPPassthrough,
@@ -387,7 +340,7 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 			ListenerFilters:  []*listenerv3.ListenerFilter{originalDstFilter},
 			FilterChains: []*listenerv3.FilterChain{{
 				Name:    forwardTCPChain,
-				Filters: b.originalDestinationTCPFilters(config, nil, PassthroughCluster, tcpSettings),
+				Filters: b.originalDestinationTCPFilters(config),
 			}},
 		})
 	}
@@ -407,27 +360,17 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 func (b *resourceBuilder) buildConnectHCM(config effectiveConfig) (*hcmv3.HttpConnectionManager, error) {
 	gateway := config.gateway
 	filters := []*hcmv3.HttpFilter{connectAuthorityHTTPFilter}
-	if b.legacyGateway {
-		authority := legacyConnectAuthority
-		if features.EnableSNITrafficPolicy {
-			authority = legacyConnectAuthorityWithAction
-		}
-		filters = []*hcmv3.HttpFilter{legacyPeerMetadataFilter, authority}
-	}
 	if len(gateway.GetTcpPassthrough()) > 0 {
 		// CIDR routes depend on the original address captured by this filter.
-		index := len(filters) - 1
 		capture := &setstatehttpv3.Config{}
-		if err := filters[index].GetTypedConfig().UnmarshalTo(capture); err != nil {
+		if err := filters[0].GetTypedConfig().UnmarshalTo(capture); err != nil {
 			return nil, fmt.Errorf("decode CONNECT address capture: %w", err)
 		}
 		capture.ClearRouteCache = true
-		filters[index] = httpFilter(filters[index].Name, b.pack(capture))
+		filters[0] = httpFilter(filters[0].Name, b.pack(capture))
 	}
-	if !b.legacyGateway {
-		filters = append(filters, b.connectExtProcFilter(), connectWorkloadFilter())
-		filters = append(filters, b.connectPolicyFilters()...)
-	}
+	filters = append(filters, b.connectExtProcFilter(), connectWorkloadFilter())
+	filters = append(filters, b.connectPolicyFilters()...)
 	// Identity-based descriptors must observe the Workload resolved by Porter.
 	if rateLimit := gateway.GetConnectRateLimit(); rateLimit != nil {
 		filter, err := b.localRateLimitFilter(rateLimit)
@@ -436,7 +379,7 @@ func (b *resourceBuilder) buildConnectHCM(config effectiveConfig) (*hcmv3.HttpCo
 		}
 		filters = append(filters, filter)
 	}
-	if features.GatewayNetworkLimits && !b.legacyGateway {
+	if features.GatewayNetworkLimits {
 		concurrency, err := b.concurrencyFilter(config.gatewayIdentity, gateway.GetConnectConcurrencyLimit())
 		if err != nil {
 			return nil, err
@@ -447,8 +390,7 @@ func (b *resourceBuilder) buildConnectHCM(config effectiveConfig) (*hcmv3.HttpCo
 		}
 		filters = append(filters, concurrency, bandwidth)
 	}
-	filters = append(
-		filters,
+	filters = append(filters,
 		httpFilter("envoy.filters.http.router", b.pack(&routerv3.Router{SuppressEnvoyHeaders: true})),
 	)
 	hcm := &hcmv3.HttpConnectionManager{
@@ -483,7 +425,7 @@ func (b *resourceBuilder) buildConnectHCM(config effectiveConfig) (*hcmv3.HttpCo
 func (b *resourceBuilder) buildForwardExtProcFilters(config effectiveConfig) ([]*hcmv3.HttpFilter, error) {
 	var filters []*hcmv3.HttpFilter
 	if config.extProc != nil {
-		filter, err := b.extProcFilter(config, config.extProc, "envoy.filters.http.ext_proc", ExtProcCluster)
+		filter, err := b.extProcFilter(config.extProc, "envoy.filters.http.ext_proc", ExtProcCluster)
 		if err != nil {
 			return nil, err
 		}
@@ -491,7 +433,7 @@ func (b *resourceBuilder) buildForwardExtProcFilters(config effectiveConfig) ([]
 	}
 	for _, provider := range config.additionalExtProcs {
 		name := AdditionalExtProcName(provider)
-		filter, err := b.extProcFilter(config, provider, name, name)
+		filter, err := b.extProcFilter(provider, name, name)
 		if err != nil {
 			return nil, err
 		}
@@ -500,37 +442,16 @@ func (b *resourceBuilder) buildForwardExtProcFilters(config effectiveConfig) ([]
 	return filters, nil
 }
 
-func (b *resourceBuilder) buildForwardRoutingFilters(
-	config effectiveConfig,
-	terminatedTLS bool,
-) []*hcmv3.HttpFilter {
+func (b *resourceBuilder) buildForwardRoutingFilters(terminatedTLS bool) []*hcmv3.HttpFilter {
 	var filters []*hcmv3.HttpFilter
 	if terminatedTLS {
 		filters = append(filters, b.fqdnUpstreamFilter())
 	}
-	if b.legacyGateway && len(config.gateway.GetServiceEntries()) > 0 {
-		filters = append(filters, b.routeUpstreamFilter())
-	}
-	if !b.legacyGateway || config.extProc != nil {
-		filters = append(filters, b.egressTargetFilters()...)
-	}
-	if !b.legacyGateway {
-		if terminatedTLS {
-			filters = append(filters, connectProxyTLSIdentityHTTPFilter)
-		}
-		filters = append(filters, b.egressAuthorizationFilter(), proxyUpstreamStateFilter)
-		return filters
-	}
-	filters = append(filters, httpFilter("envoy.filters.http.dynamic_forward_proxy", b.pack(&dfphttpv3.FilterConfig{
-		ImplementationSpecifier: &dfphttpv3.FilterConfig_DnsCacheConfig{
-			DnsCacheConfig: b.dnsCacheConfig(),
-		},
-		AllowDynamicHostFromFilterState: true,
-	})))
+	filters = append(filters, b.egressTargetFilter())
 	if terminatedTLS {
-		filters = append(filters, legacyConnectProxyTLSIdentityHTTPFilter)
+		filters = append(filters, connectProxyTLSIdentityHTTPFilter)
 	}
-	return filters
+	return append(filters, b.egressAuthorizationFilter(), proxyUpstreamStateFilter)
 }
 
 func (b *resourceBuilder) buildForwardHCM(
@@ -546,22 +467,17 @@ func (b *resourceBuilder) buildForwardHCM(
 		filters = append(filters, clientConnectDenyFilter)
 	}
 	if terminatedTLS {
-		// Reject an inner authority that differs from the ClientHello SNI before
-		// ext_proc or DFP can observe or resolve the attacker-controlled host.
-		guard := sniHostMatchRBACFilter
-		if b.legacyGateway {
-			guard = legacySNIHostMatchRBACFilter
-		}
-		filters = append(filters, guard)
+		// Reject mismatched authorities before ext_proc and address resolution.
+		filters = append(filters, sniHostMatchRBACFilter)
 	}
 	extProcFilters, err := b.buildForwardExtProcFilters(config)
 	if err != nil {
 		return nil, err
 	}
 	filters = append(filters, extProcFilters...)
-	filters = append(filters, b.buildForwardRoutingFilters(config, terminatedTLS)...)
+	filters = append(filters, b.buildForwardRoutingFilters(terminatedTLS)...)
 	var auditLogs []*accesslogv3.AccessLog
-	if !b.legacyGateway && config.bodyProcessingEnabled {
+	if config.bodyProcessingEnabled {
 		filters = append(filters, b.bodyProcessingFilter())
 		auditLogs = append(auditLogs, b.bodyProcessingLogger())
 	}
@@ -589,7 +505,7 @@ func (b *resourceBuilder) buildForwardHCM(
 		StreamIdleTimeout:            streamIdle,
 		HttpProtocolOptions: &corev3.Http1ProtocolOptions{
 			AcceptHttp_10:  acceptHTTP10,
-			EnableTrailers: !b.legacyGateway,
+			EnableTrailers: true,
 		},
 		HttpFilters:    filters,
 		UpgradeConfigs: []*hcmv3.HttpConnectionManager_UpgradeConfig{{UpgradeType: "websocket"}},
@@ -635,15 +551,6 @@ func mustParseCEL(expression string) *exprpb.Expr {
 // Normalize TLS identity without changing the HTTP authority.
 func (b *resourceBuilder) fqdnUpstreamFilter() *hcmv3.HttpFilter {
 	config := &setstatehttpv3.Config{}
-	if b.legacyGateway {
-		config.OnRequestHeaders = append(config.OnRequestHeaders, &setstatecommonv3.FilterStateValue{
-			Key: &setstatecommonv3.FilterStateValue_ObjectKey{ObjectKey: dynamicHostKey},
-			Value: &setstatecommonv3.FilterStateValue_FormatString{
-				FormatString: formatString(fqdnDialHostFormat),
-			},
-			SkipIfEmpty: true,
-		})
-	}
 	for _, key := range []string{upstreamServerNameKey, upstreamSubjectAltNamesKey} {
 		config.OnRequestHeaders = append(config.OnRequestHeaders, &setstatecommonv3.FilterStateValue{
 			Key:         &setstatecommonv3.FilterStateValue_ObjectKey{ObjectKey: key},
@@ -657,8 +564,8 @@ func (b *resourceBuilder) fqdnUpstreamFilter() *hcmv3.HttpFilter {
 // buildConnectProxyTLSIdentityHTTPFilter copies the outer proxy SNI into Envoy's
 // upstream TLS identity keys only for CONNECT. Ordinary HTTPS requests retain
 // auto-SNI/SAN behavior.
-func buildConnectProxyTLSIdentityHTTPFilter(key, target string) *hcmv3.HttpFilter {
-	outerSNI := formatString(fmt.Sprintf("%%FILTER_STATE(%s:PLAIN)%%", key))
+func buildConnectProxyTLSIdentityHTTPFilter(target string) *hcmv3.HttpFilter {
+	outerSNI := formatString("%FILTER_STATE(" + outerSNIKey + ":PLAIN)%")
 	setIdentity := &setstatehttpv3.Config{OnRequestHeaders: []*setstatecommonv3.FilterStateValue{
 		{
 			Key:         &setstatecommonv3.FilterStateValue_ObjectKey{ObjectKey: upstreamServerNameKey},
@@ -681,12 +588,8 @@ func buildConnectProxyTLSIdentityHTTPFilter(key, target string) *hcmv3.HttpFilte
 			},
 		})
 	}
-	name := connectProxyTLSIdentityFilter
-	if key == legacyOuterSNIKey {
-		name = "connect-proxy-tls-identity"
-	}
 	return buildConnectHTTPFilter(
-		name,
+		connectProxyTLSIdentityFilter,
 		typedCoreExtension("envoy.filters.http.set_filter_state", mustPack(setIdentity)),
 	)
 }
@@ -735,7 +638,6 @@ func buildConnectHTTPFilter(name string, extension *corev3.TypedExtensionConfig)
 }
 
 func (b *resourceBuilder) extProcFilter(
-	config effectiveConfig,
 	provider *configv1.ExtProcProvider,
 	name, cluster string,
 ) (*hcmv3.HttpFilter, error) {
@@ -760,57 +662,33 @@ func (b *resourceBuilder) extProcFilter(
 	statPrefix := ""
 	if name == "envoy.filters.http.ext_proc" {
 		metadataOptions = &extprocv3.MetadataOptions{
-			ReceivingNamespaces: &extprocv3.MetadataOptions_MetadataNamespaces{Untyped: []string{"agentio.route"}},
-		}
-		if !b.legacyGateway {
-			metadataOptions.ReceivingNamespaces.Untyped = append(
-				metadataOptions.ReceivingNamespaces.Untyped,
-				"agentio.proxy",
-			)
+			ReceivingNamespaces: &extprocv3.MetadataOptions_MetadataNamespaces{
+				Untyped: []string{"agentio.route", "agentio.proxy"},
+			},
 		}
 	} else {
 		statPrefix = name
 	}
 	attributes := append([]string(nil), provider.GetRequest().GetAttributes()...)
-	if !b.legacyGateway && name == "envoy.filters.http.ext_proc" {
-		if !slices.Contains(attributes, model.AttributeSandboxID) {
-			attributes = append(attributes, model.AttributeSandboxID)
-		}
-	}
-	for _, attribute := range []string{model.AttributeWorkloadName, model.AttributeWorkloadNamespace, model.AttributeWorkloadUID, "filter_state['sandbox.labels']", "source.address", "destination.address", "destination.port"} {
-		if b.legacyGateway &&
-			(attribute == model.AttributeWorkloadUID || attribute == "filter_state['sandbox.labels']") {
-			continue
-		}
-		found := false
-		for _, existing := range attributes {
-			found = found || existing == attribute
-		}
-		if !found {
-			attributes = append(attributes, attribute)
-		}
-	}
-	if !b.legacyGateway && name == model.ExtProcAttributesKey {
-		for _, attr := range []string{
+	if name == model.ExtProcAttributesKey {
+		for _, attribute := range []string{
+			model.AttributeSandboxID,
 			model.AttributeGatewayName, model.AttributeGatewayNamespace, model.AttributeGatewayIP,
 			model.AttributeGatewayNodeName, model.AttributeGatewayClusterID,
 		} {
-			if !slices.Contains(attributes, attr) {
-				attributes = append(attributes, attr)
-			}
-		}
-	}
-	upstreamAttributes := []string{model.AttributeRouteUpstream}
-	if !b.legacyGateway || len(config.gateway.GetServiceEntries()) > 0 {
-		for _, attribute := range upstreamAttributes {
 			if !slices.Contains(attributes, attribute) {
 				attributes = append(attributes, attribute)
 			}
 		}
 	}
-
-	if !b.legacyGateway && !slices.Contains(attributes, model.AttributeOuterSNI) {
-		attributes = append(attributes, model.AttributeOuterSNI)
+	for _, attribute := range []string{
+		model.AttributeWorkloadName, model.AttributeWorkloadNamespace, model.AttributeWorkloadUID,
+		"filter_state['sandbox.labels']", "source.address", "destination.address", "destination.port",
+		model.AttributeRouteUpstream, model.AttributeOuterSNI,
+	} {
+		if !slices.Contains(attributes, attribute) {
+			attributes = append(attributes, attribute)
+		}
 	}
 
 	return httpFilter(name, b.pack(&extprocv3.ExternalProcessor{
@@ -990,10 +868,6 @@ func (b *resourceBuilder) buildTLSTerminateChain(tcpSettings *configv1.TcpSettin
 		},
 		DisableStatefulSessionResumption: true,
 	})
-	capture, relay := captureSNIFilter, relayDownstreamFilter
-	if b.legacyGateway {
-		capture, relay = legacyCaptureSNI, legacyRelayDownstream
-	}
 	return &listenerv3.FilterChain{
 		Name:                          tlsTerminateChain,
 		TransportSocketConnectTimeout: durationpb.New(15 * time.Second),
@@ -1002,21 +876,15 @@ func (b *resourceBuilder) buildTLSTerminateChain(tcpSettings *configv1.TcpSettin
 			ConfigType: &corev3.TransportSocket_TypedConfig{TypedConfig: tlsConfig},
 		},
 		Filters: []*listenerv3.Filter{
-			capture,
-			relay,
+			captureSNIFilter,
+			relayDownstreamFilter,
 			networkFilter("envoy.filters.network.tcp_proxy", b.pack(b.tcpProxy(MainForward, tcpSettings, nil))),
 		},
 	}
 }
 
-func buildConnectAuthorityFilter(
-	factory, peerPrincipal, localPrincipal string,
-	legacyAction bool,
-) *hcmv3.HttpFilter {
-	authorityKey := connectAuthorityKey
-	if factory == "envoy.hashable_string" {
-		authorityKey = model.FilterStateConnectAuthority
-	}
+func buildConnectAuthorityFilter() *hcmv3.HttpFilter {
+	const factory = "envoy.hashable_string"
 	value := func(key, format, factory string, sharing setstatecommonv3.FilterStateValue_SharedWithUpstream) *setstatecommonv3.FilterStateValue {
 		return &setstatecommonv3.FilterStateValue{
 			Key:                &setstatecommonv3.FilterStateValue_ObjectKey{ObjectKey: key},
@@ -1033,7 +901,7 @@ func buildConnectAuthorityFilter(
 			setstatecommonv3.FilterStateValue_ONCE,
 		),
 		value(
-			authorityKey,
+			model.FilterStateConnectAuthority,
 			"%REQ(:AUTHORITY)%",
 			factory,
 			setstatecommonv3.FilterStateValue_ONCE,
@@ -1045,149 +913,59 @@ func buildConnectAuthorityFilter(
 			setstatecommonv3.FilterStateValue_ONCE,
 		),
 		value(
-			peerPrincipal,
+			model.FilterStatePeerPrincipal,
 			"%DOWNSTREAM_PEER_URI_SAN%",
 			factory,
 			setstatecommonv3.FilterStateValue_ONCE,
 		),
 		value(
-			localPrincipal,
+			model.FilterStateLocalPrincipal,
 			"%DOWNSTREAM_LOCAL_URI_SAN%",
 			factory,
 			setstatecommonv3.FilterStateValue_ONCE,
 		),
-		value(
-			"sandbox.token",
-			"%REQ(X-AGENTIO-SANDBOX-TOKEN)%",
-			"envoy.string",
-			setstatecommonv3.FilterStateValue_TRANSITIVE,
-		),
-		value(
-			"sandbox.labels",
-			"%REQ(X-AGENTIO-SANDBOX-LABELS)%",
-			"envoy.string",
-			setstatecommonv3.FilterStateValue_TRANSITIVE,
-		),
+		// Share identity only across internal hops. Older ztunnels send a token.
+		value("sandbox.token", "%REQ(X-AGENTIO-SANDBOX-TOKEN)%", factory, setstatecommonv3.FilterStateValue_ONCE),
 		value(
 			model.FilterStateSandboxID,
 			"%REQ(X-AGENTIO-SANDBOX-ID)%",
-			"envoy.string",
-			setstatecommonv3.FilterStateValue_TRANSITIVE,
-		),
-		// Preserve the ztunnel-attested pod across internal HTTP/TLS hops.
-		// Hashable values keep different source pods out of the same upstream pool.
-		value(
-			model.FilterStateWorkloadName,
-			"%REQ(X-AGENTIO-WORKLOAD-NAME)%",
 			factory,
-			setstatecommonv3.FilterStateValue_TRANSITIVE,
-		),
-		value(
-			model.FilterStateWorkloadNamespace,
-			"%REQ(X-AGENTIO-WORKLOAD-NAMESPACE)%",
-			factory,
-			setstatecommonv3.FilterStateValue_TRANSITIVE,
+			setstatecommonv3.FilterStateValue_ONCE,
 		),
 	}
-	if factory == "envoy.hashable_string" {
-		values = nativeConnectAuthorityValues(values, factory, value)
-	}
-	if legacyAction {
-		// Hashable so internal upstream pools never reuse another CONNECT
-		// stream's TLS decision; SkipIfEmpty so an absent header leaves no state.
-		// ztunnel sends x-agentio-tls: action=<action>;sni=<name>.
-		values = append(values, &setstatecommonv3.FilterStateValue{
-			Key:        &setstatecommonv3.FilterStateValue_ObjectKey{ObjectKey: tlsActionKey},
-			FactoryKey: factory,
-			Value: &setstatecommonv3.FilterStateValue_FormatString{
-				FormatString: formatString(tlsActionHeaderFormat),
-			},
-			SharedWithUpstream: setstatecommonv3.FilterStateValue_ONCE,
-			ReadOnly:           true,
-			SkipIfEmpty:        true,
-		})
-	}
-	name := "connect_authority"
-	if factory == "envoy.hashable_string" {
-		name = "agentio.connect_authority"
-	}
-	return httpFilter(name, mustPack(&setstatehttpv3.Config{OnRequestHeaders: values}))
-}
-
-func nativeConnectAuthorityValues(
-	values []*setstatecommonv3.FilterStateValue,
-	factory string,
-	value func(string, string, string, setstatecommonv3.FilterStateValue_SharedWithUpstream) *setstatecommonv3.FilterStateValue,
-) []*setstatecommonv3.FilterStateValue {
-	// Native gateways resolve workload identity and labels through Porter.
-	filtered := values[:0]
-	for _, state := range values {
-		switch state.GetObjectKey() {
-		case "sandbox.labels", model.FilterStateWorkloadName, model.FilterStateWorkloadNamespace:
-			continue
-		case model.FilterStateSandboxID, "sandbox.token":
-			// Share identity only across internal hops, not with the external pool.
-			state.FactoryKey = factory
-			state.SharedWithUpstream = setstatecommonv3.FilterStateValue_ONCE
-		}
-		filtered = append(filtered, state)
-	}
-	values = filtered
-	// Keep legacy token capture for old ztunnels during rolling upgrades.
 	metadata := value("agentio.sandbox.metadata", "%REQ(X-AGENTIO-SANDBOX-METADATA)%",
 		factory, setstatecommonv3.FilterStateValue_ONCE)
 	metadata.SkipIfEmpty = true
 	values = append(values, metadata)
 	// Read the TLS-verified peer certificate, never a CONNECT header.
 	// Only Porter needs the certificate; do not propagate it to inner streams.
-	values = append(
-		values,
-		value(
-			model.FilterStatePeerCertificate,
-			"%DOWNSTREAM_PEER_CERT%",
-			"envoy.string",
-			setstatecommonv3.FilterStateValue_NONE,
-		),
-	)
+	values = append(values, value(model.FilterStatePeerCertificate, "%DOWNSTREAM_PEER_CERT%",
+		"envoy.string", setstatecommonv3.FilterStateValue_NONE))
 	// Use the physical HBONE peer, never an application-supplied forwarding header.
-	return append(
-		values,
-		value(
-			model.FilterStatePeerIP,
-			"%DOWNSTREAM_DIRECT_REMOTE_ADDRESS_WITHOUT_PORT%",
-			"envoy.string",
-			setstatecommonv3.FilterStateValue_NONE,
-		),
-	)
+	values = append(values, value(model.FilterStatePeerIP, "%DOWNSTREAM_DIRECT_REMOTE_ADDRESS_WITHOUT_PORT%",
+		"envoy.string", setstatecommonv3.FilterStateValue_NONE))
+	return httpFilter("agentio.connect_authority", mustPack(&setstatehttpv3.Config{OnRequestHeaders: values}))
 }
 
-func buildRelayDownstreamFilter(factory, peerPrincipal, localPrincipal string) *listenerv3.Filter {
-	authorityKey := connectAuthorityKey
-	if factory == "envoy.hashable_string" {
-		authorityKey = model.FilterStateConnectAuthority
-	}
+func buildRelayDownstreamFilter() *listenerv3.Filter {
+	// TLS termination adds one internal hop. Stop sharing again at main_forward.
+	const factory = "envoy.hashable_string"
 	downstreamRelayKeys := []struct {
 		key     string
 		factory string
 	}{
 		{key: "envoy.filters.listener.original_dst.local_ip"},
 		{key: "envoy.filters.listener.original_dst.remote_ip"},
-		{key: peerPrincipal, factory: factory},
-		{key: localPrincipal, factory: factory},
-		{key: authorityKey, factory: factory},
-	}
-	if factory == "envoy.hashable_string" {
-		// TLS termination adds one internal hop; stop sharing again at main_forward.
-		for _, key := range []string{
-			model.FilterStateSandboxID, "sandbox.token", "agentio.sandbox.metadata",
-			model.FilterStateWorkloadName, model.FilterStateWorkloadNamespace,
-			model.FilterStateWorkloadUID, model.FilterStateConnectionPolicyHash,
-		} {
-			downstreamRelayKeys = append(downstreamRelayKeys, struct {
-				key     string
-				factory string
-			}{key: key, factory: factory})
-		}
+		{model.FilterStatePeerPrincipal, factory},
+		{model.FilterStateLocalPrincipal, factory},
+		{model.FilterStateConnectAuthority, factory},
+		{model.FilterStateSandboxID, factory},
+		{"sandbox.token", factory},
+		{"agentio.sandbox.metadata", factory},
+		{model.FilterStateWorkloadName, factory},
+		{model.FilterStateWorkloadNamespace, factory},
+		{model.FilterStateWorkloadUID, factory},
+		{model.FilterStateConnectionPolicyHash, factory},
 	}
 	values := make([]*setstatecommonv3.FilterStateValue, 0, len(downstreamRelayKeys))
 	for _, relay := range downstreamRelayKeys {
@@ -1201,11 +979,10 @@ func buildRelayDownstreamFilter(factory, peerPrincipal, localPrincipal string) *
 			SkipIfEmpty:        relay.key != model.FilterStateSandboxID && relay.key != "sandbox.token",
 		})
 	}
-	name := "connect_downstream_peer"
-	if factory == "envoy.hashable_string" {
-		name = "agentio.connect_downstream_peer"
-	}
-	return networkFilter(name, mustPack(&setstatenetworkv3.Config{OnNewConnection: values}))
+	return networkFilter(
+		"agentio.connect_downstream_peer",
+		mustPack(&setstatenetworkv3.Config{OnNewConnection: values}),
+	)
 }
 
 func (b *resourceBuilder) localRateLimitFilter(settings *configv1.LocalRateLimitSettings) (*hcmv3.HttpFilter, error) {
@@ -1325,16 +1102,13 @@ func (b *resourceBuilder) tcpProxy(
 	return config
 }
 
-func (b *resourceBuilder) originalDestinationTCPFilters(
-	config effectiveConfig,
-	prefix []*listenerv3.Filter,
-	cluster string,
-	tcpSettings *configv1.TcpSettings,
-) []*listenerv3.Filter {
-	if !b.legacyGateway {
-		prefix = append(prefix, b.tcpPolicyFilter(tcpOriginalDst))
-	}
-	return b.applicationTCPFilters(config, prefix, cluster, tcpSettings)
+func (b *resourceBuilder) originalDestinationTCPFilters(config effectiveConfig) []*listenerv3.Filter {
+	return b.applicationTCPFilters(
+		config,
+		[]*listenerv3.Filter{b.tcpPolicyFilter(tcpOriginalDst)},
+		PassthroughCluster,
+		config.gateway.GetTcp(),
+	)
 }
 
 func (b *resourceBuilder) applicationTCPFilters(
@@ -1352,56 +1126,44 @@ func (b *resourceBuilder) applicationTCPFilters(
 	return append(result, networkFilter("envoy.filters.network.tcp_proxy", b.pack(tcp)))
 }
 
-// Native exclusions only disable termination; they cannot override policy denial.
-// Legacy proxies retain gateway exclusions and their policy-runtime fallback.
+// Gateway exclusions only disable termination; they cannot override policy denial.
 func (b *resourceBuilder) sniTrafficPolicyMatcher(excludeHosts []string, passthrough string) *xdsmatcherv3.Matcher {
-	fallback := b.toChain(sniDenyChain)
-	if b.legacyGateway {
-		fallback = toMatcher(b.legacySNIPolicyMatcher(passthrough))
-	}
-	policy := b.tlsActionMatcher(fallback, passthrough)
+	policy := b.tlsActionMatcher(passthrough)
 	if len(excludeHosts) == 0 {
 		return policy
 	}
-	if !b.legacyGateway {
-		// Keep Rust's case-insensitive, optional trailing-dot matching semantics.
-		domains := make([]string, 0, len(excludeHosts)*2)
-		seen := make(map[string]bool)
-		for _, host := range excludeHosts {
-			host = strings.TrimSuffix(host, ".")
-			// Leave malformed text intact so protobuf encoding still rejects it.
-			if utf8.ValidString(host) {
-				host = strings.ToLower(host)
-			}
-			if !seen[host] {
-				seen[host] = true
-				domains = append(domains, host)
-				if host != "*" {
-					domains = append(domains, host+".")
-				}
+	// Keep Rust's case-insensitive, optional trailing-dot matching semantics.
+	domains := make([]string, 0, len(excludeHosts)*2)
+	seen := make(map[string]bool)
+	for _, host := range excludeHosts {
+		host = strings.TrimSuffix(host, ".")
+		// Leave malformed text intact so protobuf encoding still rejects it.
+		if utf8.ValidString(host) {
+			host = strings.ToLower(host)
+		}
+		if !seen[host] {
+			seen[host] = true
+			domains = append(domains, host)
+			if host != "*" {
+				domains = append(domains, host+".")
 			}
 		}
-		excludeHosts = domains
 	}
-	domains := &xdsmatcherv3.ServerNameMatcher{DomainMatchers: []*xdsmatcherv3.ServerNameMatcher_DomainMatcher{{
-		Domains: excludeHosts,
+	matcher := &xdsmatcherv3.ServerNameMatcher{DomainMatchers: []*xdsmatcherv3.ServerNameMatcher_DomainMatcher{{
+		Domains: domains,
 		OnMatch: b.toChain(passthrough),
 	}}}
 	exclusions := &xdsmatcherv3.Matcher{
 		MatcherType: &xdsmatcherv3.Matcher_MatcherTree_{MatcherTree: &xdsmatcherv3.Matcher_MatcherTree{
 			Input: serverNameInput,
 			TreeType: &xdsmatcherv3.Matcher_MatcherTree_CustomMatch{
-				CustomMatch: typedExtension("sni", b.pack(domains)),
+				CustomMatch: typedExtension("sni", b.pack(matcher)),
 			},
 		}},
-		OnNoMatch: toMatcher(policy),
+		OnNoMatch: b.toChain(tlsTerminateChain),
 	}
-	if !b.legacyGateway {
-		exclusions.OnNoMatch = b.toChain(tlsTerminateChain)
-		policy.GetMatcherTree().GetExactMatchMap().Map["terminate"] = toMatcher(exclusions)
-		return policy
-	}
-	return exclusions
+	policy.GetMatcherTree().GetExactMatchMap().Map["terminate"] = toMatcher(exclusions)
+	return policy
 }
 
 func (b *resourceBuilder) staticSNIMatcher(
@@ -1465,23 +1227,18 @@ func (b *resourceBuilder) applicationMatcher() *xdsmatcherv3.Matcher {
 	}, b.toChain(forwardTCPChain))
 }
 
-func (b *resourceBuilder) tlsActionMatcher(
-	gatewayDecision *xdsmatcherv3.Matcher_OnMatch,
-	passthrough string,
-) *xdsmatcherv3.Matcher {
+func (b *resourceBuilder) tlsActionMatcher(passthrough string) *xdsmatcherv3.Matcher {
 	values := map[string]*xdsmatcherv3.Matcher_OnMatch{
 		"terminate":   b.toChain(tlsTerminateChain),
 		"passthrough": b.toChain(passthrough),
 		"deny":        b.toChain(sniDenyChain),
-	}
-	if !b.legacyGateway {
-		values["fallthrough"] = b.toChain(forwardTCPChain)
-		values["proxy"] = b.toChain(ProxyTLSChain)
+		"fallthrough": b.toChain(forwardTCPChain),
+		"proxy":       b.toChain(ProxyTLSChain),
 	}
 	return exactMatcher(
 		typedExtension("tls-action", b.pack(&matchinginputv3.FilterStateInput{Key: tlsActionKey})),
 		values,
-		gatewayDecision,
+		b.toChain(sniDenyChain),
 	)
 }
 
@@ -1572,13 +1329,13 @@ func workloadSDSConfigSource() *corev3.ConfigSource {
 	}
 }
 
-func buildCaptureSNIFilter(factory, key string) *listenerv3.Filter {
+func buildCaptureSNIFilter() *listenerv3.Filter {
 	return networkFilter(
 		"envoy.filters.network.set_filter_state",
 		mustPack(&setstatenetworkv3.Config{OnNewConnection: []*setstatecommonv3.FilterStateValue{
 			{
-				Key:        &setstatecommonv3.FilterStateValue_ObjectKey{ObjectKey: key},
-				FactoryKey: factory,
+				Key:        &setstatecommonv3.FilterStateValue_ObjectKey{ObjectKey: outerSNIKey},
+				FactoryKey: "envoy.hashable_string",
 				Value: &setstatecommonv3.FilterStateValue_FormatString{
 					FormatString: formatString("%REQUESTED_SERVER_NAME%"),
 				},

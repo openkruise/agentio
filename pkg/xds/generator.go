@@ -171,7 +171,7 @@ func generateIncremental(
 		}
 		for i := range candidate.Identities {
 			identity := &candidate.Identities[i]
-			// Gateway wire names are shared across owners and variants. A sent
+			// Gateway wire names are shared across gateway owners. A sent
 			// name alone does not mean this identity ever belonged to the client.
 			if identityInScope != nil && !identityInScope(identity) {
 				continue

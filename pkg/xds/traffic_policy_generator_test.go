@@ -189,9 +189,7 @@ func TestWorkloadTrafficPolicyReferenceUpdates(t *testing.T) {
 	name := "trafficPolicies/global"
 	body := sharedTrafficResource(t, name, securityv1.TrafficPolicy_ALLOW)
 	bound := workloadWithTrafficRefs(t, worker, name)
-	nativeGateway := gatewayScope()
-	nativeGateway.Class = model.ClientAgentioEgress
-	for _, scope := range []model.ClientScope{workerScope(worker), gatewayScope(), nativeGateway} {
+	for _, scope := range []model.ClientScope{workerScope(worker), gatewayScope()} {
 		server := newTestServer(t, scope, []model.Resource{worker, body}, nil)
 		stream := newFakeStream(t.Context(), 8)
 		done := server.start(stream)
@@ -272,7 +270,6 @@ func TestNativeGatewayNamedTrafficPolicySubscriptions(t *testing.T) {
 	unbound := sharedTrafficResource(t, "unbound", securityv1.TrafficPolicy_DENY)
 	worker := workloadWithTrafficRefs(t, workerResource(t, "pod-1"), name)
 	scope := gatewayScope()
-	scope.Class = model.ClientAgentioEgress
 	server := newTestServer(t, scope, []model.Resource{worker, shared, unbound}, nil)
 	stream := newFakeStream(t.Context(), 8)
 	done := server.start(stream)

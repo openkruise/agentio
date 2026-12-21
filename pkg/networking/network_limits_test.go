@@ -20,16 +20,14 @@ import (
 )
 
 func TestGatewayOmitsNetworkLimits(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		for _, resource := range buildGatewayGraph(t, legacy) {
-			for _, unexpected := range []string{
-				"envoy_agentio_network_limits", "envoy_agentio_inspection_deadline",
-				"agentio.bandwidth", "agentio.connect_concurrency",
-				"main_internal_paced", "main_forward_paced",
-			} {
-				if bytes.Contains(resource.Value.Value, []byte(unexpected)) {
-					t.Errorf("legacy=%v: %s contains %q", legacy, resource.Key, unexpected)
-				}
+	for _, resource := range buildCompleteGatewayGraph(t) {
+		for _, unexpected := range []string{
+			"envoy_agentio_network_limits", "envoy_agentio_inspection_deadline",
+			"agentio.bandwidth", "agentio.connect_concurrency",
+			"main_internal_paced", "main_forward_paced",
+		} {
+			if bytes.Contains(resource.Value.Value, []byte(unexpected)) {
+				t.Errorf("%s contains %q", resource.Key, unexpected)
 			}
 		}
 	}

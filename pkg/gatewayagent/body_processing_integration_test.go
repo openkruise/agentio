@@ -56,10 +56,9 @@ func auditResources(t *testing.T, yaml, revision string) (*discovery.Resource, *
 		t.Fatal(err)
 	}
 	resources, err := networking.Build(networking.Inputs{
-		Gateway:          model.Gateway{Namespace: "test", Name: "egress", Config: &configv1.EgressGateway{}},
-		TrustDomain:      "cluster.local",
-		DiscoveryAddress: "agentiod:15012",
-		BodyProcessing:   settings.BodyProcessing,
+		Gateway:        model.Gateway{Namespace: "test", Name: "egress", Config: &configv1.EgressGateway{}},
+		TrustDomain:    "cluster.local",
+		BodyProcessing: settings.BodyProcessing,
 	})
 	if err != nil {
 		t.Fatal(err)

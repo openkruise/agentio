@@ -5,8 +5,7 @@
 //! The inventory server substitutes for Agentiod compilation.
 
 use agentio_porter::wire::agentio::security::{
-    SniAction, SniMatch, SniPolicy as SniTrafficPolicy, SniRule, TcpAction, TcpMatch, TcpPolicy,
-    TcpRule,
+    SniAction, SniMatch, SniPolicy, SniRule, TcpAction, TcpMatch, TcpPolicy, TcpRule,
 };
 use agentio_porter::{
     discovery::{CacheConfig, Client, TransportConfig},
@@ -36,6 +35,7 @@ use tonic::{
 };
 
 const WDS: &str = "type.googleapis.com/istio.workload.Workload";
+const SNI: &str = "type.googleapis.com/agentio.security.SNIPolicy";
 const TCP: &str = "type.googleapis.com/agentio.extensions.TCPPolicy";
 
 // Match the allocator used by the Linux Porter binary.
@@ -146,8 +146,8 @@ fn inventory(
             Extension {
                 name: "sni".into(),
                 config: Some(pack(
-                    "type.googleapis.com/agentio.extensions.SniTrafficPolicy",
-                    SniTrafficPolicy {
+                    SNI,
+                    SniPolicy {
                         rules: (0..8)
                             .map(|j| SniRule {
                                 proxy: None,
@@ -164,13 +164,13 @@ fn inventory(
         ];
         let mut retained = Vec::new();
         let mut tcp = TcpPolicy::default();
-        let mut sni = SniTrafficPolicy::default();
+        let mut sni = SniPolicy::default();
         for extension in extensions {
             let value = extension.config.as_ref().unwrap();
             if value.type_url == TCP {
                 tcp = TcpPolicy::decode(value.value.as_slice()).unwrap();
-            } else if value.type_url.ends_with(".SniTrafficPolicy") {
-                sni = SniTrafficPolicy::decode(value.value.as_slice()).unwrap();
+            } else if value.type_url == SNI {
+                sni = SniPolicy::decode(value.value.as_slice()).unwrap();
             } else {
                 retained.push(extension);
             }

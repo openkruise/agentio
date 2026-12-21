@@ -397,9 +397,7 @@ fn shared_profile(name: &str, action: Option<TcpAction>) -> SecurityProfile {
 
 #[tokio::test]
 async fn shared_profiles_update_without_workload_and_preserve_binding_order() {
-    use crate::wire::agentio::security::{
-        SniAction, SniMatch, SniPolicy as SniTrafficPolicy, SniRule,
-    };
+    use crate::wire::agentio::security::{SniAction, SniMatch, SniPolicy, SniRule};
     let p = workload_processor();
     seed(
         &p.client,
@@ -418,7 +416,7 @@ async fn shared_profiles_update_without_workload_and_preserve_binding_order() {
     let mut pending = Box::pin(p.handle(request("")));
     assert!(futures_util::poll!(&mut pending).is_pending());
     let mut second = shared_profile("second", Some(TcpAction::Deny));
-    second.sni_policy = Some(SniTrafficPolicy {
+    second.sni_policy = Some(SniPolicy {
         rules: vec![SniRule {
             action: SniAction::Deny as i32,
             proxy: None,

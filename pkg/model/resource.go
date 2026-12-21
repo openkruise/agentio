@@ -35,13 +35,11 @@ const (
 	RouteType                  = "type.googleapis.com/envoy.config.route.v3.RouteConfiguration"
 	SecretType                 = "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret"
 	ExtensionConfigurationType = "type.googleapis.com/envoy.config.core.v3.TypedExtensionConfig"
-	ProxyConfigType            = "type.googleapis.com/istio.mesh.v1alpha1.ProxyConfig"
 	AddressType                = "type.googleapis.com/istio.workload.Address"
 	TrafficPolicyType          = "type.googleapis.com/agentio.security.TrafficPolicy"
 	SandboxType                = "type.googleapis.com/agentio.sandbox.Sandbox"
 	WorkloadType               = "type.googleapis.com/istio.workload.Workload"
 	WorkloadAuthorizationType  = "type.googleapis.com/istio.security.Authorization"
-	SniTrafficPolicyType       = "type.googleapis.com/agentio.extensions.SniTrafficPolicy"
 	// SecurityProfileType carries connection policies and the HTTP policy JSON view.
 	SecurityProfileType = "type.googleapis.com/agentio.security.SecurityProfile"
 )
@@ -75,8 +73,6 @@ type ResourceFacts struct {
 	Authorization *AuthorizationResourceFacts
 	// GatewayOwner is the owning gateway's namespace/name key; empty means no gateway owner.
 	GatewayOwner string
-	// AgentioEgress distinguishes agentio egress resources from the upgrade-compatible legacy graph.
-	AgentioEgress bool
 }
 
 // ResourceReferences records dependencies that must remain published with their referrers.
@@ -122,8 +118,6 @@ type AuthorizationResourceFacts struct {
 // typed query seam over Workload facts; arbitrary cross-family combinations
 // are intentionally not representable.
 type WorkloadQuery struct {
-	// AuthorizationRefsOnly selects Workloads with Authorization references for older data planes.
-	AuthorizationRefsOnly  bool
 	TrafficPolicyRefsOnly  bool
 	WorkloadUID            string
 	Source                 SourceRef
@@ -468,7 +462,7 @@ func validateResourceFacts(key ResourceKey, facts ResourceFacts) error {
 		}
 		switch key.TypeURL {
 		case AddressType, WorkloadType, ClusterType, EndpointType, ListenerType, RouteType,
-			SecretType, ExtensionConfigurationType, ProxyConfigType:
+			SecretType, ExtensionConfigurationType:
 		default:
 			return fmt.Errorf("resource %s/%s cannot be owned by a Gateway", key.TypeURL, key.Name)
 		}
@@ -487,7 +481,6 @@ func cloneResourceFacts(facts ResourceFacts) ResourceFacts {
 	result := ResourceFacts{
 		SourceIdentity: facts.SourceIdentity,
 		GatewayOwner:   facts.GatewayOwner,
-		AgentioEgress:  facts.AgentioEgress,
 	}
 	if len(facts.referenceKeys()) > 0 {
 		result.References = &ResourceReferences{Keys: slices.Clone(facts.References.Keys)}
@@ -589,16 +582,12 @@ func hashResourceFacts(hasher hash.Hash, facts ResourceFacts) {
 	}
 	if facts.GatewayOwner != "" {
 		write("gateway-owner", facts.GatewayOwner)
-		if facts.AgentioEgress {
-			write("gateway-config", "agentio-egress")
-		}
 	}
 }
 
 func (facts ResourceFacts) Equal(other ResourceFacts) bool {
 	if facts.SourceIdentity != other.SourceIdentity || facts.GatewayOwner != other.GatewayOwner ||
 		!slices.Equal(facts.referenceKeys(), other.referenceKeys()) ||
-		facts.AgentioEgress != other.AgentioEgress ||
 		(facts.Workload == nil) != (other.Workload == nil) ||
 		(facts.Sandbox == nil) != (other.Sandbox == nil) ||
 		(facts.Service == nil) != (other.Service == nil) ||

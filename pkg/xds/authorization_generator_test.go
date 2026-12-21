@@ -81,7 +81,7 @@ func TestNodeAuthorizationSelectionUsesLocalWorkloadFacts(t *testing.T) {
 	}
 }
 
-func TestGatewayNamedAuthorizationSelectionDoesNotAllocateSnapshotScale(t *testing.T) {
+func TestSharedZTunnelNamedAuthorizationSelectionDoesNotAllocateSnapshotScale(t *testing.T) {
 	const resourceCount = 10_000
 	const runs = 10
 	var before, after runtime.MemStats
@@ -104,17 +104,21 @@ func TestGatewayNamedAuthorizationSelectionDoesNotAllocateSnapshotScale(t *testi
 	runtime.GC()
 	runtime.ReadMemStats(&before)
 	allocations := testing.AllocsPerRun(runs, func() {
-		selected = selectAuthorizationResources(gatewayScope(), authorizationSnapshot, []string{target.XDSName})
+		selected = selectAuthorizationResources(
+			model.ClientScope{Class: model.ClientSharedZTunnel, NodeName: "node-a"},
+			authorizationSnapshot,
+			[]string{target.XDSName},
+		)
 	})
 	runtime.ReadMemStats(&after)
 	if names := selectedNames(selected); !slices.Equal(names, []string{target.XDSName}) {
 		t.Fatalf("selected authorizations = %v, want target only", names)
 	}
 	if allocations > 32 {
-		t.Fatalf("named gateway authorization allocations = %.1f/run, want <= 32", allocations)
+		t.Fatalf("named ztunnel authorization allocations = %.1f/run, want <= 32", allocations)
 	}
 	if bytesPerRun := (after.TotalAlloc - before.TotalAlloc) / runs; bytesPerRun > 64<<10 {
-		t.Fatalf("named gateway authorization allocated %d bytes/run, want <= %d", bytesPerRun, 64<<10)
+		t.Fatalf("named ztunnel authorization allocated %d bytes/run, want <= %d", bytesPerRun, 64<<10)
 	}
 }
 
@@ -151,7 +155,7 @@ func TestUnrelatedWorkloadAddressChangeDoesNotReconcileAuthorization(t *testing.
 	}
 }
 
-func TestGatewayAuthorizationIncrementalAllowsNonGlobalPolicy(t *testing.T) {
+func TestSharedZTunnelAuthorizationIncrementalAllowsNonGlobalPolicy(t *testing.T) {
 	oldResource := selectionAuthorization(t, "demo/selector-a", model.AuthorizationScopeWorkload, "")
 	newResource, err := model.NewResource(
 		oldResource.Key, oldResource.XDSName,
@@ -176,11 +180,11 @@ func TestGatewayAuthorizationIncrementalAllowsNonGlobalPolicy(t *testing.T) {
 	}})
 	view := newIncrementalSubscriptionView(watch, model.WorkloadAuthorizationType, update)
 	if names := view.SentNames(); !slices.Equal(names, []string{oldResource.XDSName}) {
-		t.Fatalf("gateway incremental sent-state = %v, want only changed authorization", names)
+		t.Fatalf("ztunnel incremental sent-state = %v, want only changed authorization", names)
 	}
 
 	delta, err := (AuthorizationGenerator{}).Generate(context.Background(), GenerationRequest{
-		Scope:        gatewayScope(),
+		Scope:        model.ClientScope{Class: model.ClientSharedZTunnel, NodeName: "node-a"},
 		TypeURL:      model.WorkloadAuthorizationType,
 		Subscription: view,
 		Snapshot:     snapshot,
@@ -190,7 +194,7 @@ func TestGatewayAuthorizationIncrementalAllowsNonGlobalPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	if names := selectedNames(delta.Resources); !slices.Equal(names, []string{"demo/selector-a"}) {
-		t.Fatalf("incremental gateway authorizations = %v, want updated selector policy", names)
+		t.Fatalf("incremental ztunnel authorizations = %v, want updated selector policy", names)
 	}
 }
 

@@ -85,7 +85,7 @@ func buildListenerAccessLog(template *accesslogv3.AccessLog, filter *string) (*a
 			ResponseFlagFilter: &accesslogv3.ResponseFlagFilter{Flags: []string{"NR"}},
 		},
 	}
-	denied := "'" + DenialReasonFilterStateKey + "' in filter_state || 'io.kruise.egress_denial_reason' in filter_state"
+	denied := "'" + DenialReasonFilterStateKey + "' in filter_state"
 	return buildAccessLogWithBaseFilter(template, filter, &accesslogv3.AccessLogFilter{
 		FilterSpecifier: &accesslogv3.AccessLogFilter_OrFilter{
 			OrFilter: &accesslogv3.OrFilter{
