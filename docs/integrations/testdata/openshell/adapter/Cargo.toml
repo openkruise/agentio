@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "openshell-agentio-callout"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+openshell-core = { path = "../core/crates/openshell-core", features = ["oauth", "otel"] }
+openshell-policy-runtime-interface = { path = "../core/crates/openshell-policy-runtime-interface" }
+openshell-supervisor-network = { path = "../core/crates/openshell-supervisor-network" }
+axum = "0.8"
+miette = { version = "7", features = ["fancy"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.53.3", features = ["full"] }
+
+[profile.dev]
+debug = 0
