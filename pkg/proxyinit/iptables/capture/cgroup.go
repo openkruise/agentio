@@ -61,10 +61,36 @@ func (cfg *IptablesConfigurator) applyCgroupFilter(filter config.CgroupFilter, r
 			b.AppendRule(directDNSChain, "raw", "-p", "udp", "--dport", "53", "-j", "CT", "--zone", "1")
 		} else {
 			for _, server := range cfg.cfg.DNSServersV4 {
-				b.AppendRuleV4(directDNSChain, "raw", "-p", "udp", "--dport", "53", "-d", server+"/32", "-j", "CT", "--zone", "1")
+				b.AppendRuleV4(
+					directDNSChain,
+					"raw",
+					"-p",
+					"udp",
+					"--dport",
+					"53",
+					"-d",
+					server+"/32",
+					"-j",
+					"CT",
+					"--zone",
+					"1",
+				)
 			}
 			for _, server := range cfg.cfg.DNSServersV6 {
-				b.AppendRuleV6(directDNSChain, "raw", "-p", "udp", "--dport", "53", "-d", server+"/128", "-j", "CT", "--zone", "1")
+				b.AppendRuleV6(
+					directDNSChain,
+					"raw",
+					"-p",
+					"udp",
+					"--dport",
+					"53",
+					"-d",
+					server+"/128",
+					"-j",
+					"CT",
+					"--zone",
+					"1",
+				)
 			}
 		}
 		b.AppendRule(

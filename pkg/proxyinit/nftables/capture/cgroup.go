@@ -65,10 +65,24 @@ func (cfg *NftablesConfigurator) applyCgroupFilter(filter config.CgroupFilter, r
 			b.AppendRule(directDNSChain, table, "udp dport 53", constants.Counter, "ct zone set 1")
 		} else {
 			for _, server := range cfg.cfg.DNSServersV4 {
-				b.AppendRule(directDNSChain, table, "udp dport 53 ip daddr", server+"/32", constants.Counter, "ct zone set 1")
+				b.AppendRule(
+					directDNSChain,
+					table,
+					"udp dport 53 ip daddr",
+					server+"/32",
+					constants.Counter,
+					"ct zone set 1",
+				)
 			}
 			for _, server := range cfg.cfg.DNSServersV6 {
-				b.AppendV6RuleIfSupported(directDNSChain, table, "udp dport 53 ip6 daddr", server+"/128", constants.Counter, "ct zone set 1")
+				b.AppendV6RuleIfSupported(
+					directDNSChain,
+					table,
+					"udp dport 53 ip6 daddr",
+					server+"/128",
+					constants.Counter,
+					"ct zone set 1",
+				)
 			}
 		}
 		b.AppendRule(

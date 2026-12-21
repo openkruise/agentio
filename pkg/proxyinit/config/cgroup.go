@@ -29,7 +29,8 @@ type CgroupSelector struct {
 
 // CgroupFilter selects local sockets before applying the normal traffic policy.
 type CgroupFilter struct {
-	Include, Exclude []CgroupSelector
+	Include []CgroupSelector
+	Exclude []CgroupSelector
 }
 
 var cgroupPathComponent = regexp.MustCompile(`^[a-zA-Z0-9._@:+-]+$`)

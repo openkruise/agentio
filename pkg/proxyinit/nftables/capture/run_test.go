@@ -339,7 +339,11 @@ func TestOutboundCgroupDispatch(t *testing.T) {
 	if rules := mock.Dump(tx); strings.Contains(rules, "skuid") || strings.Contains(rules, "skgid") {
 		t.Fatalf("proxy owners must not be exempted in cgroup mode:\n%s", rules)
 	}
-	for _, tc := range []struct{ table, chain, bypass string }{
+	for _, tc := range []struct {
+		table  string
+		chain  string
+		bypass string
+	}{
 		{constants.AgentioProxyNatTable, constants.AgentioOutputChain, "return"},
 		{constants.AgentioProxyNatTable, constants.AgentioOutputDNSChain, "return"},
 		{constants.AgentioProxyFilterTable, constants.AgentioOutputChain, "return"},

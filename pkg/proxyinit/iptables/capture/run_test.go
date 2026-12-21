@@ -433,8 +433,13 @@ func (ext *savedCgroupRules) Run(
 
 func TestReconcileCgroups(t *testing.T) {
 	for _, tc := range []struct {
-		name, before, after                        string
-		reconcile, cleanup, wantError, wantRestore bool
+		name        string
+		before      string
+		after       string
+		reconcile   bool
+		cleanup     bool
+		wantError   bool
+		wantRestore bool
 	}{
 		{"equivalent IDs", "classid:1,2", "classid:1,0x1", true, false, false, true},
 		{"unchanged IDs", "classid:1,2", "classid:1,2", true, false, false, false},

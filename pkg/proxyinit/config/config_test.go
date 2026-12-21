@@ -176,9 +176,10 @@ func TestSeparateV4V6(t *testing.T) {
 
 func TestOutboundCgroupSelection(t *testing.T) {
 	for _, tc := range []struct {
-		name             string
-		include, exclude string
-		want             [3]bool // classids 1, 2, and unmatched
+		name    string
+		include string
+		exclude string
+		want    [3]bool // classids 1, 2, and unmatched
 	}{
 		{"default", "", "", [3]bool{true, true, true}},
 		{"include", "classid:1", "", [3]bool{true, false, false}},
@@ -211,8 +212,9 @@ func TestOutboundCgroupSelection(t *testing.T) {
 
 func TestOutboundCgroupLists(t *testing.T) {
 	for _, tc := range []struct {
-		include, exclude string
-		want             CgroupFilter
+		include string
+		exclude string
+		want    CgroupFilter
 	}{
 		{"classid:2,0x1,2,1", "classid:1,0x1", CgroupFilter{
 			Include: []CgroupSelector{{ClassID: 2}, {ClassID: 1}},

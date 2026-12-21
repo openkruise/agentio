@@ -457,7 +457,10 @@ func TestStateFromRestoreFormat(t *testing.T) {
 }
 
 func TestCleanupFromStateReleasesCgroupDispatchTargets(t *testing.T) {
-	state := map[string]struct{ Chains, Rules []string }{
+	state := map[string]struct {
+		Chains []string
+		Rules  []string
+	}{
 		"nat": {
 			Chains: []string{"AGENTIO_OUTPUT_CAPTURE", "AGENTIO_OUTPUT"},
 			Rules: []string{
