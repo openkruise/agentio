@@ -8,6 +8,8 @@ on:
       - master
     paths:
       - "test/e2e/**"
+      - "test/fixtures/echo/**"
+      - "bin/start_e2e_cluster.sh"
       - "Makefile"
       - "go.mod"
       - "go.sum"
@@ -17,6 +19,8 @@ on:
       - master
     paths:
       - "test/e2e/**"
+      - "test/fixtures/echo/**"
+      - "bin/start_e2e_cluster.sh"
       - "Makefile"
       - "go.mod"
       - "go.sum"
@@ -33,6 +37,10 @@ jobs:
   framework-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      E2E_CLUSTER_NAME: agentio-framework-e2e
+      E2E_REGISTRY_NAME: agentio-framework-e2e-registry
+      E2E_CLUSTER_REUSE: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,6 +62,10 @@ jobs:
         run: |
           go install sigs.k8s.io/kind@v0.24.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Build echo fixture
+        run: docker build --file test/fixtures/echo/Dockerfile --tag "agentio-e2e.local/echo:${GITHUB_SHA}" .
+      - name: Start isolated KinD cluster with echo
+        run: bash bin/start_e2e_cluster.sh
       - name: Run Agentio E2E framework smoke test
         env:
           E2E_ARTIFACTS_DIR: ${{ runner.temp }}/agentio-e2e-framework-artifacts
@@ -67,3 +79,9 @@ jobs:
           path: ${{ runner.temp }}/agentio-e2e-framework-artifacts
           if-no-files-found: warn
           retention-days: 7
+      - name: Delete isolated KinD cluster
+        if: always()
+        run: kind delete cluster --name "$E2E_CLUSTER_NAME"
+      - name: Delete local image registry
+        if: always()
+        run: docker rm --force "$E2E_REGISTRY_NAME"
