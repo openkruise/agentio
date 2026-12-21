@@ -684,7 +684,8 @@ func TestDinDAnnotation(t *testing.T) {
 	}{
 		{"absent", nil, "", false},
 		{"disabled", map[string]string{
-			prefix + "dind": "false", prefix + "reroute-virtual-interfaces": "tap0",
+			prefix + "dind":                       "false",
+			prefix + "reroute-virtual-interfaces": "tap0",
 		}, "tap0", false},
 		{"defaults", map[string]string{prefix + "dind": "true"}, "docker0,br-*", true},
 		{"custom", map[string]string{
@@ -722,7 +723,12 @@ func TestDinDAnnotation(t *testing.T) {
 
 func TestDinDAnnotationConflicts(t *testing.T) {
 	const prefix = "traffic.sidecar.agentio.kruise.io/"
-	for _, tt := range []struct{ name, key, value, reason string }{
+	for _, tt := range []struct {
+		name   string
+		key    string
+		value  string
+		reason string
+	}{
 		{"invalid", prefix + "dind", "invalid", "dind"},
 		{"iptables", prefix + "native-nftables", "false", "native-nftables"},
 		{"disabled capture", interceptionModeAnnotation, "NONE", "REDIRECT"},
