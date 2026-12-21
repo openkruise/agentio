@@ -115,9 +115,11 @@ Use `bypass: true` instead of `block` only when the request must skip all remain
 
 ## Order profiles and rules deliberately
 
-EPE evaluates lower profile priorities first, then creation time, name, and namespace. It evaluates matching rules in their manifest order, and does not stop at the first broad match. A terminal action stops all later EPE work. Set an explicit `priority` when multiple profiles can select the same workload, especially when a `GlobalSecurityProfile` and a namespaced profile overlap.
+Set an explicit `priority` when multiple profiles can select the same workload, especially when a `GlobalSecurityProfile` and a namespaced profile overlap. EPE evaluates lower numbers first and uses creation time, name, and namespace to break ties.
 
-Keep terminal actions in separate rules when you need a transformation to run before a later policy decision.
+For HTTP requests, EPE runs each profile's matching HTTP rules in manifest order. A broad match alone does not stop evaluation. Unless a terminal HTTP action ends evaluation, EPE checks that profile's TCP rules next. A matching TCP `Allow` or `Deny` skips all later profiles, including their HTTP rules.
+
+If a request needs a header change before a TCP `Allow`, put the header rule in the same profile or one with a lower priority number. Keep terminal HTTP actions in separate, later rules. See [profile precedence](../reference/security-profile.md#scope-selection-and-precedence) for an example.
 
 ## Verify the profile
 
