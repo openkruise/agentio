@@ -115,7 +115,7 @@ type typeState struct {
 	names             map[string]*subscription
 	pending           map[string]struct{}
 	sharedAliases     map[string]map[string]struct{}
-	removed           map[string]bool
+	removed           map[string]uint64 // Epoch of each retained negative lookup.
 	aliases           map[string]string
 	resourceAliases   map[string][]string
 	rejectedInterests map[string][]string
@@ -162,7 +162,7 @@ func New(conn grpc.ClientConnInterface, cfg Config) (*Client, error) {
 			names:           map[string]*subscription{},
 			pending:         map[string]struct{}{},
 			sharedAliases:   map[string]map[string]struct{}{},
-			removed:         map[string]bool{},
+			removed:         map[string]uint64{},
 			aliases:         map[string]string{},
 			resourceAliases: map[string][]string{},
 			resources:       map[string]*Resource{},
@@ -298,6 +298,11 @@ func (c *Client) expireGraceLocked(st *typeState) {
 		if value.epoch != st.epoch {
 			st.removeResource(name)
 			st.changed(name, nil)
+		}
+	}
+	for name, epoch := range st.removed {
+		if epoch != st.epoch {
+			delete(st.removed, name)
 		}
 	}
 	c.notifyLocked()
@@ -455,7 +460,13 @@ func (c *Client) apply(r *discovery.DeltaDiscoveryResponse) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var removedAliases []string
+	// Only subscribers need to be notified after all alias changes are applied.
+	touched := make(map[string]struct{})
+	touch := func(alias string) {
+		if st.names[alias] != nil {
+			touched[alias] = struct{}{}
+		}
+	}
 	c.expireGraceLocked(st)
 	if !st.synced && st.watch.ReconnectGrace == 0 {
 		// This stream does not resume resource versions. Replace retained data
@@ -465,7 +476,7 @@ func (c *Client) apply(r *discovery.DeltaDiscoveryResponse) error {
 		for _, name := range r.RemovedResources {
 			for _, alias := range st.resourceAliases[name] {
 				if st.aliases[alias] == name {
-					removedAliases = append(removedAliases, alias)
+					touch(alias)
 				}
 			}
 		}
@@ -476,20 +487,16 @@ func (c *Client) apply(r *discovery.DeltaDiscoveryResponse) error {
 				st.changed(name, nil)
 			}
 		}
-		st.removed = map[string]bool{}
+		st.removed = map[string]uint64{}
 		st.aliases = map[string]string{}
 		st.sharedAliases = map[string]map[string]struct{}{}
 		st.resourceAliases = map[string][]string{}
 	}
 	// Update only aliases touched by this delta. Shared host-network aliases
 	// retain their owners so deleting one resource can make an alias unique again.
-	touched := make(map[string]struct{}, len(removedAliases))
-	for _, alias := range removedAliases {
-		touched[alias] = struct{}{}
-	}
 	for i, res := range r.Resources {
 		for _, alias := range st.resourceAliases[res.Name] {
-			touched[alias] = struct{}{}
+			touch(alias)
 		}
 		st.removeResource(res.Name)
 		// Interests can change while decoding. A newly acquired interest in
@@ -510,8 +517,8 @@ func (c *Client) apply(r *discovery.DeltaDiscoveryResponse) error {
 		for _, alias := range res.Aliases {
 			if sub := st.names[alias]; sub != nil {
 				st.releaseRejections(alias, sub)
+				touched[alias] = struct{}{}
 			}
-			touched[alias] = struct{}{}
 			delete(st.removed, alias)
 		}
 		delete(st.removed, res.Name)
@@ -520,8 +527,9 @@ func (c *Client) apply(r *discovery.DeltaDiscoveryResponse) error {
 		}
 	}
 	for _, name := range r.RemovedResources {
+		st.forgetRetainedAlias(name)
 		for _, alias := range st.resourceAliases[name] {
-			touched[alias] = struct{}{}
+			touch(alias)
 		}
 		st.removeResource(name)
 		st.changed(name, nil)
@@ -543,7 +551,7 @@ func (c *Client) apply(r *discovery.DeltaDiscoveryResponse) error {
 }
 
 func validateResponse(r *discovery.DeltaDiscoveryResponse, watch Watch) error {
-	seen := map[string]bool{}
+	seen := make(map[string]bool, len(r.Resources)+len(r.RemovedResources))
 	for _, res := range r.Resources {
 		if res == nil || res.Name == "" || res.Resource == nil || res.Resource.TypeUrl != r.TypeUrl || res.Ttl != nil {
 			return errors.New("invalid resource or unsupported TTL")

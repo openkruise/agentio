@@ -193,6 +193,109 @@ func TestReconnectGraceDeletionNeverFallsBack(t *testing.T) {
 	)
 }
 
+func TestReconnectGraceExpiresUnrefreshedMisses(t *testing.T) {
+	withSubscriptionClient(t, Watch{TypeURL: testType, ReconnectGrace: 5 * time.Second}, func(t *testing.T, c *Client) {
+		old := acquire(t, c, "old")
+		fresh := acquire(t, c, "fresh")
+		defer old.Release()
+		defer fresh.Release()
+		removeNames(t, c, "old", "fresh")
+		c.reset()
+		removeNames(t, c, "fresh")
+		if _, err := old.Demand(t.Context()); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("missing resource during grace: %v", err)
+		}
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		if _, err := fresh.Demand(t.Context()); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("lost refreshed removal: %v", err)
+		}
+		done := beginDemand(t.Context(), c, "old")
+		select {
+		case err := <-done:
+			t.Fatalf("served an expired removal: %v", err)
+		default:
+		}
+		publishString(t, c, "old", "created")
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestReconnectGraceRefreshesAlias(t *testing.T) {
+	watch := Watch{TypeURL: testType, ReconnectGrace: 5 * time.Second}
+	for _, update := range []string{"deleted", "reassigned"} {
+		t.Run(update, func(t *testing.T) {
+			withSubscriptionClient(t, watch, func(t *testing.T, c *Client) {
+				alias := acquire(t, c, "ns/pod")
+				other := acquire(t, c, "other")
+				defer alias.Release()
+				publishString(t, c, "old-uid", "old", "ns/pod", "other")
+				c.reset()
+				if _, err := alias.Demand(t.Context()); err != nil {
+					t.Fatalf("missing retained alias: %v", err)
+				}
+				if update == "deleted" {
+					removeNames(t, c, "ns/pod")
+					if _, err := alias.Demand(t.Context()); !errors.Is(err, ErrNotFound) {
+						t.Fatalf("explicit removal returned stale alias: %v", err)
+					}
+				} else {
+					publishString(t, c, "new-uid", "new", "ns/pod")
+					got, err := alias.Demand(t.Context())
+					if err != nil || got != c.types[testType].resources["new-uid"] {
+						t.Fatalf("reassigned alias: %v %v", got, err)
+					}
+					publishString(t, c, "another-uid", "another", "ns/pod")
+					if _, err := alias.Demand(t.Context()); err == nil {
+						t.Fatal("two current owners must remain ambiguous")
+					}
+				}
+				if got, err := other.Demand(t.Context()); err != nil || got != c.types[testType].resources["old-uid"] {
+					t.Fatalf("lost unrelated alias during grace: %v %v", got, err)
+				}
+				other.Release()
+				if c.types[testType].resources["old-uid"] != nil {
+					t.Fatal("stale alias retained its old owner after last release")
+				}
+			})
+		})
+	}
+}
+
+func TestReconnectGraceReplacesSharedAliasOwners(t *testing.T) {
+	withSubscriptionClient(t, Watch{TypeURL: testType, ReconnectGrace: 5 * time.Second}, func(t *testing.T, c *Client) {
+		alias := acquire(t, c, "shared")
+		defer alias.Release()
+		retained := acquire(t, c, "retained")
+		defer retained.Release()
+		publishString(t, c, "orphan", "old", "shared")
+		publishString(t, c, "retained", "old", "shared")
+		c.reset()
+		publishString(t, c, "replacement", "new", "shared")
+		resources := c.types[testType].resources
+		if got, err := alias.Demand(t.Context()); err != nil || got != resources["replacement"] {
+			t.Fatalf("reassigned alias: %v %v", got, err)
+		}
+		if resources["orphan"] != nil || resources["retained"] == nil {
+			t.Fatal("only the directly subscribed owner should remain in grace")
+		}
+
+		// Current owners can arrive in separate deltas before grace expires.
+		publishString(t, c, "retained", "new", "shared")
+		publishString(t, c, "another", "new", "shared")
+		if got := len(c.types[testType].sharedAliases["shared"]); got != 3 {
+			t.Fatalf("shared owners across deltas = %d, want 3", got)
+		}
+		c.reset()
+		publishString(t, c, "retained", "latest", "shared")
+		if got, err := alias.Demand(t.Context()); err != nil || got != resources["retained"] {
+			t.Fatalf("alias after second reconnect: %v %v", got, err)
+		}
+	})
+}
+
 func TestReconnectGracePreservesPendingWaiters(t *testing.T) {
 	withSubscriptionClient(t, Watch{TypeURL: testType, ReconnectGrace: 5 * time.Second}, func(t *testing.T, c *Client) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)

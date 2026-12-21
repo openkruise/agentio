@@ -191,6 +191,7 @@ func (st *typeState) releaseResource(name string) {
 func (st *typeState) addResourceAliases(name string, aliases []string) {
 	st.resourceAliases[name] = append([]string(nil), aliases...)
 	for _, alias := range aliases {
+		st.forgetRetainedAlias(alias)
 		owner, found := st.aliases[alias]
 		switch {
 		case !found:
@@ -209,16 +210,54 @@ func (st *typeState) removeResource(name string) {
 	delete(st.resources, name)
 	delete(st.resourceAliases, name)
 	for _, alias := range aliases {
-		if owners := st.sharedAliases[alias]; owners != nil {
-			delete(owners, name)
-			if len(owners) == 1 {
-				for owner := range owners {
-					st.aliases[alias] = owner
-				}
-				delete(st.sharedAliases, alias)
+		st.removeAlias(name, alias)
+	}
+}
+
+func (st *typeState) removeAlias(name, alias string) {
+	if owners := st.sharedAliases[alias]; owners != nil {
+		delete(owners, name)
+		if len(owners) == 1 {
+			for owner := range owners {
+				st.aliases[alias] = owner
 			}
-		} else if st.aliases[alias] == name {
-			delete(st.aliases, alias)
+			delete(st.sharedAliases, alias)
+		}
+	} else if st.aliases[alias] == name {
+		delete(st.aliases, alias)
+	}
+}
+
+// A new stream may answer an alias demand with a different owner or remove
+// the alias by name. Only owners confirmed on this stream can still share it.
+func (st *typeState) forgetRetainedAlias(alias string) {
+	if st.graceUntil.IsZero() {
+		return
+	}
+	owner, found := st.aliases[alias]
+	if !found {
+		return
+	}
+	forget := func(name string) bool {
+		if st.resources[name].epoch == st.epoch {
+			return false
+		}
+		st.removeAlias(name, alias)
+		st.resourceAliases[name] = slices.DeleteFunc(st.resourceAliases[name], func(a string) bool {
+			return a == alias
+		})
+		st.releaseResource(name)
+		return true
+	}
+	if owner != "" {
+		forget(owner)
+		return
+	}
+	// The first new owner detaches all retained owners under the client lock.
+	// Seeing one current owner means the whole set is current, even across deltas.
+	for name := range st.sharedAliases[alias] {
+		if !forget(name) {
+			return
 		}
 	}
 }
@@ -292,7 +331,7 @@ func (c *Client) deletedSubscription(st *typeState, name string) {
 	st.releaseRejections(name, sub)
 	sub.notify()
 	if st.watch.OnDelete == nil || st.watch.OnDelete(name) == KeepSubscription {
-		st.removed[name] = true
+		st.removed[name] = st.epoch
 		return
 	}
 	sub.err = ErrNotFound
@@ -356,7 +395,7 @@ func (c *Client) waitLocked(
 				c.mu.Unlock()
 				return result, nil
 			}
-			if st.removed[name] {
+			if _, removed := st.removed[name]; removed {
 				c.mu.Unlock()
 				return nil, ErrNotFound
 			}
