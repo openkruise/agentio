@@ -2521,46 +2521,11 @@
                             }
                           },
                           "terminate": {
-                            "matcher": {
-                              "matcherTree": {
-                                "input": {
-                                  "name": "sni",
-                                  "typedConfig": {
-                                    "@type": "type.googleapis.com/envoy.extensions.matching.common_inputs.network.v3.ServerNameInput"
-                                  }
-                                },
-                                "customMatch": {
-                                  "name": "sni",
-                                  "typedConfig": {
-                                    "@type": "type.googleapis.com/xds.type.matcher.v3.ServerNameMatcher",
-                                    "domainMatchers": [
-                                      {
-                                        "domains": [
-                                          "legacy.example.com",
-                                          "legacy.example.com."
-                                        ],
-                                        "onMatch": {
-                                          "action": {
-                                            "name": "forward-tls",
-                                            "typedConfig": {
-                                              "@type": "type.googleapis.com/google.protobuf.StringValue",
-                                              "value": "forward-tls"
-                                            }
-                                          }
-                                        }
-                                      }
-                                    ]
-                                  }
-                                }
-                              },
-                              "onNoMatch": {
-                                "action": {
-                                  "name": "tls-terminate",
-                                  "typedConfig": {
-                                    "@type": "type.googleapis.com/google.protobuf.StringValue",
-                                    "value": "tls-terminate"
-                                  }
-                                }
+                            "action": {
+                              "name": "tls-terminate",
+                              "typedConfig": {
+                                "@type": "type.googleapis.com/google.protobuf.StringValue",
+                                "value": "tls-terminate"
                               }
                             }
                           }
@@ -2671,6 +2636,9 @@
                 "filter_config": {
                   "@type": "type.googleapis.com/google.protobuf.Struct",
                   "value": {
+                    "exclude_hosts": [
+                      "legacy.example.com"
+                    ],
                     "policy_enabled": true
                   }
                 },

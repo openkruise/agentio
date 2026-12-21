@@ -19,7 +19,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	xdscorev3 "github.com/cncf/xds/go/xds/core/v3"
 	xdsmatcherv3 "github.com/cncf/xds/go/xds/type/matcher/v3"
@@ -291,9 +290,7 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 			Filters: b.sniForwardFilters(config, nil),
 		})
 	}
-	if features.EnableSNITrafficPolicy {
-		internalChains = append(internalChains, b.buildTLSTerminateChain(tcpSettings))
-	} else if tlsTermination := config.gateway.GetTlsTermination(); tlsTermination != nil {
+	if features.EnableSNITrafficPolicy || config.gateway.GetTlsTermination() != nil {
 		internalChains = append(internalChains, b.buildTLSTerminateChain(tcpSettings))
 	}
 	if features.EnableSNITrafficPolicy || !b.legacyGateway {
@@ -315,7 +312,7 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 	if !b.legacyGateway {
 		mainInternal.ListenerFilters = append(
 			append([]*listenerv3.ListenerFilter{}, inspectorsHTTPFirst...),
-			b.sniPolicyListenerFilter(),
+			b.sniPolicyListenerFilter(config.gateway.GetTlsTermination()),
 		)
 	}
 	tcpForwardFilters := []*listenerv3.Filter{tcpTLSIdentityFilter}
@@ -1345,33 +1342,9 @@ func (b *resourceBuilder) applicationTCPFilters(
 // Native exclusions only disable termination; they cannot override policy denial.
 // Legacy proxies retain gateway exclusions and their policy-runtime fallback.
 func (b *resourceBuilder) sniTrafficPolicyMatcher(excludeHosts []string, passthrough string) *xdsmatcherv3.Matcher {
-	fallback := b.toChain(sniDenyChain)
-	if b.legacyGateway {
-		fallback = toMatcher(b.legacySNIPolicyMatcher(passthrough))
-	}
-	policy := b.tlsActionMatcher(fallback, passthrough)
+	policy := b.tlsActionMatcher(toMatcher(b.legacySNIPolicyMatcher(passthrough)), passthrough, true)
 	if len(excludeHosts) == 0 {
 		return policy
-	}
-	if !b.legacyGateway {
-		// Keep Rust's case-insensitive, optional trailing-dot matching semantics.
-		domains := make([]string, 0, len(excludeHosts)*2)
-		seen := make(map[string]bool)
-		for _, host := range excludeHosts {
-			host = strings.TrimSuffix(host, ".")
-			// Leave malformed text intact so protobuf encoding still rejects it.
-			if utf8.ValidString(host) {
-				host = strings.ToLower(host)
-			}
-			if !seen[host] {
-				seen[host] = true
-				domains = append(domains, host)
-				if host != "*" {
-					domains = append(domains, host+".")
-				}
-			}
-		}
-		excludeHosts = domains
 	}
 	domains := &xdsmatcherv3.ServerNameMatcher{DomainMatchers: []*xdsmatcherv3.ServerNameMatcher_DomainMatcher{{
 		Domains: excludeHosts,
@@ -1385,11 +1358,6 @@ func (b *resourceBuilder) sniTrafficPolicyMatcher(excludeHosts []string, passthr
 			},
 		}},
 		OnNoMatch: toMatcher(policy),
-	}
-	if !b.legacyGateway {
-		exclusions.OnNoMatch = b.toChain(tlsTerminateChain)
-		policy.GetMatcherTree().GetExactMatchMap().Map["terminate"] = toMatcher(exclusions)
-		return policy
 	}
 	return exclusions
 }
@@ -1458,11 +1426,14 @@ func (b *resourceBuilder) applicationMatcher() *xdsmatcherv3.Matcher {
 func (b *resourceBuilder) tlsActionMatcher(
 	gatewayDecision *xdsmatcherv3.Matcher_OnMatch,
 	passthrough string,
+	canTerminate bool,
 ) *xdsmatcherv3.Matcher {
 	values := map[string]*xdsmatcherv3.Matcher_OnMatch{
-		"terminate":   b.toChain(tlsTerminateChain),
 		"passthrough": b.toChain(passthrough),
 		"deny":        b.toChain(sniDenyChain),
+	}
+	if canTerminate {
+		values["terminate"] = b.toChain(tlsTerminateChain)
 	}
 	if !b.legacyGateway {
 		values["fallthrough"] = b.toChain(forwardTCPChain)

@@ -548,7 +548,7 @@ func startTLSEnvoy(t *testing.T, binary string, certificate pki.IssuedCertificat
 					ListenerFilters: []*listener.ListenerFilter{
 						originalDstFilter,
 						tlsInspectorFilter,
-						b.sniPolicyListenerFilter(),
+						b.sniPolicyListenerFilter(nil),
 					},
 					FilterChains: []*listener.FilterChain{
 						chain,
@@ -556,7 +556,7 @@ func startTLSEnvoy(t *testing.T, binary string, certificate pki.IssuedCertificat
 					},
 					FilterChainMatcher: exactMatcher(
 						typedExtension("tls-action", b.pack(&matchinginput.FilterStateInput{Key: tlsActionKey})),
-						map[string]*xdsmatcher.Matcher_OnMatch{"fallthrough": b.toChain(chain.Name)}, nil),
+						map[string]*xdsmatcher.Matcher_OnMatch{"passthrough": b.toChain(chain.Name)}, nil),
 				},
 				{
 					Name:    "outer",

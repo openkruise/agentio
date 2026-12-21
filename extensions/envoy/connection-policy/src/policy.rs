@@ -33,6 +33,79 @@ impl Action {
     }
 }
 
+/// Compiled once per listener. Envoy gives exact names priority, then the
+/// longest suffix wildcard, then the longest prefix wildcard, then "*".
+#[derive(Default)]
+pub struct GatewayHosts {
+    exact: std::collections::HashMap<String, Action>,
+    suffixes: Vec<(String, Action)>,
+    prefixes: Vec<(String, Action)>,
+    wildcard: Option<Action>,
+    pub dynamic: bool,
+}
+
+impl GatewayHosts {
+    pub fn new(include: Vec<String>, exclude: Vec<String>, dynamic: bool) -> Self {
+        let mut hosts = Self {
+            dynamic,
+            ..Self::default()
+        };
+        // Equal patterns always go to the exclusion. Dynamic mode only checks
+        // exclusions after a policy has already selected termination.
+        for (names, action) in [(exclude, Action::Passthrough), (include, Action::Terminate)] {
+            if dynamic && action == Action::Terminate {
+                continue;
+            }
+            for mut name in names {
+                name.make_ascii_lowercase();
+                if dynamic && name.ends_with('.') {
+                    name.pop();
+                }
+                if name == "*" {
+                    hosts.wildcard.get_or_insert(action);
+                } else if let Some(suffix) = name.strip_prefix('*') {
+                    hosts.suffixes.push((suffix.to_owned(), action));
+                } else if let Some(prefix) = name.strip_suffix('*') {
+                    hosts.prefixes.push((prefix.to_owned(), action));
+                } else {
+                    hosts.exact.entry(name).or_insert(action);
+                }
+            }
+        }
+        for patterns in [&mut hosts.suffixes, &mut hosts.prefixes] {
+            patterns.sort_by_key(|(pattern, _)| std::cmp::Reverse(pattern.len()));
+        }
+        hosts
+    }
+
+    pub fn select(&self, name: &str) -> Action {
+        let name = if self.dynamic {
+            name.strip_suffix('.').unwrap_or(name)
+        } else {
+            name
+        };
+        let name = name.to_ascii_lowercase();
+        if let Some(action) = self.exact.get(&name) {
+            return *action;
+        }
+        for (suffix, action) in &self.suffixes {
+            if name.len() > suffix.len() && name.ends_with(suffix) {
+                return *action;
+            }
+        }
+        for (prefix, action) in &self.prefixes {
+            if name.len() > prefix.len() && name.starts_with(prefix) {
+                return *action;
+            }
+        }
+        self.wildcard.unwrap_or(if self.dynamic {
+            Action::Terminate
+        } else {
+            Action::Passthrough
+        })
+    }
+}
+
 /// Porter's `sniPolicy` projection of `agentio.security.SniPolicy`, in rule order.
 #[derive(Debug, Default)]
 pub struct Policy {
