@@ -30,6 +30,29 @@ import (
 	xdsstore "github.com/openkruise/agentio/pkg/xds/store"
 )
 
+func BenchmarkDeltaPushUnrelatedNamedWorkload(b *testing.B) {
+	resource := addressResource(b, "unrelated", "payload")
+	server := newTestServer(b, gatewayScope(), []model.Resource{resource}, nil)
+	update := updateFromChanges(b, []model.ResourceChange{{Key: resource.Key, New: &resource}})
+	stream := discardDeltaStream{ctx: b.Context()}
+	watch := &watchState{started: true, names: sets.New[string](), sent: map[string]string{}}
+	for i := range 10_000 {
+		name := fmt.Sprintf("workload-%06d", i)
+		watch.names.Insert(name)
+		watch.sent[name] = "v1"
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		err := server.server.sendIncremental(stream, server.scope, log, model.WorkloadType, watch, update)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+	if watch.nonceSent != "" {
+		b.Fatal("unrelated change generated a response")
+	}
+}
+
 func BenchmarkDeltaPushScan(b *testing.B) {
 	const resourceCount = 100_000
 	value := &anypb.Any{TypeUrl: model.AddressType, Value: []byte("address")}

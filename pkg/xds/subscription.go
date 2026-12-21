@@ -54,10 +54,12 @@ type watchState struct {
 	pendingResponse *discoveryv3.DeltaDiscoveryResponse
 	pendingAcks     map[string]string
 	recovering      bool
-	// denied tracks refused names so each refusal is logged once per stream.
+	// Log and count consecutive denials once per subscription until success or unsubscribe.
 	denied sets.Set[string]
 	// pending contains initial demands deferred until publication or source removal.
 	pending sets.Set[string]
+	// Immutable across generation passes until the subscription changes.
+	nameSnapshot []string
 }
 
 type sentResponse struct {
@@ -192,6 +194,7 @@ func applySubscription(watch *watchState, request *discoveryv3.DeltaDiscoveryReq
 		}
 		watch.names.Delete(name)
 		watch.pending.Delete(name)
+		watch.denied.Delete(name)
 		// Unsubscribing is not a deletion; a late removal could fail a new demand.
 		delete(watch.sent, name)
 		watch.indexPendingResponse()
@@ -199,6 +202,9 @@ func applySubscription(watch *watchState, request *discoveryv3.DeltaDiscoveryReq
 	}
 	if len(watch.pendingAcks) == 0 {
 		watch.recovering = false
+	}
+	if changed {
+		watch.nameSnapshot = nil
 	}
 	return changed
 }
@@ -220,11 +226,17 @@ type SubscriptionView struct {
 	sent     map[string]string
 }
 
+func (watch *watchState) subscriptionNames() []string {
+	if watch.nameSnapshot == nil {
+		watch.nameSnapshot = sortedNames(watch.names)
+	}
+	return watch.nameSnapshot
+}
+
 func newSubscriptionView(watch *watchState) SubscriptionView {
-	names := sortedNames(watch.names)
 	sent := make(map[string]string, len(watch.sent))
 	maps.Copy(sent, watch.sent)
-	return SubscriptionView{wildcard: watch.wildcard, names: names, sent: sent}
+	return SubscriptionView{wildcard: watch.wildcard, names: watch.subscriptionNames(), sent: sent}
 }
 
 // demandSubscriptionView reconciles only explicitly requested resources,
@@ -348,7 +360,7 @@ func demandReconciliationView(snapshot model.ResourceSet, typeURL string, scope 
 // identities. Subscription names still describe the complete selection, so
 // aliases and dependency expansion cannot accidentally withdraw another match.
 func newIncrementalSubscriptionView(watch *watchState, typeURL string, update xdsstore.Update) SubscriptionView {
-	view := SubscriptionView{wildcard: watch.wildcard, names: sortedNames(watch.names), sent: make(map[string]string)}
+	view := SubscriptionView{wildcard: watch.wildcard, names: watch.subscriptionNames(), sent: make(map[string]string)}
 	for _, candidate := range update.Candidates(typeURL) {
 		for _, identity := range candidate.Identities {
 			if version, found := watch.sent[identity.Name]; found {

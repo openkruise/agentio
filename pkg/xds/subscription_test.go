@@ -17,6 +17,7 @@ package xds
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -26,7 +27,41 @@ import (
 	"istio.io/istio/pkg/util/sets"
 
 	"github.com/openkruise/agentio/pkg/model"
+	xdsstore "github.com/openkruise/agentio/pkg/xds/store"
 )
+
+func TestNamedViewsTrackSubscriptionChanges(t *testing.T) {
+	watch := &watchState{names: sets.New[string](), sent: map[string]string{}}
+	applySubscription(watch, request(model.WorkloadType, "b", "a"))
+	before := newIncrementalSubscriptionView(watch, model.WorkloadType, xdsstore.Update{})
+	replace := request(model.WorkloadType, "c")
+	replace.ResourceNamesUnsubscribe = []string{"a"}
+	applySubscription(watch, replace)
+	after := newSubscriptionView(watch)
+	clearNames := request(model.WorkloadType)
+	clearNames.ResourceNamesUnsubscribe = []string{"b", "c"}
+	applySubscription(watch, clearNames)
+	empty := newIncrementalSubscriptionView(watch, model.WorkloadType, xdsstore.Update{})
+	if !slices.Equal(before.Names(), []string{"a", "b"}) || !slices.Equal(after.Names(), []string{"b", "c"}) ||
+		len(empty.Names()) != 0 || empty.Wildcard() {
+		t.Fatalf("subscription names before=%v after=%v empty=%v", before.Names(), after.Names(), empty.Names())
+	}
+}
+
+func TestSecretUnsubscribeForgetsDenial(t *testing.T) {
+	const expired, active = "expired.example.com", "active.example.com"
+	watch := &watchState{
+		started: true,
+		names:   sets.New(expired, active),
+		denied:  sets.New(expired, active),
+	}
+	unsubscribe := request(model.SecretType)
+	unsubscribe.ResourceNamesUnsubscribe = []string{expired}
+	applySubscription(watch, unsubscribe)
+	if !maps.Equal(watch.denied, sets.New(active)) {
+		t.Fatalf("denials after unsubscribe = %v, want only the active name", watch.denied)
+	}
+}
 
 func TestApplySubscriptionRecognizesExplicitWildcard(t *testing.T) {
 	watch := &watchState{names: sets.New[string](), sent: map[string]string{}}
