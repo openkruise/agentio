@@ -12,7 +12,7 @@ on:
         default: false
         type: boolean
       candidate_image_artifact:
-        description: Optional same-run artifact containing local agentiod, EPE, Porter, gateway, ztunnel, and ext-proc images
+        description: Optional same-run artifact containing local agentiod, EPE, Porter, gateway, proxy-init, ztunnel, ext-proc, and echo images
         required: false
         default: ""
         type: string
@@ -166,16 +166,31 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  build-ext-proc-fixture:
+  build-test-fixtures:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
-      artifact: ${{ steps.fixture.outputs.artifact }}
+      ext_proc_artifact: ${{ steps.fixture.outputs.artifact }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: inputs.candidate_image_artifact == '' && inputs.ext_proc_image == ''
+        if: inputs.candidate_image_artifact == ''
         with:
           persist-credentials: false
+      - name: Build echo fixture
+        if: inputs.candidate_image_artifact == ''
+        run: |
+          docker build --file test/fixtures/echo/Dockerfile \
+            --tag "agentio-e2e.local/echo:${GITHUB_SHA}" .
+          docker save --output "${RUNNER_TEMP}/echo-image.tar" \
+            "agentio-e2e.local/echo:${GITHUB_SHA}"
+      - name: Upload echo fixture
+        if: inputs.candidate_image_artifact == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agentio-${{ env.E2E_SCOPE }}-echo-fixture
+          path: ${{ runner.temp }}/echo-image.tar
+          if-no-files-found: error
+          retention-days: 1
       - name: Build ext-proc fixture
         if: inputs.candidate_image_artifact == '' && inputs.ext_proc_image == ''
         id: fixture
@@ -195,7 +210,7 @@ jobs:
           retention-days: 1
 
   product-e2e:
-    needs: [plan, build-client-trust-fixture, build-ext-proc-fixture]
+    needs: [plan, build-client-trust-fixture, build-test-fixtures]
     name: ${{ inputs.epe_only && 'epe' || matrix.id }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -254,23 +269,32 @@ jobs:
         with:
           name: agentio-clienttrust-fixture
           path: ${{ runner.temp }}/agentio-clienttrust-fixture
-      - name: Start local image registry
-        if: inputs.candidate_image_artifact != '' || needs.build-ext-proc-fixture.outputs.artifact != '' || contains(matrix.fixtures, 'clienttrust')
+      - name: Download local candidate images
+        if: inputs.candidate_image_artifact != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.candidate_image_artifact }}
+          path: ${{ runner.temp }}/agentio-candidate-images
+      - name: Load local candidate images
+        if: inputs.candidate_image_artifact != ''
         run: |
-          docker run -d --restart=always \
-            -p 127.0.0.1:5001:5000 \
-            --name "$E2E_REGISTRY_NAME" \
-            registry:2.8.3
-          kind_config="${RUNNER_TEMP}/agentio-kind-registry.yaml"
-          cat >"$kind_config" <<EOF
-          kind: Cluster
-          apiVersion: kind.x-k8s.io/v1alpha4
-          containerdConfigPatches:
-          - |-
-            [plugins."io.containerd.grpc.v1.cri".registry.mirrors."localhost:5001"]
-              endpoint = ["http://${E2E_REGISTRY_NAME}:5000"]
-          EOF
-          echo "E2E_KIND_CONFIG=$kind_config" >> "$GITHUB_ENV"
+          archive="${RUNNER_TEMP}/agentio-candidate-images/candidate-images.tar"
+          if [[ ! -f "$archive" ]]; then
+            echo "Candidate image artifact does not contain candidate-images.tar" >&2
+            exit 1
+          fi
+          docker load --input "$archive"
+      - name: Download echo fixture
+        if: inputs.candidate_image_artifact == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agentio-${{ env.E2E_SCOPE }}-echo-fixture
+          path: ${{ runner.temp }}/agentio-echo-fixture
+      - name: Load echo fixture
+        if: inputs.candidate_image_artifact == ''
+        run: docker load --input "${RUNNER_TEMP}/agentio-echo-fixture/echo-image.tar"
+      - name: Start isolated KinD cluster with echo
+        run: bash bin/start_e2e_cluster.sh
       - name: Publish client trust fixture to local registry
         if: contains(matrix.fixtures, 'clienttrust')
         run: |
@@ -283,13 +307,13 @@ jobs:
           test -n "$digest_ref"
           echo "AGENTIO_E2E_CLIENT_TRUST_IMAGE=$digest_ref" >> "$GITHUB_ENV"
       - name: Download ext-proc fixture
-        if: needs.build-ext-proc-fixture.outputs.artifact != ''
+        if: needs.build-test-fixtures.outputs.ext_proc_artifact != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.build-ext-proc-fixture.outputs.artifact }}
+          name: ${{ needs.build-test-fixtures.outputs.ext_proc_artifact }}
           path: ${{ runner.temp }}/agentio-ext-proc-fixture
       - name: Publish ext-proc fixture to local registry
-        if: needs.build-ext-proc-fixture.outputs.artifact != ''
+        if: needs.build-test-fixtures.outputs.ext_proc_artifact != ''
         run: |
           docker load --input "${RUNNER_TEMP}/agentio-ext-proc-fixture/ext-proc-image.tar"
           target="localhost:5001/ext-proc:${GITHUB_SHA}"
@@ -299,22 +323,9 @@ jobs:
             grep -m 1 -E '^localhost:5001/ext-proc@sha256:[0-9a-f]{64}$')
           test -n "$digest_ref"
           echo "AGENTIO_E2E_EXT_PROC_IMAGE=$digest_ref" >> "$GITHUB_ENV"
-      - name: Download local candidate images
-        if: inputs.candidate_image_artifact != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ${{ inputs.candidate_image_artifact }}
-          path: ${{ runner.temp }}/agentio-candidate-images
       - name: Publish candidates to a local registry
         if: inputs.candidate_image_artifact != ''
         run: |
-          archive="${RUNNER_TEMP}/agentio-candidate-images/candidate-images.tar"
-          if [[ ! -f "$archive" ]]; then
-            echo "Candidate image artifact does not contain candidate-images.tar" >&2
-            exit 1
-          fi
-          docker load --input "$archive"
-
           for image in agentiod agentio-epe agentio-porter agentio-gateway proxy-init ztunnel ext-proc; do
             source="agentio-e2e.local/${image}:${GITHUB_SHA}"
             target="localhost:5001/${image}:${GITHUB_SHA}"
@@ -352,16 +363,6 @@ jobs:
             exit 1
           fi
           echo "AGENTIO_E2E_CHART_PATH=$chart_path" >> "$GITHUB_ENV"
-      - name: Create isolated KinD cluster
-        run: |
-          args=(create cluster --name "$E2E_CLUSTER_NAME")
-          if [[ -n "${E2E_KIND_CONFIG:-}" ]]; then
-            args+=(--config "$E2E_KIND_CONFIG")
-          fi
-          kind "${args[@]}"
-          if [[ -n "${E2E_KIND_CONFIG:-}" ]]; then
-            docker network connect kind "$E2E_REGISTRY_NAME"
-          fi
       - name: Verify Porter shutdown ordering
         if: ${{ !inputs.epe_only && matrix.id == 'sidecar-auto' && inputs.candidate_image_artifact != '' }}
         run: |
@@ -392,5 +393,5 @@ jobs:
             exit 1
           fi
       - name: Delete local image registry
-        if: always() && (inputs.candidate_image_artifact != '' || needs.build-ext-proc-fixture.outputs.artifact != '' || contains(matrix.fixtures, 'clienttrust'))
+        if: always()
         run: docker rm --force "$E2E_REGISTRY_NAME" || true
