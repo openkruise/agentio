@@ -391,7 +391,27 @@ func (cfg *NftablesConfigurator) Run() (*knftables.Transaction, error) {
 		"return",
 	)
 
-	for _, uid := range config.Split(cfg.cfg.ProxyUID) {
+	cgroups, err := cfg.cfg.OutboundCgroups()
+	if err != nil {
+		return nil, err
+	}
+	proxyUID, proxyGID := cfg.cfg.ProxyUID, cfg.cfg.ProxyGID
+	if cgroups.Enabled() {
+		// Cgroups replace proxy owner matches. Preserve local application traffic
+		// without relying on the proxy UID or GID.
+		proxyUID, proxyGID = "", ""
+		if !ipv4RangesInclude.HasLoopBackIP && !ipv6RangesInclude.HasLoopBackIP {
+			if redirectDNS {
+				cfg.ruleBuilder.AppendRule(constants.AgentioOutputChain, constants.AgentioProxyNatTable,
+					"oifname lo", "tcp dport != 53", constants.Counter, "return")
+			} else {
+				cfg.ruleBuilder.AppendRule(constants.AgentioOutputChain, constants.AgentioProxyNatTable,
+					"oifname lo", constants.Counter, "return")
+			}
+		}
+	}
+
+	for _, uid := range config.Split(proxyUID) {
 		// Redirect app calls back to itself via Envoy when using the service VIP
 		// e.g. appN => Envoy (client) => Envoy (server) => appN.
 		// nolint: lll
@@ -472,7 +492,7 @@ func (cfg *NftablesConfigurator) Run() (*knftables.Transaction, error) {
 			constants.Counter, "return")
 	}
 
-	for _, gid := range config.Split(cfg.cfg.ProxyGID) {
+	for _, gid := range config.Split(proxyGID) {
 		// Redirect app calls back to itself via Envoy when using the service VIP
 		// e.g. appN => Envoy (client) => Envoy (server) => appN.
 		cfg.ruleBuilder.AppendRule(constants.AgentioOutputChain, constants.AgentioProxyNatTable,
@@ -535,7 +555,7 @@ func (cfg *NftablesConfigurator) Run() (*knftables.Transaction, error) {
 
 	if redirectDNS {
 		cfg.SetupDNSRedir(
-			cfg.ruleBuilder, cfg.cfg.ProxyUID, cfg.cfg.ProxyGID,
+			cfg.ruleBuilder, proxyUID, proxyGID,
 			cfg.cfg.DNSServersV4, cfg.cfg.DNSServersV6, captureAllDNS,
 			ownerGroupsFilter, cfg.cfg.RejectNonTCP)
 	}
@@ -567,13 +587,13 @@ func (cfg *NftablesConfigurator) Run() (*knftables.Transaction, error) {
 			constants.Counter,
 			"return",
 		)
-		for _, uid := range config.Split(cfg.cfg.ProxyUID) {
+		for _, uid := range config.Split(proxyUID) {
 			cfg.ruleBuilder.AppendRule(constants.AgentioOutputChain, constants.AgentioProxyFilterTable,
 				"udp dport 53", "meta skuid", uid, constants.Counter, "return")
 			cfg.ruleBuilder.AppendRule(constants.AgentioOutputChain, constants.AgentioProxyFilterTable,
 				"udp sport", constants.AgentioAgentDNSListenerPort, "meta skuid", uid, constants.Counter, "return")
 		}
-		for _, gid := range config.Split(cfg.cfg.ProxyGID) {
+		for _, gid := range config.Split(proxyGID) {
 			cfg.ruleBuilder.AppendRule(constants.AgentioOutputChain, constants.AgentioProxyFilterTable,
 				"udp dport 53", "meta skgid", gid, constants.Counter, "return")
 			cfg.ruleBuilder.AppendRule(constants.AgentioOutputChain, constants.AgentioProxyFilterTable,
@@ -613,6 +633,9 @@ func (cfg *NftablesConfigurator) Run() (*knftables.Transaction, error) {
 	cfg.handleOutboundPortsInclude()
 
 	cfg.handleOutboundIncludeRules(ipv4RangesInclude, ipv6RangesInclude)
+	if cgroups.Enabled() {
+		cfg.applyCgroupFilter(cgroups, redirectDNS, captureAllDNS)
+	}
 
 	// The outbound rules above insert at index zero. Check local TCP
 	// destinations before redirecting traffic from a virtual interface.
@@ -902,6 +925,10 @@ func (cfg *NftablesConfigurator) addAgentioTableRules(
 	chains []knftables.Chain,
 	rules []knftables.Rule,
 ) *knftables.Transaction {
+	for _, name := range []string{constants.AgentioOutputChain + "-capture", constants.AgentioOutputDNSChain + "-capture", directDNSChain} {
+		chains = append(chains, knftables.Chain{Name: name, Table: tableName, Family: knftables.InetFamily})
+	}
+
 	// Track how many rules have been added to each chain
 	chainRuleCount := make(map[string]int)
 

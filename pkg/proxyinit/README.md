@@ -36,6 +36,8 @@ Traffic selection and operational options use the same naming rules:
 | `--exclude-inbound-ports` / `-d` | `AGENTIO_EXCLUDE_INBOUND_PORTS` | Inbound ports excluded from wildcard capture. |
 | `--include-outbound-ip-ranges` / `-i` | `AGENTIO_INCLUDE_OUTBOUND_IP_RANGES` | Destination CIDRs to capture, or `*`. |
 | `--exclude-outbound-ip-ranges` / `-x` | `AGENTIO_EXCLUDE_OUTBOUND_IP_RANGES` | Destination CIDRs excluded from capture. |
+| `--include-outbound-cgroups` | `AGENTIO_INCLUDE_OUTBOUND_CGROUPS` | Limit local output capture to the selected cgroups. |
+| `--exclude-outbound-cgroups` | `AGENTIO_EXCLUDE_OUTBOUND_CGROUPS` | Exempt the selected cgroups from local output capture. |
 | `--include-outbound-ports` / `-q` | `AGENTIO_INCLUDE_OUTBOUND_PORTS` | Outbound ports explicitly included in capture. |
 | `--exclude-outbound-ports` / `-o` | `AGENTIO_EXCLUDE_OUTBOUND_PORTS` | Outbound ports excluded from capture. |
 | `--exclude-interfaces` / `-c` | `AGENTIO_EXCLUDE_INTERFACES` | Interfaces excluded from capture. |
@@ -83,6 +85,62 @@ The iptables variants cannot configure a custom base-chain priority. Detection c
 Backend detection counts actual `-A` / `-I` rules rather than empty table headers, incorporating the fix from [Istio #61024](https://github.com/istio/istio/pull/61024). This prevents capability probes from changing the selected backend on a later initialization in the same namespace.
 
 Changing configuration requires a fresh Pod/Sandbox network namespace or a fresh VM network setup before application startup. This release does not hot-update live connections, migrate conntrack entries, or clean legacy `ISTIO_*` chains. Do not install both generations into an existing namespace.
+
+## Outbound cgroup selection
+
+Use `--include-outbound-cgroups` and `--exclude-outbound-cgroups` (or
+`AGENTIO_INCLUDE_OUTBOUND_CGROUPS` and `AGENTIO_EXCLUDE_OUTBOUND_CGROUPS`) to select
+locally created sockets. Write the type once per list. If both lists are set,
+they must use the same type.
+
+- For cgroup v1, `classid:1048577,0x100002` matches either net_cls classid.
+  IDs are 32-bit decimal or hexadecimal integers with a `0x` prefix for hex.
+- For cgroup v2, `path:sandbox/system,sandbox/proxy` matches either subtree,
+  including descendants. Use existing paths relative to the visible cgroup2
+  root. Components can contain letters, digits, dots, underscores, hyphens,
+  colons, plus and @. Leading `path:` and `classid:` are reserved for the type.
+
+Each list ignores duplicates, including equivalent decimal and hexadecimal
+IDs. For example, either of these configurations can select application traffic
+while excluding a proxy group.
+
+```sh
+# v1
+--include-outbound-cgroups classid:1,2,3 --exclude-outbound-cgroups classid:3
+
+# v2
+--include-outbound-cgroups path:sandbox/work,sandbox/jobs --exclude-outbound-cgroups path:sandbox/work/system
+```
+
+Exclusions win. With an empty include list, all other sockets are eligible.
+With an include list, at least one selector must match. Eligible traffic follows
+the existing port, CIDR and explicit owner-group policies.
+
+When either list is configured, cgroup membership replaces the proxy UID
+and GID exemptions, including explicitly configured proxy IDs. Place ztunnel
+in an excluded cgroup or outside the included subtrees before enabling
+capture. Otherwise its own connections may be redirected back to the proxy.
+With both lists empty, the existing proxy UID/GID behavior is unchanged.
+
+Cgroup selection covers local TCP redirection, DNS capture and outbound
+non-TCP rejection. Inbound and forwarded packets keep their existing rules.
+
+The caller creates the groups and places processes in them before they open
+sockets. The optional `--run-validation` probe opens its connection from
+proxy-init itself, so run it from a cgroup eligible for capture.
+
+For iptables (legacy or nft frontend), pass `--reconcile` when reinstalling
+v2 selectors in an existing namespace. Recreating the same path creates a new
+kernel object. Native nftables resolves paths when installing its transaction.
+
+Native nftables requires cgroup v2 mounted at `/sys/fs/cgroup` for path
+selectors. A hybrid layout with v2 under `/sys/fs/cgroup/unified` does not
+work. In a private cgroup namespace rooted below the host root, the kernel
+also needs [relative socket cgroup levels](https://github.com/torvalds/linux/commit/7f3287db654395f9c5ddd246325ff7889f550286)
+or a backport. Without this fix, a rule can install successfully and never
+match the intended sockets. Verify capture and proxy exclusion from the target
+namespace before deployment. Use iptables with `xt_cgroup --path` where
+available if the native nftables requirements are unmet.
 
 ## Injection and sandbox charts
 

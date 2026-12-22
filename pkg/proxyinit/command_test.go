@@ -262,3 +262,33 @@ func TestDryRunMatchesUpstreamBackends(t *testing.T) {
 		}
 	}
 }
+
+func TestCgroupFlagsAndEnvironment(t *testing.T) {
+	t.Setenv("AGENTIO_INCLUDE_OUTBOUND_CGROUPS", "classid:123")
+	t.Setenv("AGENTIO_EXCLUDE_OUTBOUND_CGROUPS", "path:pod/system")
+	cfg, err := loadConfig([]string{"--include-outbound-cgroups", "path:pod/app,pod/worker"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter, err := cfg.OutboundCgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := config.CgroupFilter{
+		Include: []config.CgroupSelector{{Path: "pod/app"}, {Path: "pod/worker"}},
+		Exclude: []config.CgroupSelector{{Path: "pod/system"}},
+	}
+	if !reflect.DeepEqual(filter, want) {
+		t.Fatalf("got %+v, want %+v", filter, want)
+	}
+	t.Setenv("AGENTIO_EXCLUDE_OUTBOUND_CGROUPS", "")
+	for _, v := range []string{
+		"classid:0x100000000", "classid:-1", "classid:1,", "classid:1,classid:2", "classid:1,path:a",
+		"path:/", "path:a/../b", "path:a//b", "path:a b", "path:a,", "path:a,path:b", "path:a,classid:2", "unknown:10",
+	} {
+		t.Setenv("AGENTIO_INCLUDE_OUTBOUND_CGROUPS", v)
+		if _, err := loadConfig(nil, io.Discard); err == nil {
+			t.Errorf("accepted invalid selector %q", v)
+		}
+	}
+}

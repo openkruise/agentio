@@ -63,6 +63,8 @@ type Config struct {
 	InboundPortsExclude      string        `json:"AGENTIO_EXCLUDE_INBOUND_PORTS"`
 	OwnerGroupsInclude       string        `json:"AGENTIO_INCLUDE_OUTBOUND_OWNER_GROUPS"`
 	OwnerGroupsExclude       string        `json:"AGENTIO_EXCLUDE_OUTBOUND_OWNER_GROUPS"`
+	OutboundCgroupsInclude   string        `json:"AGENTIO_INCLUDE_OUTBOUND_CGROUPS"`
+	OutboundCgroupsExclude   string        `json:"AGENTIO_EXCLUDE_OUTBOUND_CGROUPS"`
 	OutboundPortsInclude     string        `json:"AGENTIO_INCLUDE_OUTBOUND_PORTS"`
 	OutboundPortsExclude     string        `json:"AGENTIO_EXCLUDE_OUTBOUND_PORTS"`
 	OutboundIPRangesInclude  string        `json:"AGENTIO_INCLUDE_OUTBOUND_IP_RANGES"`
@@ -127,6 +129,8 @@ func (c *Config) Print() {
 	b.WriteString(fmt.Sprintf("AGENTIO_EXCLUDE_OUTBOUND_OWNER_GROUPS=%s\n", c.OwnerGroupsExclude))
 	b.WriteString(fmt.Sprintf("AGENTIO_INCLUDE_OUTBOUND_IP_RANGES=%s\n", c.OutboundIPRangesInclude))
 	b.WriteString(fmt.Sprintf("AGENTIO_EXCLUDE_OUTBOUND_IP_RANGES=%s\n", c.OutboundIPRangesExclude))
+	b.WriteString(fmt.Sprintf("AGENTIO_INCLUDE_OUTBOUND_CGROUPS=%s\n", c.OutboundCgroupsInclude))
+	b.WriteString(fmt.Sprintf("AGENTIO_EXCLUDE_OUTBOUND_CGROUPS=%s\n", c.OutboundCgroupsExclude))
 	b.WriteString(fmt.Sprintf("AGENTIO_INCLUDE_OUTBOUND_PORTS=%s\n", c.OutboundPortsInclude))
 	b.WriteString(fmt.Sprintf("AGENTIO_EXCLUDE_OUTBOUND_PORTS=%s\n", c.OutboundPortsExclude))
 	b.WriteString(fmt.Sprintf("AGENTIO_REROUTE_VIRTUAL_INTERFACES=%s\n", c.RerouteVirtualInterfaces))
@@ -186,6 +190,9 @@ func (c *Config) Validate() error {
 		}
 	}
 	if err := ValidateOwnerGroups(c.OwnerGroupsInclude, c.OwnerGroupsExclude); err != nil {
+		return err
+	}
+	if _, err := c.OutboundCgroups(); err != nil {
 		return err
 	}
 

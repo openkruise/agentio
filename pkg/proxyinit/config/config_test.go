@@ -173,3 +173,71 @@ func TestSeparateV4V6(t *testing.T) {
 		})
 	}
 }
+
+func TestOutboundCgroupSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		include string
+		exclude string
+		want    [3]bool // classids 1, 2, and unmatched
+	}{
+		{"default", "", "", [3]bool{true, true, true}},
+		{"include", "classid:1", "", [3]bool{true, false, false}},
+		{"exclude", "", "classid:2", [3]bool{true, false, true}},
+		{"overlap", "classid:1,2", "classid:2", [3]bool{true, false, false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Config{OutboundCgroupsInclude: tc.include, OutboundCgroupsExclude: tc.exclude}
+			filter, err := c.OutboundCgroups()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, id := range []uint32{1, 2, 3} {
+				matched := false
+				filter.Dispatch(func(s *CgroupSelector, capture bool) {
+					if !matched && (s == nil || s.ClassID == id) {
+						matched = true
+						if capture != tc.want[i] {
+							t.Errorf("classid %d: capture = %v, want %v", id, capture, tc.want[i])
+						}
+					}
+				})
+				if !matched {
+					t.Errorf("classid %d: no decision", id)
+				}
+			}
+		})
+	}
+}
+
+func TestOutboundCgroupLists(t *testing.T) {
+	for _, tc := range []struct {
+		include string
+		exclude string
+		want    CgroupFilter
+	}{
+		{"classid:2,0x1,2,1", "classid:1,0x1", CgroupFilter{
+			Include: []CgroupSelector{{ClassID: 2}, {ClassID: 1}},
+			Exclude: []CgroupSelector{{ClassID: 1}},
+		}},
+		{"path:pod/app, pod/job,pod/app", "path:pod/job,pod/job", CgroupFilter{
+			Include: []CgroupSelector{{Path: "pod/app"}, {Path: "pod/job"}},
+			Exclude: []CgroupSelector{{Path: "pod/job"}},
+		}},
+	} {
+		cfg := Config{OutboundCgroupsInclude: tc.include, OutboundCgroupsExclude: tc.exclude}
+		got, err := cfg.OutboundCgroups()
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("include %q exclude %q: got %+v, %v, want %+v", tc.include, tc.exclude, got, err, tc.want)
+		}
+	}
+}
+
+func TestRejectMixedCgroupTypes(t *testing.T) {
+	for _, pair := range [][2]string{{"path:app", "classid:1"}, {"classid:1", "path:system"}} {
+		cfg := Config{OutboundCgroupsInclude: pair[0], OutboundCgroupsExclude: pair[1]}
+		if _, err := cfg.OutboundCgroups(); err == nil {
+			t.Errorf("accepted include %q with exclude %q", pair[0], pair[1])
+		}
+	}
+}

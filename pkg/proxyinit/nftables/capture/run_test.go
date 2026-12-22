@@ -326,3 +326,75 @@ func TestRejectNonTCP(t *testing.T) {
 		t.Fatalf("DNS must be captured before output exclusions: %v", output.Rules)
 	}
 }
+
+func TestOutboundCgroupDispatch(t *testing.T) {
+	cfg := constructTestConfig()
+	cfg.EnableIPv6 = true
+	cfg.OutboundIPRangesInclude = "*"
+	cfg.ProxyUID, cfg.ProxyGID = "1001,1002", "1003"
+	cfg.RejectNonTCP = true
+	cfg.OutboundCgroupsInclude = "path:pod/app,pod/job,pod/app"
+	cfg.OutboundCgroupsExclude = "path:pod/app/system"
+	mock := builder.NewMockNftables("", "")
+	nft, err := NewNftablesConfigurator(
+		cfg,
+		func(_ knftables.Family, _ string) (builder.NftablesAPI, error) { return mock, nil },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := nft.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rules := mock.Dump(tx); strings.Contains(rules, "skuid") || strings.Contains(rules, "skgid") {
+		t.Fatalf("proxy owners must not be exempted in cgroup mode:\n%s", rules)
+	}
+	for _, tc := range []struct {
+		table  string
+		chain  string
+		bypass string
+	}{
+		{constants.AgentioProxyNatTable, constants.AgentioOutputChain, "return"},
+		{constants.AgentioProxyNatTable, constants.AgentioOutputDNSChain, "return"},
+		{constants.AgentioProxyFilterTable, constants.AgentioOutputChain, "return"},
+		{constants.AgentioProxyRawTable, constants.AgentioOutputDNSChain, "goto agentio-direct-dns"},
+	} {
+		rules := mock.Fake.Tables[knftables.InetFamily][tc.table].Chains[tc.chain].Rules
+		want := []string{
+			`socket cgroupv2 level 3 "pod/app/system" counter ` + tc.bypass,
+			`socket cgroupv2 level 2 "pod/app" counter goto ` + tc.chain + "-capture",
+			`socket cgroupv2 level 2 "pod/job" counter goto ` + tc.chain + "-capture",
+			"counter " + tc.bypass,
+		}
+		if len(rules) != len(want) {
+			t.Fatalf("%s/%s: got %d rules, want %d", tc.table, tc.chain, len(rules), len(want))
+		}
+		for i, r := range rules {
+			if r.Rule != want[i] {
+				t.Errorf("%s/%s rule %d: got %s, want %s", tc.table, tc.chain, i, r.Rule, want[i])
+			}
+		}
+	}
+}
+
+func TestOutboundClassIDs(t *testing.T) {
+	cfg := constructTestConfig()
+	cfg.OutboundCgroupsExclude = "classid:1,0x1,0x100001"
+	mock := builder.NewMockNftables("", "")
+	nft, err := NewNftablesConfigurator(
+		cfg,
+		func(_ knftables.Family, _ string) (builder.NftablesAPI, error) { return mock, nil },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nft.Run(); err != nil {
+		t.Fatal(err)
+	}
+	rules := mock.Fake.Tables[knftables.InetFamily][constants.AgentioProxyNatTable].Chains[constants.AgentioOutputChain].Rules
+	if len(rules) != 3 || rules[0].Rule != "meta cgroup 1 counter return" ||
+		rules[1].Rule != "meta cgroup 1048577 counter return" || rules[2].Rule != "counter goto agentio-output-capture" {
+		t.Fatalf("unexpected classid rules: %v", rules)
+	}
+}
