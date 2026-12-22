@@ -117,11 +117,44 @@ func TestIndependentProjectionsAndConcurrentBurst(t *testing.T) {
 	}
 }
 
-func TestLRUEvictsDepletedCaller(t *testing.T) {
+func TestSampledRecencyIncludesRejectedRequests(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l, err := newLimiter(false, 1, 1)
-		if err != nil {
-			t.Fatal(err)
+		l := newLimiter(false, 1, 1).(*callerLimiter)
+		for _, uid := range []string{"unsampled", "a", "b", "c"} {
+			if retry, err := l.take(workload(uid)); err != nil || retry != 0 {
+				t.Fatalf("caller %s: take = (%d, %v)", uid, retry, err)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if retry, err := l.take(workload("a")); err != nil || retry != 1 {
+			t.Fatalf("expected rejection, got (%d, %v)", retry, err)
+		}
+		// Only the last draw sees b, the oldest of the sampled callers.
+		draws := []int{1, 3, 1, 3, 3, 1, 3, 2}
+		got := l.oldestSample(func(int) int {
+			i := draws[0]
+			draws = draws[1:]
+			return i
+		})
+		if got != 2 {
+			t.Fatalf("selected slot %d, want 2", got)
+		}
+	})
+}
+
+func TestBucketEvictions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLimiter(false, 1, 1).(*callerLimiter)
+		total := testutil.ToFloat64(bucketEvictions)
+		early := testutil.ToFloat64(bucketEvictionsBeforeRefill)
+		checkEvictions := func(wantTotal, wantEarly float64) {
+			t.Helper()
+			if got := testutil.ToFloat64(bucketEvictions) - total; got != wantTotal {
+				t.Fatalf("evictions = %v, want %v", got, wantTotal)
+			}
+			if got := testutil.ToFloat64(bucketEvictionsBeforeRefill) - early; got != wantEarly {
+				t.Fatalf("evictions before refill = %v, want %v", got, wantEarly)
+			}
 		}
 		check := func(uid string, want int64) {
 			t.Helper()
@@ -133,14 +166,46 @@ func TestLRUEvictsDepletedCaller(t *testing.T) {
 		for i := range maxBuckets {
 			check(fmt.Sprint(i), 0)
 		}
-		// No time passes. Even a rejected lookup makes caller 0 recent,
-		// so the new caller displaces caller 1 despite its empty bucket.
+		checkEvictions(0, 0)
 		check("0", 1)
+		time.Sleep(500 * time.Millisecond) // Partially refilled buckets still count.
 		check("new", 0)
 		check("new", 1)
-		check("0", 1)
-		check("1", 0)
-		check("1", 1)
+		checkEvictions(1, 1)
+
+		// The displaced caller receives a fresh burst before its next token was due.
+		for i := range maxBuckets {
+			uid := fmt.Sprint(i)
+			if _, ok := l.byKey.Load(callerKey(workload(uid))); !ok {
+				check(uid, 0)
+				check(uid, 1)
+				break
+			}
+		}
+		checkEvictions(2, 2)
+		time.Sleep(time.Second)
+		check("after-refill", 0)
+		checkEvictions(3, 2)
+
+		// Concurrent misses for one new caller must replace only one slot.
+		time.Sleep(time.Second)
+		var wg sync.WaitGroup
+		var admitted atomic.Int32
+		for range 32 {
+			wg.Go(func() {
+				retry, err := l.take(workload("concurrent"))
+				if err != nil {
+					t.Error(err)
+				} else if retry == 0 {
+					admitted.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		if got := admitted.Load(); got != 1 {
+			t.Fatalf("admitted %d concurrent requests, want 1", got)
+		}
+		checkEvictions(4, 2)
 	})
 }
 

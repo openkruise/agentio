@@ -40,7 +40,9 @@ An empty bucket produces HTTP 429 with `Retry-After` in whole seconds. Set `dryR
 
 EPE selects the limiter once when projecting a rule. Shared rules use a single token bucket. Both modes keep state local to one EPE process and reset on rule reprojection or restart.
 
-Each per-caller rule caches up to 10,000 buckets. Every lookup refreshes the caller's position, including requests that receive a 429. At capacity, a new caller evicts the least recently used bucket even if it is empty. An evicted caller gets a full burst on return, so high caller churn can weaken enforcement.
+Each per-caller rule caches up to 10,000 buckets. Every lookup updates the caller's last access time, including requests that receive a 429. At capacity, EPE samples eight buckets at random and evicts the least recently used bucket in that sample. An evicted caller gets a full burst on return, so high caller churn can weaken enforcement.
+
+Two process-wide counters track evictions across all per-caller rules, including dry runs. `epe_http_rate_limit_bucket_evictions_total` counts all capacity evictions. `epe_http_rate_limit_bucket_evictions_before_refill_total` counts the subset where the evicted bucket had fewer tokens than its burst capacity. This indicates potential loss of enforcement, even if the evicted caller never returns.
 
 ## OAuth protocol capability
 

@@ -31,13 +31,23 @@ import (
 // FilterName identifies the filter in policy payloads and telemetry.
 const FilterName = "httpratelimit"
 
-var wouldBlock = prometheus.NewCounter(prometheus.CounterOpts{
-	Name: "epe_http_rate_limit_would_block_total",
-	Help: "Requests exceeding a dry-run rate limit.",
-})
+var (
+	wouldBlock = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "epe_http_rate_limit_would_block_total",
+		Help: "Requests exceeding a dry-run rate limit.",
+	})
+	bucketEvictions = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "epe_http_rate_limit_bucket_evictions_total",
+		Help: "Per-caller rate limit buckets evicted at capacity.",
+	})
+	bucketEvictionsBeforeRefill = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "epe_http_rate_limit_bucket_evictions_before_refill_total",
+		Help: "Per-caller rate limit buckets evicted before fully refilling.",
+	})
+)
 
 func init() {
-	metrics.Registry.MustRegister(wouldBlock)
+	metrics.Registry.MustRegister(wouldBlock, bucketEvictions, bucketEvictionsBeforeRefill)
 }
 
 type requestFilter struct {
