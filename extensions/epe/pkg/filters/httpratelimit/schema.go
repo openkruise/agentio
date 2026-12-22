@@ -59,7 +59,10 @@ func parse(raw json.RawMessage) (filterFactory, error) {
 		}
 	}
 
-	l := newLimiter(s.Shared, rate.Limit(float64(s.Requests)/per.Seconds()), int(burst))
+	l, err := newLimiter(s.Shared, rate.Limit(float64(s.Requests)/per.Seconds()), int(burst))
+	if err != nil {
+		return nil, err
+	}
 	return func() *requestFilter {
 		return &requestFilter{limiter: l, dryRun: s.DryRun}
 	}, nil

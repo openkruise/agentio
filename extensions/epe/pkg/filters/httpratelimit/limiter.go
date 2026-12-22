@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hashicorp/golang-lru/v2/simplelru"
 	"golang.org/x/time/rate"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
@@ -27,10 +28,7 @@ import (
 
 const maxBuckets = 10_000
 
-var (
-	errMissingIdentity = errors.New("missing caller identity")
-	errCapacity        = errors.New("no available rate limit bucket")
-)
+var errMissingIdentity = errors.New("missing caller identity")
 
 // A limiter admits one request or reports the wait in whole seconds.
 // A positive wait is an ordinary rate limit decision, not an error.
@@ -38,11 +36,15 @@ type limiter interface {
 	take(caller *subject.Subject) (retryAfter int64, err error)
 }
 
-func newLimiter(shared bool, limit rate.Limit, burst int) limiter {
+func newLimiter(shared bool, limit rate.Limit, burst int) (limiter, error) {
 	if shared {
-		return &sharedLimiter{bucket: rate.NewLimiter(limit, burst), limit: limit}
+		return &sharedLimiter{bucket: rate.NewLimiter(limit, burst), limit: limit}, nil
 	}
-	return &callerLimiter{limit: limit, burst: burst}
+	cache, err := simplelru.NewLRU[string, *rate.Limiter](maxBuckets, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &callerLimiter{limit: limit, burst: burst, cache: cache}, nil
 }
 
 type sharedLimiter struct {
@@ -76,22 +78,11 @@ func callerKey(s *subject.Subject) string {
 	return ""
 }
 
-// Hits on different callers never take the insertion lock. Only a new
-// caller at capacity needs to inspect a candidate for reuse.
 type callerLimiter struct {
 	limit rate.Limit
 	burst int
-	byKey sync.Map // string -> *callerBucket
-
 	mu    sync.Mutex
-	slots []*callerBucket
-	next  int
-}
-
-type callerBucket struct {
-	mu     sync.Mutex // serializes charging with reassignment
-	key    string
-	bucket *rate.Limiter
+	cache *simplelru.LRU[string, *rate.Limiter]
 }
 
 func (l *callerLimiter) take(caller *subject.Subject) (int64, error) {
@@ -99,51 +90,20 @@ func (l *callerLimiter) take(caller *subject.Subject) (int64, error) {
 	if key == "" {
 		return 0, errMissingIdentity
 	}
-	for {
-		slot := l.lookup(key)
-		if slot == nil {
-			return 0, errCapacity
-		}
-		slot.mu.Lock()
-		if slot.key != key {
-			// The slot changed owners between lookup and lock acquisition.
-			slot.mu.Unlock()
-			continue
-		}
-		retry := consume(slot.bucket, l.limit)
-		slot.mu.Unlock()
-		return retry, nil
-	}
+	// A request keeps its bucket even if another caller evicts it.
+	// The limiter synchronizes consumption independently of the LRU.
+	return consume(l.bucket(key), l.limit), nil
 }
 
-func (l *callerLimiter) lookup(key string) *callerBucket {
-	if v, ok := l.byKey.Load(key); ok {
-		return v.(*callerBucket)
-	}
-
+// Like Envoy's dynamic descriptors, every lookup refreshes recency before
+// admission. Eviction discards any remaining budget or deficit.
+func (l *callerLimiter) bucket(key string) *rate.Limiter {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if v, ok := l.byKey.Load(key); ok {
-		return v.(*callerBucket)
+	if bucket, ok := l.cache.Get(key); ok {
+		return bucket
 	}
-
-	var slot *callerBucket
-	if len(l.slots) < maxBuckets {
-		slot = &callerBucket{key: key, bucket: rate.NewLimiter(l.limit, l.burst)}
-		l.slots = append(l.slots, slot)
-	} else {
-		// Probe one slot per miss in round-robin order. Only a full
-		// bucket is equivalent to a new bucket for both callers.
-		slot = l.slots[l.next]
-		l.next = (l.next + 1) % maxBuckets
-		slot.mu.Lock()
-		defer slot.mu.Unlock()
-		if slot.bucket.Tokens() < float64(l.burst) {
-			return nil
-		}
-		l.byKey.Delete(slot.key)
-		slot.key = key
-	}
-	l.byKey.Store(key, slot)
-	return slot
+	bucket := rate.NewLimiter(l.limit, l.burst)
+	l.cache.Add(key, bucket)
+	return bucket
 }

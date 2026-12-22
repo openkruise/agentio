@@ -48,15 +48,17 @@ type requestFilter struct {
 
 func (f *requestFilter) OnRequestHeaders(_ context.Context, s *filter.Stream) (filter.Action, error) {
 	retry, err := f.limiter.take(&s.Caller.Subject)
-	if err != nil {
-		switch {
-		case errors.Is(err, errMissingIdentity):
-			return f.failure(http.StatusForbidden, "rate_limit_missing_identity"), nil
-		case errors.Is(err, errCapacity):
-			return f.failure(http.StatusServiceUnavailable, "rate_limit_capacity_exhausted"), nil
-		default:
-			return filter.Action{}, err
+	if errors.Is(err, errMissingIdentity) {
+		if f.dryRun {
+			return filter.ContinueOnError(), nil
 		}
+		return filter.StopOnError(filter.Reply{
+			Status:  http.StatusForbidden,
+			Details: "rate_limit_missing_identity",
+		}), nil
+	}
+	if err != nil {
+		return filter.Action{}, err
 	}
 	if retry == 0 {
 		return filter.Continue(), nil
@@ -72,11 +74,4 @@ func (f *requestFilter) OnRequestHeaders(_ context.Context, s *filter.Stream) (f
 			Kind: filter.HeaderSet, Name: "retry-after", Value: strconv.FormatInt(retry, 10),
 		}},
 	}), nil
-}
-
-func (f *requestFilter) failure(status int, details string) filter.Action {
-	if f.dryRun {
-		return filter.ContinueOnError()
-	}
-	return filter.StopOnError(filter.Reply{Status: status, Details: details})
 }

@@ -36,11 +36,11 @@ This allows five requests immediately and refills one token per second. Only `re
 
 By default each caller has a separate bucket. EPE uses the Sandbox UID, then the Workload UID, then the workload namespace and name. A missing identity results in HTTP 403. Set `shared` to `true` to use one bucket for all callers of the rule. Hosts matched by the same rule share the budget in either mode. Each rule reached charges independently, even if a later rule rejects the request.
 
-An empty bucket produces HTTP 429 with `Retry-After` in whole seconds. Set `dryRun` to `true` to maintain the buckets and increment `epe_http_rate_limit_would_block_total` on excess requests while continuing the chain. Dry runs also pass through identity and capacity errors.
+An empty bucket produces HTTP 429 with `Retry-After` in whole seconds. Set `dryRun` to `true` to maintain the buckets and increment `epe_http_rate_limit_would_block_total` on excess requests while continuing the chain. Dry runs also pass through requests with missing identity.
 
-EPE selects the limiter once when projecting a rule. Shared rules use a single token bucket. Per-caller rules use a concurrent map so existing callers can consume tokens independently. Both modes keep state local to one EPE process and reset on rule reprojection or restart.
+EPE selects the limiter once when projecting a rule. Shared rules use a single token bucket. Both modes keep state local to one EPE process and reset on rule reprojection or restart.
 
-Each per-caller rule tracks up to 10,000 callers. At capacity, EPE checks one bucket per new caller in round-robin order. It reuses the bucket if it has fully refilled. Otherwise it returns HTTP 503 and checks the next bucket on the next miss.
+Each per-caller rule caches up to 10,000 buckets. Every lookup refreshes the caller's position, including requests that receive a 429. At capacity, a new caller evicts the least recently used bucket even if it is empty. An evicted caller gets a full burst on return, so high caller churn can weaken enforcement.
 
 ## OAuth protocol capability
 

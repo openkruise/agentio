@@ -15,7 +15,6 @@
 package httpratelimit
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -118,50 +117,30 @@ func TestIndependentProjectionsAndConcurrentBurst(t *testing.T) {
 	}
 }
 
-func TestCapacityPreservesActiveBuckets(t *testing.T) {
+func TestLRUEvictsDepletedCaller(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l := newLimiter(false, 1, 1)
+		l, err := newLimiter(false, 1, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(uid string, want int64) {
+			t.Helper()
+			if retry, err := l.take(workload(uid)); err != nil || retry != want {
+				t.Fatalf("caller %s: take = (%d, %v), want (%d, nil)", uid, retry, err, want)
+			}
+		}
+
 		for i := range maxBuckets {
-			if retry, err := l.take(workload(fmt.Sprint(i))); err != nil || retry != 0 {
-				t.Fatalf("bucket %d denied", i)
-			}
+			check(fmt.Sprint(i), 0)
 		}
-		f := &requestFilter{limiter: l}
-		var stream filter.Stream
-		stream.Caller.Subject.Workload.UID = "new"
-		action, err := f.OnRequestHeaders(t.Context(), &stream)
-		if reply, ok := action.Reply(); err != nil || !ok || reply.Status != http.StatusServiceUnavailable {
-			t.Fatalf("new caller at capacity: %v, %v", action, err)
-		}
-		if retry, err := l.take(workload("0")); err != nil || retry != 1 {
-			t.Fatal("oldest caller received a fresh burst")
-		}
-		time.Sleep(time.Second)
-		// Slot 1 is now the next eviction candidate. Race its original
-		// caller against a new one while both are entitled to a full burst.
-		var admitted [2]atomic.Int32
-		var wg sync.WaitGroup
-		for range 32 {
-			for i, uid := range []string{"1", "new"} {
-				wg.Go(func() {
-					retry, err := l.take(workload(uid))
-					switch {
-					case errors.Is(err, errCapacity):
-						// The original caller consumed the candidate's token first.
-					case err != nil:
-						t.Error(err)
-					case retry == 0:
-						admitted[i].Add(1)
-					}
-				})
-			}
-		}
-		wg.Wait()
-		for i := range admitted {
-			if got := admitted[i].Load(); got != 1 {
-				t.Fatalf("caller %d admitted %d times during reassignment, want 1", i, got)
-			}
-		}
+		// No time passes. Even a rejected lookup makes caller 0 recent,
+		// so the new caller displaces caller 1 despite its empty bucket.
+		check("0", 1)
+		check("new", 0)
+		check("new", 1)
+		check("0", 1)
+		check("1", 0)
+		check("1", 1)
 	})
 }
 
