@@ -31,6 +31,11 @@ func Continue(phase Phase) *DecisionBuilder {
 	return &DecisionBuilder{phase: phase, action: ActionContinue}
 }
 
+// Bypass applies mutations and skips later processing from this point onward.
+func Bypass(phase Phase) *DecisionBuilder {
+	return &DecisionBuilder{phase: phase, action: ActionBypass}
+}
+
 // Respond starts a local response in either phase, replacing the exchange.
 func Respond(phase Phase, statusCode int) *DecisionBuilder {
 	return &DecisionBuilder{phase: phase, action: ActionRespond, status: &statusCode}
@@ -62,14 +67,13 @@ func (b *DecisionBuilder) Body(body string) *DecisionBuilder {
 	return b
 }
 
-// StatusCode sets the response status. Build rejects it on request-phase continue.
+// StatusCode sets the status of a response mutation or local response.
 func (b *DecisionBuilder) StatusCode(statusCode int) *DecisionBuilder {
 	b.status = &statusCode
 	return b
 }
 
-// Reason sets the audit explanation for a local response. Build rejects a
-// nonempty reason on a continue decision.
+// Reason sets the audit explanation for a local response only.
 func (b *DecisionBuilder) Reason(reason string) *DecisionBuilder {
 	b.reason = reason
 	return b
