@@ -77,11 +77,15 @@ jobs:
         if: steps.binary-cache.outputs.cache-hit != 'true'
         working-directory: ztunnel-src
         env:
+          RUSTUP_TOOLCHAIN: 1.90.0 # Match the pinned ztunnel CI toolchain.
           FIPS_DIRECTORY: ${{ matrix.arch == 'arm64' && 'linux_arm64' || 'linux_x86_64' }}
           VERSION: ${{ steps.source.outputs.sha }}
         run: |
-          ./common/scripts/run.sh cargo \
-            --config "env.BORING_BSSL_FIPS_PATH.value=\"/work/vendor/boringssl-fips/${FIPS_DIRECTORY}\"" \
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler libprotobuf-dev
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cargo \
+            --config "env.BORING_BSSL_FIPS_PATH.value=\"$PWD/vendor/boringssl-fips/${FIPS_DIRECTORY}\"" \
             build --locked --release
       - name: Stage native binary
         if: steps.binary-cache.outputs.cache-hit != 'true'
