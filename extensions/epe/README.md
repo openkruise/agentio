@@ -26,35 +26,19 @@ Set `--xds-cluster-id` to Agentiod's `--cluster-id` when it differs from the def
 
 ## Local HTTP request rate limiting
 
-The `httpratelimit` filter runs at request headers immediately after `block` in
-each rule. The example below is a filter payload for EPE's projection API.
-SecurityProfile has no action for this filter yet.
+The `httpratelimit` filter runs at request headers immediately after `block` in each rule. The example below is a filter payload for EPE's projection API. SecurityProfile has no action for this filter yet.
 
 ```json
 {"requests": 60, "per": "1m", "burst": 5}
 ```
 
-This allows five requests immediately and refills one token per second.
-Only `requests` is required. It must be a positive integer. `per` defaults
-to `1s` and accepts a positive Go duration. `burst` defaults to `requests`
-and sets both the initial and maximum token count.
+This allows five requests immediately and refills one token per second. Only `requests` is required. It must be a positive integer. `per` defaults to `1s` and accepts a positive Go duration. `burst` defaults to `requests` and sets both the initial and maximum token count.
 
-By default each caller has a separate bucket. EPE uses the Sandbox UID,
-then the Workload UID, then the workload namespace and name. A missing
-identity results in HTTP 403. Set `shared` to `true` to use one bucket for
-all callers of the rule. Hosts matched by the same rule share the budget
-in either mode. Each rule reached charges independently, even if a later
-rule rejects the request.
+By default each caller has a separate bucket. EPE uses the Sandbox UID, then the Workload UID, then the workload namespace and name. A missing identity results in HTTP 403. Set `shared` to `true` to use one bucket for all callers of the rule. Hosts matched by the same rule share the budget in either mode. Each rule reached charges independently, even if a later rule rejects the request.
 
-An empty bucket produces HTTP 429 with `Retry-After` in whole seconds.
-Set `dryRun` to `true` to maintain the buckets and increment
-`epe_http_rate_limit_would_block_total` on excess requests while continuing
-the chain. Dry runs also pass through identity and capacity errors.
+An empty bucket produces HTTP 429 with `Retry-After` in whole seconds. Set `dryRun` to `true` to maintain the buckets and increment `epe_http_rate_limit_would_block_total` on excess requests while continuing the chain. Dry runs also pass through identity and capacity errors.
 
-Buckets are local to one EPE process and reset on rule reprojection or
-restart. Each rule tracks up to 10,000 callers. At capacity a new caller
-can replace a fully refilled bucket. If the eviction candidate still owes
-tokens, EPE returns HTTP 503 and tries a different candidate on the next miss.
+Buckets are local to one EPE process and reset on rule reprojection or restart. Each rule tracks up to 10,000 callers. At capacity a new caller can replace a fully refilled bucket. If the eviction candidate still owes tokens, EPE returns HTTP 503 and tries a different candidate on the next miss.
 
 ## OAuth protocol capability
 
