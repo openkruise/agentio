@@ -4,7 +4,7 @@
     "name": "ZTUNNEL_REPO_SHA",
     "repoName": "openkruise/ztunnel",
     "file": "",
-    "lastStableSHA": "044b7d625f1fd80c296db43360b26c94aa594212"
+    "lastStableSHA": "3a0ff8ac7d3816b6d7fe8a8a1fee8b1eafe79e87"
   },
   {
     "_comment": "Immutable digest of the multi-architecture CNI image.",
