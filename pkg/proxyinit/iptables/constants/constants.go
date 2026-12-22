@@ -84,7 +84,8 @@ const (
 	NativeNftables           = "native-nftables"
 	ForceIptablesBinary      = "force-iptables-binary"
 
-	NativeNftablesOutputPriority = "native-nftables-output-priority"
+	NativeNftablesOutputPriority         = "native-nftables-output-priority"
+	PreserveVirtualInterfaceLocalTraffic = "preserve-virtual-interface-local-traffic"
 )
 
 // Defaults for environment-only settings.

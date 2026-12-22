@@ -107,6 +107,17 @@ func getCommonTestCases() []struct {
 			func(cfg *config.Config) {},
 		},
 		{
+			"virtual-interface-local-traffic",
+			func(cfg *config.Config) {
+				cfg.NativeNftables = true
+				cfg.PreserveVirtualInterfaceLocalTraffic = true
+				cfg.RerouteVirtualInterfaces = "veth0,tap+,tap*,docker0,br-+"
+				cfg.OutboundIPRangesInclude = "*"
+				cfg.InboundPortsInclude = "*"
+				cfg.InboundPortsExclude = "15090,15021,15020"
+			},
+		},
+		{
 			"kube-virt-interfaces",
 			func(cfg *config.Config) {
 				cfg.RerouteVirtualInterfaces = "eth1,eth2"
