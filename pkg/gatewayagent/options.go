@@ -28,6 +28,7 @@ import (
 
 	yamlv3 "go.yaml.in/yaml/v3"
 	"istio.io/istio/pkg/ptr"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/yaml"
 )
 
@@ -264,11 +265,15 @@ func (c *Config) applyFlags(args []string, output io.Writer, concurrency *int) e
 	})
 	cpuLimit := cpuLimitEnv.Get()
 	if !explicitWorkers && cpuLimit != "" {
-		var err error
-		workers, err = strconv.Atoi(cpuLimit)
-		if err != nil || workers <= 0 {
-			return fmt.Errorf("AGENTIO_CPU_LIMIT must be a positive integer (limits.cpu with divisor 1)")
+		budget, err := resource.ParseQuantity(cpuLimit)
+		if err != nil {
+			return fmt.Errorf("parse AGENTIO_CPU_LIMIT: %w", err)
 		}
+		if budget.Sign() <= 0 {
+			return fmt.Errorf("AGENTIO_CPU_LIMIT must be positive")
+		}
+		// Round fractional cores up like a resourceFieldRef with divisor 1.
+		workers = int(budget.Value())
 	}
 	if workers < 0 || workers > 65535 {
 		return fmt.Errorf("concurrency must be between 0 and 65535")

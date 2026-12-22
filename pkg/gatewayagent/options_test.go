@@ -83,7 +83,9 @@ func TestRejectInvalidRuntimeConfig(t *testing.T) {
 		})
 	}
 	for _, env := range []map[string]string{
-		{"AGENTIO_META_POD_UID": "forged"}, {"AGENTIO_METAJSON_team": "{"}, {"AGENTIO_CPU_LIMIT": "0"},
+		{"AGENTIO_META_POD_UID": "forged"}, {"AGENTIO_METAJSON_team": "{"},
+		{"AGENTIO_CPU_LIMIT": "bad"}, {"AGENTIO_CPU_LIMIT": "0"}, {"AGENTIO_CPU_LIMIT": "-500m"},
+		{"AGENTIO_CPU_LIMIT": "65535001m"},
 		{"AGENTIO_META_team": "plain", "AGENTIO_METAJSON_team": `"json"`},
 	} {
 		t.Run("environment", func(t *testing.T) {
