@@ -38,7 +38,9 @@ By default each caller has a separate bucket. EPE uses the Sandbox UID, then the
 
 An empty bucket produces HTTP 429 with `Retry-After` in whole seconds. Set `dryRun` to `true` to maintain the buckets and increment `epe_http_rate_limit_would_block_total` on excess requests while continuing the chain. Dry runs also pass through identity and capacity errors.
 
-Buckets are local to one EPE process and reset on rule reprojection or restart. Each rule tracks up to 10,000 callers. At capacity a new caller can replace a fully refilled bucket. If the eviction candidate still owes tokens, EPE returns HTTP 503 and tries a different candidate on the next miss.
+EPE selects the limiter once when projecting a rule. Shared rules use a single token bucket. Per-caller rules use a concurrent map so existing callers can consume tokens independently. Both modes keep state local to one EPE process and reset on rule reprojection or restart.
+
+Each per-caller rule tracks up to 10,000 callers. At capacity, EPE checks one bucket per new caller in round-robin order. It reuses the bucket if it has fully refilled. Otherwise it returns HTTP 503 and checks the next bucket on the next miss.
 
 ## OAuth protocol capability
 

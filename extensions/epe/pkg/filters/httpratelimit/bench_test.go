@@ -24,8 +24,8 @@ import (
 )
 
 // BenchmarkRequestHeaders assigns disjoint caller sets to parallel workers.
-// Both cases use per-caller limits and warm the same number of buckets per
-// rule. SeparateRules gives each worker its own rule as a contention baseline.
+// OneRule and SeparateRules warm the same number of buckets per rule.
+// Shared charges all callers against a single bucket.
 func BenchmarkRequestHeaders(b *testing.B) {
 	workers := runtime.GOMAXPROCS(0)
 	perWorker := max(1, 1024/workers)
@@ -39,31 +39,37 @@ func BenchmarkRequestHeaders(b *testing.B) {
 		payload string
 		want    filter.ActionKind
 	}{
-		{"Allow", `{"requests":100000000}`, filter.KindContinue},
-		{"Reject", `{"requests":1,"per":"24h"}`, filter.KindStop},
+		{"Allow", `{"requests":100000000,"shared":%t}`, filter.KindContinue},
+		{"Reject", `{"requests":1,"per":"24h","shared":%t}`, filter.KindStop},
 	} {
 		for _, setup := range []struct {
-			name  string
-			rules int
+			name   string
+			rules  int
+			shared bool
 		}{
-			{"OneRule", 1},
-			{"SeparateRules", workers},
+			{"OneRule", 1, false},
+			{"SeparateRules", workers, false},
+			{"Shared", 1, true},
 		} {
 			b.Run(tc.name+"/"+setup.name, func(b *testing.B) {
 				ctx := b.Context()
-				rules := make([]requestFilter, setup.rules)
+				payload := fmt.Appendf(nil, tc.payload, setup.shared)
+				rules := make([]*requestFilter, setup.rules)
 				for i := range rules {
-					cfg, err := parse([]byte(tc.payload))
+					newFilter, err := parse(payload)
 					if err != nil {
 						b.Fatal(err)
 					}
-					rules[i].cfg = cfg
+					rules[i] = newFilter()
 					var s filter.Stream
 					for _, uid := range callers {
 						s.Caller.Subject.Workload.UID = uid
 						action, err := rules[i].OnRequestHeaders(ctx, &s)
 						if err != nil || action.Kind() != filter.KindContinue {
 							b.Fatalf("warmup: action %v, error %v", action.Kind(), err)
+						}
+						if setup.shared {
+							break
 						}
 					}
 				}
@@ -73,7 +79,7 @@ func BenchmarkRequestHeaders(b *testing.B) {
 				b.ResetTimer()
 				b.RunParallel(func(pb *testing.PB) {
 					worker := int(next.Add(1)) - 1
-					f := &rules[worker%len(rules)]
+					f := rules[worker%len(rules)]
 					ids := callers[worker*perWorker : (worker+1)*perWorker]
 					var s filter.Stream
 					i := 0

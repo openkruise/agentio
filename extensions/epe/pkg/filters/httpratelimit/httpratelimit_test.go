@@ -15,6 +15,7 @@
 package httpratelimit
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -26,6 +27,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
+	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 )
 
 func TestInvalidPayload(t *testing.T) {
@@ -40,81 +42,125 @@ func TestInvalidPayload(t *testing.T) {
 	}
 }
 
+func workload(uid string) *subject.Subject {
+	return &subject.Subject{Workload: subject.Workload{UID: uid}}
+}
+
 func TestBucketRefill(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		cfg, err := parse([]byte(`{"requests":2,"per":"5s","burst":1}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		check := func(want int64) {
-			t.Helper()
-			if got, ok := cfg.take("a"); !ok || got != want {
-				t.Fatalf("take = (%d, %t), want (%d, true)", got, ok, want)
-			}
-		}
-		check(0)
-		check(3)
-		time.Sleep(2 * time.Second)
-		check(1)
-		time.Sleep(500 * time.Millisecond)
-		check(0)
-	})
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shared=%t", shared), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				raw := fmt.Appendf(nil, `{"requests":2,"per":"5s","burst":1,"shared":%t}`, shared)
+				newFilter, err := parse(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				check := func(want int64) {
+					t.Helper()
+					got, err := newFilter().limiter.take(workload("a"))
+					if err != nil || got != want {
+						t.Fatalf("take = (%d, %v), want (%d, nil)", got, err, want)
+					}
+				}
+				check(0)
+				check(3)
+				time.Sleep(2 * time.Second)
+				check(1)
+				time.Sleep(500 * time.Millisecond)
+				check(0)
+			})
+		})
+	}
 }
 
 func TestIndependentProjectionsAndConcurrentBurst(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		raw := []byte(`{"requests":8}`)
-		cfg, err := parse(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var admitted atomic.Int32
-		var wg sync.WaitGroup
-		for range 64 {
-			wg.Go(func() {
-				if retry, ok := cfg.take("a"); ok && retry == 0 {
-					admitted.Add(1)
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shared=%t", shared), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				raw := fmt.Appendf(nil, `{"requests":8,"shared":%t}`, shared)
+				newFilter, err := parse(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var admitted atomic.Int32
+				var wg sync.WaitGroup
+				for i := range 64 {
+					wg.Go(func() {
+						caller := workload("a")
+						if shared {
+							caller = workload(fmt.Sprint(i))
+						}
+						retry, err := newFilter().limiter.take(caller)
+						if err != nil {
+							t.Error(err)
+						} else if retry == 0 {
+							admitted.Add(1)
+						}
+					})
+				}
+				wg.Wait()
+				if got := admitted.Load(); got != 8 {
+					t.Fatalf("admitted %d requests, want 8", got)
+				}
+				other, err := parse(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if retry, err := other().limiter.take(workload("a")); err != nil || retry != 0 {
+					t.Fatal("two rules shared a bucket")
+				}
+				time.Sleep(time.Second / 8)
+				if retry, err := newFilter().limiter.take(workload("a")); err != nil || retry != 0 {
+					t.Fatal("default period did not refill one token")
 				}
 			})
-		}
-		wg.Wait()
-		if got := admitted.Load(); got != 8 {
-			t.Fatalf("admitted %d requests, want 8", got)
-		}
-		other, err := parse(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if retry, ok := other.take("a"); !ok || retry != 0 {
-			t.Fatal("two rules shared a bucket")
-		}
-		time.Sleep(time.Second / 8)
-		if retry, ok := cfg.take("a"); !ok || retry != 0 {
-			t.Fatal("default period did not refill one token")
-		}
-	})
+		})
+	}
 }
 
 func TestCapacityPreservesActiveBuckets(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		cfg, err := parse([]byte(`{"requests":1}`))
-		if err != nil {
-			t.Fatal(err)
-		}
+		l := newLimiter(false, 1, 1)
 		for i := range maxBuckets {
-			if retry, ok := cfg.take(fmt.Sprint(i)); !ok || retry != 0 {
+			if retry, err := l.take(workload(fmt.Sprint(i))); err != nil || retry != 0 {
 				t.Fatalf("bucket %d denied", i)
 			}
 		}
-		if _, ok := cfg.take("new"); ok {
-			t.Fatal("admitted a new caller by evicting a depleted bucket")
+		f := &requestFilter{limiter: l}
+		var stream filter.Stream
+		stream.Caller.Subject.Workload.UID = "new"
+		action, err := f.OnRequestHeaders(t.Context(), &stream)
+		if reply, ok := action.Reply(); err != nil || !ok || reply.Status != http.StatusServiceUnavailable {
+			t.Fatalf("new caller at capacity: %v, %v", action, err)
 		}
-		if retry, ok := cfg.take("0"); !ok || retry != 1 {
+		if retry, err := l.take(workload("0")); err != nil || retry != 1 {
 			t.Fatal("oldest caller received a fresh burst")
 		}
 		time.Sleep(time.Second)
-		if retry, ok := cfg.take("new"); !ok || retry != 0 {
-			t.Fatal("fully refilled bucket was not reclaimed")
+		// Slot 1 is now the next eviction candidate. Race its original
+		// caller against a new one while both are entitled to a full burst.
+		var admitted [2]atomic.Int32
+		var wg sync.WaitGroup
+		for range 32 {
+			for i, uid := range []string{"1", "new"} {
+				wg.Go(func() {
+					retry, err := l.take(workload(uid))
+					switch {
+					case errors.Is(err, errCapacity):
+						// The original caller consumed the candidate's token first.
+					case err != nil:
+						t.Error(err)
+					case retry == 0:
+						admitted[i].Add(1)
+					}
+				})
+			}
+		}
+		wg.Wait()
+		for i := range admitted {
+			if got := admitted[i].Load(); got != 1 {
+				t.Fatalf("caller %d admitted %d times during reassignment, want 1", i, got)
+			}
 		}
 	})
 }
@@ -130,11 +176,11 @@ func TestMissingIdentityAndDryRun(t *testing.T) {
 		{`{"requests":1,"dryRun":true}`, 0, 0},
 		{`{"requests":1,"shared":true,"per":"1h","dryRun":true}`, 0, 1},
 	} {
-		cfg, err := parse([]byte(tc.payload))
+		newFilter, err := parse([]byte(tc.payload))
 		if err != nil {
 			t.Fatal(err)
 		}
-		f := &requestFilter{cfg: cfg}
+		f := newFilter()
 		before := testutil.ToFloat64(wouldBlock)
 		for range 2 {
 			action, err := f.OnRequestHeaders(t.Context(), s)

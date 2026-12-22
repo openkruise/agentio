@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/hashicorp/golang-lru/v2/simplelru"
 	"golang.org/x/time/rate"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
@@ -33,48 +32,46 @@ type spec struct {
 	DryRun   bool   `json:"dryRun,omitempty"`
 }
 
-func parse(raw json.RawMessage) (config, error) {
+// A projected rule owns one limiter across all request filters. Keep it
+// behind a factory so profile comparisons never traverse live bucket state.
+type filterFactory func() *requestFilter
+
+func parse(raw json.RawMessage) (filterFactory, error) {
 	s := spec{Per: "1s"}
 	if err := json.Unmarshal(raw, &s); err != nil {
-		return config{}, err
+		return nil, err
 	}
 	if s.Requests <= 0 {
-		return config{}, fmt.Errorf("requests must be positive")
+		return nil, fmt.Errorf("requests must be positive")
 	}
 	per, err := time.ParseDuration(s.Per)
 	if err != nil {
-		return config{}, fmt.Errorf("per: %w", err)
+		return nil, fmt.Errorf("per: %w", err)
 	}
 	if per <= 0 {
-		return config{}, fmt.Errorf("per must be positive")
+		return nil, fmt.Errorf("per must be positive")
 	}
 	burst := s.Requests
 	if s.Burst != nil {
 		burst = *s.Burst
 		if burst <= 0 {
-			return config{}, fmt.Errorf("burst must be positive")
+			return nil, fmt.Errorf("burst must be positive")
 		}
 	}
 
-	cache, err := simplelru.NewLRU[string, *rate.Limiter](maxBuckets, nil)
-	if err != nil {
-		return config{}, err
-	}
-	b := &buckets{
-		limit: rate.Limit(float64(s.Requests) / per.Seconds()),
-		burst: int(burst),
-		cache: cache,
-	}
-	return config{shared: s.Shared, dryRun: s.DryRun, take: b.take}, nil
+	l := newLimiter(s.Shared, rate.Limit(float64(s.Requests)/per.Seconds()), int(burst))
+	return func() *requestFilter {
+		return &requestFilter{limiter: l, dryRun: s.DryRun}
+	}, nil
 }
 
 // Definition registers the request-header filter and its payload parser.
 func Definition() filter.Definition {
-	return filter.Define(filter.Descriptor[config]{
+	return filter.Define(filter.Descriptor[filterFactory]{
 		Name:   FilterName,
 		Phases: filter.PhaseRequestHeaders,
-		New: func(rule filter.RuleConfig[config]) filter.Filter {
-			return &requestFilter{cfg: rule.Cfg}
+		New: func(rule filter.RuleConfig[filterFactory]) filter.Filter {
+			return rule.Cfg()
 		},
 	}, parse)
 }
