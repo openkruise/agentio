@@ -26,7 +26,7 @@ Set `--xds-cluster-id` to Agentiod's `--cluster-id` when it differs from the def
 
 ## Local HTTP request rate limiting
 
-The `ratelimit` filter runs at request headers immediately after `block` in
+The `httpratelimit` filter runs at request headers immediately after `block` in
 each rule. The example below is a filter payload for EPE's projection API.
 SecurityProfile has no action for this filter yet.
 
@@ -48,7 +48,7 @@ rule rejects the request.
 
 An empty bucket produces HTTP 429 with `Retry-After` in whole seconds.
 Set `dryRun` to `true` to maintain the buckets and increment
-`epe_rate_limit_would_block_total` on excess requests while continuing
+`epe_http_rate_limit_would_block_total` on excess requests while continuing
 the chain. Dry runs also pass through identity and capacity errors.
 
 Buckets are local to one EPE process and reset on rule reprojection or
@@ -120,7 +120,7 @@ extensions/epe/
 │   │   │                    # handling, and response translation.
 │   │   └── attributes/      # Envoy attribute and filter-state extraction.
 │   ├── filters/             # Concrete filters implementing the contract:
-│   │   │                    # block, ratelimit, bypass, headermutation, mcpacl,
+│   │   │                    # block, httpratelimit, bypass, headermutation, mcpacl,
 │   │   │                    # tokentransform, oauth2.
 │   │   └── tokentransform/
 │   │       └── signers/     # Per-provider request re-signing; aliyun implements the

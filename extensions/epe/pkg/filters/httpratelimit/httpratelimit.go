@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package ratelimit enforces a local token bucket per caller or across all
+// Package httpratelimit enforces a local token bucket per caller or across all
 // callers matched by a rule. Each admitted request costs one token.
-package ratelimit
+package httpratelimit
 
 import (
 	"context"
@@ -34,12 +34,12 @@ import (
 )
 
 // FilterName identifies the filter in policy payloads and telemetry.
-const FilterName = "ratelimit"
+const FilterName = "httpratelimit"
 
 const maxBuckets = 10_000
 
 var wouldBlock = prometheus.NewCounter(prometheus.CounterOpts{
-	Name: "epe_rate_limit_would_block_total",
+	Name: "epe_http_rate_limit_would_block_total",
 	Help: "Requests exceeding a dry-run rate limit.",
 })
 

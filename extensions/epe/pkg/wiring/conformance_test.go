@@ -41,7 +41,7 @@ var minimalPayloads = map[string]string{
 	"httpcallout":    `{"provider":"scanner","request":{}}`,
 	"bypass":         `{}`,
 	"block":          `{}`,
-	"ratelimit":      `{"requests":1}`,
+	"httpratelimit":  `{"requests":1}`,
 	"mcpacl":         `{"defaultAction":"deny"}`,
 	"headermutation": `{"request":{"set":[{"name":"X-A","value":"v"}]}}`,
 	"tokentransform": `{"credentialRef":{"secret":{"name":"cred"}},"apiKey":{"valueTemplate":"Bearer {{ .Token }}"}}`,
