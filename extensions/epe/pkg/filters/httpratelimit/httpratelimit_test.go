@@ -35,7 +35,7 @@ func TestInvalidPayload(t *testing.T) {
 		`{"requests":1,"per":"invalid"}`, `{"requests":1,"per":"0s"}`, `{"requests":1,"per":"-1s"}`,
 		`{"requests":1,"burst":0}`, `{"requests":1,"burst":-1}`,
 	} {
-		if _, err := parse([]byte(raw)); err == nil {
+		if _, err := parse([]byte(raw), DefaultMaxBucketsPerRule); err == nil {
 			t.Errorf("accepted invalid payload %s", raw)
 		}
 	}
@@ -50,7 +50,7 @@ func TestBucketRefill(t *testing.T) {
 		t.Run(fmt.Sprintf("shared=%t", shared), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				raw := fmt.Appendf(nil, `{"requests":2,"per":"5s","burst":1,"shared":%t}`, shared)
-				newFilter, err := parse(raw)
+				newFilter, err := parse(raw, DefaultMaxBucketsPerRule)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -77,7 +77,7 @@ func TestIndependentProjectionsAndConcurrentBurst(t *testing.T) {
 		t.Run(fmt.Sprintf("shared=%t", shared), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				raw := fmt.Appendf(nil, `{"requests":8,"shared":%t}`, shared)
-				newFilter, err := parse(raw)
+				newFilter, err := parse(raw, DefaultMaxBucketsPerRule)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -101,7 +101,7 @@ func TestIndependentProjectionsAndConcurrentBurst(t *testing.T) {
 				if got := admitted.Load(); got != 8 {
 					t.Fatalf("admitted %d requests, want 8", got)
 				}
-				other, err := parse(raw)
+				other, err := parse(raw, DefaultMaxBucketsPerRule)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -119,7 +119,7 @@ func TestIndependentProjectionsAndConcurrentBurst(t *testing.T) {
 
 func TestSampledRecencyIncludesRejectedRequests(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l := newLimiter(false, 1, 1).(*callerLimiter)
+		l := newLimiter(false, 1, 1, DefaultMaxBucketsPerRule).(*callerLimiter)
 		for _, uid := range []string{"unsampled", "a", "b", "c"} {
 			if retry, err := l.take(workload(uid)); err != nil || retry != 0 {
 				t.Fatalf("caller %s: take = (%d, %v)", uid, retry, err)
@@ -144,7 +144,8 @@ func TestSampledRecencyIncludesRejectedRequests(t *testing.T) {
 
 func TestBucketEvictions(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l := newLimiter(false, 1, 1).(*callerLimiter)
+		const maxBuckets = 3
+		l := newLimiter(false, 1, 1, maxBuckets).(*callerLimiter)
 		total := testutil.ToFloat64(bucketEvictions)
 		early := testutil.ToFloat64(bucketEvictionsBeforeRefill)
 		checkEvictions := func(wantTotal, wantEarly float64) {
@@ -220,7 +221,7 @@ func TestMissingIdentityAndDryRun(t *testing.T) {
 		{`{"requests":1,"dryRun":true}`, 0, 0},
 		{`{"requests":1,"shared":true,"per":"1h","dryRun":true}`, 0, 1},
 	} {
-		newFilter, err := parse([]byte(tc.payload))
+		newFilter, err := parse([]byte(tc.payload), DefaultMaxBucketsPerRule)
 		if err != nil {
 			t.Fatal(err)
 		}

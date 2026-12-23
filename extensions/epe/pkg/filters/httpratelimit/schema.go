@@ -36,7 +36,7 @@ type spec struct {
 // behind a factory so profile comparisons never traverse live bucket state.
 type filterFactory func() *requestFilter
 
-func parse(raw json.RawMessage) (filterFactory, error) {
+func parse(raw json.RawMessage, maxBuckets int) (filterFactory, error) {
 	s := spec{Per: "1s"}
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return nil, err
@@ -59,19 +59,24 @@ func parse(raw json.RawMessage) (filterFactory, error) {
 		}
 	}
 
-	l := newLimiter(s.Shared, rate.Limit(float64(s.Requests)/per.Seconds()), int(burst))
+	l := newLimiter(s.Shared, rate.Limit(float64(s.Requests)/per.Seconds()), int(burst), maxBuckets)
 	return func() *requestFilter {
 		return &requestFilter{limiter: l, dryRun: s.DryRun}
 	}, nil
 }
 
-// Definition registers the request-header filter and its payload parser.
-func Definition() filter.Definition {
+// Definition registers the request-header filter. Zero selects DefaultMaxBucketsPerRule.
+func Definition(maxBuckets int) filter.Definition {
+	if maxBuckets == 0 {
+		maxBuckets = DefaultMaxBucketsPerRule
+	}
 	return filter.Define(filter.Descriptor[filterFactory]{
 		Name:   FilterName,
 		Phases: filter.PhaseRequestHeaders,
 		New: func(rule filter.RuleConfig[filterFactory]) filter.Filter {
 			return rule.Cfg()
 		},
-	}, parse)
+	}, func(raw json.RawMessage) (filterFactory, error) {
+		return parse(raw, maxBuckets)
+	})
 }

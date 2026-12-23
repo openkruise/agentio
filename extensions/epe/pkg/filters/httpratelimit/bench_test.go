@@ -56,7 +56,7 @@ func BenchmarkRequestHeaders(b *testing.B) {
 				payload := fmt.Appendf(nil, tc.payload, setup.shared)
 				rules := make([]*requestFilter, setup.rules)
 				for i := range rules {
-					newFilter, err := parse(payload)
+					newFilter, err := parse(payload, DefaultMaxBucketsPerRule)
 					if err != nil {
 						b.Fatal(err)
 					}

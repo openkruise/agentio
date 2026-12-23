@@ -27,7 +27,7 @@ import (
 func TestPerCallerAcrossHosts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := enginetest.NewSingleFilter(t, enginetest.SingleFilter{
-			Definition: httpratelimit.Definition(),
+			Definition: httpratelimit.Definition(0),
 			Payload:    `{"requests":1,"per":"1m"}`,
 		})
 		request := func(host, caller string) *enginetest.RequestBuilder {
@@ -55,7 +55,7 @@ func TestPerCallerAcrossHosts(t *testing.T) {
 
 func TestSandboxBeforeWorkload(t *testing.T) {
 	h := enginetest.NewSingleFilter(t, enginetest.SingleFilter{
-		Definition: httpratelimit.Definition(),
+		Definition: httpratelimit.Definition(0),
 		Payload:    `{"requests":1,"per":"1h"}`,
 	})
 	request := func(sandbox, workload string) *enginetest.RequestBuilder {
@@ -73,7 +73,7 @@ func TestSandboxBeforeWorkload(t *testing.T) {
 
 func TestSharedAcrossCallers(t *testing.T) {
 	h := enginetest.NewSingleFilter(t, enginetest.SingleFilter{
-		Definition: httpratelimit.Definition(),
+		Definition: httpratelimit.Definition(1),
 		Payload:    `{"requests":1,"per":"1h","shared":true}`,
 	})
 	h.Run(t, enginetest.NewRequest("GET", "example.com", "/").Workload("ns", "a", nil)).RequirePassthrough(t)

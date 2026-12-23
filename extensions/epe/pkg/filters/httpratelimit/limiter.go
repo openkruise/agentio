@@ -28,8 +28,9 @@ import (
 )
 
 const (
-	maxBuckets = 10_000
-	sampleSize = 8
+	// DefaultMaxBucketsPerRule bounds per-caller state when no override is supplied.
+	DefaultMaxBucketsPerRule = 10_000
+	sampleSize               = 8
 )
 
 var errMissingIdentity = errors.New("missing caller identity")
@@ -40,11 +41,11 @@ type limiter interface {
 	take(caller *subject.Subject) (retryAfter int64, err error)
 }
 
-func newLimiter(shared bool, limit rate.Limit, burst int) limiter {
+func newLimiter(shared bool, limit rate.Limit, burst, maxBuckets int) limiter {
 	if shared {
 		return &sharedLimiter{bucket: rate.NewLimiter(limit, burst), limit: limit}
 	}
-	return &callerLimiter{limit: limit, burst: burst, start: time.Now()}
+	return &callerLimiter{limit: limit, burst: burst, maxBuckets: maxBuckets, start: time.Now()}
 }
 
 type sharedLimiter struct {
@@ -78,10 +79,11 @@ func callerKey(s *subject.Subject) string {
 }
 
 type callerLimiter struct {
-	limit rate.Limit
-	burst int
-	start time.Time
-	byKey sync.Map // caller key -> *callerBucket
+	limit      rate.Limit
+	burst      int
+	maxBuckets int
+	start      time.Time
+	byKey      sync.Map // caller key -> *callerBucket
 
 	// Only misses take mu. Each cached bucket occupies one slot for sampling.
 	mu    sync.Mutex
@@ -118,7 +120,7 @@ func (l *callerLimiter) insert(key string) *callerBucket {
 	}
 	bucket := &callerBucket{key: key, limiter: rate.NewLimiter(l.limit, l.burst)}
 	bucket.lastAccess.Store(int64(time.Since(l.start)))
-	if len(l.slots) < maxBuckets {
+	if len(l.slots) < l.maxBuckets {
 		l.slots = append(l.slots, bucket)
 	} else {
 		i := l.oldestSample(rand.IntN)

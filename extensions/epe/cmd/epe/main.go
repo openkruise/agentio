@@ -51,6 +51,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/extensionprovider"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/egressauthz"
 	_ "github.com/openkruise/agentio/extensions/epe/pkg/filters/httpcallout" // Register environment settings.
+	"github.com/openkruise/agentio/extensions/epe/pkg/filters/httpratelimit"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform"
 	"github.com/openkruise/agentio/extensions/epe/pkg/metrics"
 	"github.com/openkruise/agentio/extensions/epe/pkg/policy/profilestore"
@@ -98,6 +99,11 @@ var (
 		"profile-deletion-grace-period",
 		60*time.Second,
 		"Retain deleted administrator profile bodies for stale WDS references in kubernetes mode; 0 disables. Does not delay Sandbox or identity deletion.",
+	)
+	httpRateLimitMaxBucketsPerRule = flag.Int(
+		"http-rate-limit-max-buckets-per-rule",
+		httpratelimit.DefaultMaxBucketsPerRule,
+		"Maximum number of caller buckets cached per HTTP rate limit rule in this EPE process. Must be positive. Shared rules use one bucket.",
 	)
 	pluginBudget = flag.Duration(
 		"plugin-budget",
@@ -211,6 +217,9 @@ func run() error {
 	if *profileDeletionGracePeriod < 0 {
 		return fmt.Errorf("--profile-deletion-grace-period must not be negative")
 	}
+	if *httpRateLimitMaxBucketsPerRule <= 0 {
+		return fmt.Errorf("--http-rate-limit-max-buckets-per-rule must be positive")
+	}
 	if features.AgentioConfigMapName == "" {
 		return fmt.Errorf("AGENTIO_CONFIGMAP_NAME must not be empty")
 	}
@@ -294,8 +303,9 @@ func run() error {
 		kclient.Filter{Namespace: secretNamespace},
 		krt.WithName("TokenSecrets"), krt.WithStop(ctx.Done()))
 	chainDeps := wiring.Deps{
-		Providers: providers,
-		Secrets:   tokentransform.NewSecretSource(secrets, secretNamespace),
+		Providers:                      providers,
+		Secrets:                        tokentransform.NewSecretSource(secrets, secretNamespace),
+		HTTPRateLimitMaxBucketsPerRule: *httpRateLimitMaxBucketsPerRule,
 	}
 	registrations, err := wiring.BuildFilters(chainDeps)
 	if err != nil {

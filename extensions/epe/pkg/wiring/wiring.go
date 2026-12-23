@@ -43,6 +43,8 @@ type Deps struct {
 	Providers *extensionprovider.Registry
 	// Secrets supplies cached credentials within the configured watch scope.
 	Secrets tokentransform.CredentialSource
+	// HTTPRateLimitMaxBucketsPerRule bounds per-caller state for each projected rule.
+	HTTPRateLimitMaxBucketsPerRule int
 }
 
 // BuildFilters returns the production action order used inside every rule.
@@ -74,7 +76,7 @@ func buildFilters(deps Deps) ([]filter.Registration, error) {
 	}
 	definitions := []filter.Definition{
 		block.Definition(),
-		httpratelimit.Definition(),
+		httpratelimit.Definition(deps.HTTPRateLimitMaxBucketsPerRule),
 		mcpacl.Definition(),
 		headermutation.Definition(),
 		httpcallout.NewDefinition(httpcallout.Deps{Client: httpcallout.NewHTTPClient(deps.Providers)}),
