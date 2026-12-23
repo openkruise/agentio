@@ -182,6 +182,14 @@ application chart or GitOps repository. To use a different namespace, edit the
 example's namespace before applying it. Creating the Gateway alone does not
 configure application traffic to use it; follow [egress routing](../../docs/tasks/route-traffic-through-egress-gateway.md).
 
+### Gateway NetworkPolicy
+
+For a Helm-managed gateway, `egressGateway.networkPolicy.enabled` controls ingress.
+Enable `egressGateway.networkPolicy.egress.enabled` independently and set
+`egressGateway.networkPolicy.egress.additionalRules` for DNS and approved upstreams.
+Both switches default to false. See [Restrict gateway egress](../../docs/tasks/restrict-gateway-egress.md)
+for [example values](examples/gateway-egress-values.yaml) and the standalone Gateway API policy.
+
 ### Gateway setting scope
 
 Both switches can be enabled together. Use different names for Helm-managed and

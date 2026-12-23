@@ -1,5 +1,7 @@
 {{- if .Values.egressGateway.enabled }}
-{{- if .Values.egressGateway.networkPolicy.enabled }}
+{{- $policy := .Values.egressGateway.networkPolicy }}
+{{- $egress := $policy.egress | default dict }}
+{{- if or $policy.enabled $egress.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -9,7 +11,14 @@ spec:
   podSelector:
     matchLabels:
       {{- include "gateway.selectorLabels" . | nindent 6 }}
-  policyTypes: [Ingress]
+  policyTypes:
+    {{- if $policy.enabled }}
+    - Ingress
+    {{- end }}
+    {{- if $egress.enabled }}
+    - Egress
+    {{- end }}
+  {{- if $policy.enabled }}
   ingress:
     - ports:
         - port: {{ .Values.egressGateway.service.ports.mesh }}
@@ -17,5 +26,33 @@ spec:
         - port: 9004
         - port: 15020
         - port: 15090
+  {{- end }}
+  {{- if $egress.enabled }}
+  {{- if empty $egress.additionalRules }}
+  {{- fail "egressGateway.networkPolicy.egress.additionalRules must include rules for DNS and allowed destinations" }}
+  {{- end }}
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- if .Values.agentiod.policyPool.enabled }}
+              app.kubernetes.io/name: {{ include "agentiod.policyFullname" . }}
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              agentio.kruise.io/control-plane-pool: policy
+              {{- else }}
+              {{- include "agentiod.selectorLabels" . | nindent 14 }}
+              {{- end }}
+      ports:
+        - {protocol: TCP, port: 15012}
+    {{- if eq .Values.epe.mode "managed" }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "epe.selectorLabels" . | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: {{ .Values.epe.service.grpcPort }}}
+    {{- end }}
+    {{- toYaml $egress.additionalRules | nindent 4 }}
+  {{- end }}
 {{- end }}
 {{- end }}
