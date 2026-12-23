@@ -98,9 +98,10 @@ func Run(shutdownCtx context.Context, options Options, opts ...Option) error {
 	}
 	// Resolve results are normal krt objects keyed by hostname. The separate
 	// reference collection keeps refresh work bounded to names still used by a
-	// TrafficPolicy or AgentioConfig.
+	// TrafficPolicy, SecurityProfile or AgentioConfig.
 	dnsReferences := resolverdns.NewReferences(
 		plane.sources.TrafficPolicies,
+		plane.sources.SecurityProfiles,
 		plane.sources.AgentioConfig,
 		krtOptions...)
 	dnsReferenceRegistration := resolver.Track(dnsReferences)

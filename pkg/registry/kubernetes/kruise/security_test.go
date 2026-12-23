@@ -191,6 +191,7 @@ func TestSandboxAnnotationErrors(t *testing.T) {
 		{AnnotationSecurityProfile: `null`},
 		{AnnotationSecurityProfile: `{} {}`},
 		{AnnotationSecurityProfile: `{"priority":1}`},
+		{AnnotationSecurityProfile: `{"tcpRules":[{"name":"shared","action":"Allow","match":[{"peers":[{"fqdn":"example.com"}]}]}]}`},
 		{AnnotationSecurityProfile: `{"selector":{}}`},
 		{AnnotationSecurityProfile: `{"rules":[{"name":"secret","match":[{"domains":["*"]}],"actions":{"tokenTransformation":{"credentialRef":{"secret":{"name":"credential"}}}}}]}`},
 		{AnnotationSecurityProfile: `{"inputs":[{"name":"foreign","configMap":{"name":"data","namespace":"other"}}]}`},

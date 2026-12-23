@@ -35,10 +35,11 @@ func (r Reference) Equals(other Reference) bool {
 	return r.Owner == other.Owner && r.Hostname == other.Hostname
 }
 
-// NewReferences extracts every hostname used by TrafficPolicy or AgentioConfig
+// NewReferences extracts every hostname used by TrafficPolicy, SecurityProfile or AgentioConfig
 // into a krt collection.
 func NewReferences(
 	trafficPolicies krt.Collection[model.TrafficPolicy],
+	securityProfiles krt.Collection[model.SecurityProfile],
 	configurations krt.Collection[model.AgentioConfiguration],
 	options ...krt.CollectionOption,
 ) krt.Collection[Reference] {
@@ -48,13 +49,31 @@ func NewReferences(
 			return trafficPolicyReferences(policy)
 		},
 		namedOptions(options, "dns-traffic-policy-references")...)
+	profiles := krt.NewManyCollection(
+		securityProfiles,
+		func(_ krt.HandlerContext, profile model.SecurityProfile) []Reference {
+			hosts := sets.New[string]()
+			for _, rule := range profile.Spec.TCPRules {
+				for _, match := range rule.Match {
+					for _, peer := range match.Peers {
+						if host := normalizeHostname(peer.FQDN); host != "" {
+							hosts.Insert(host)
+						}
+					}
+				}
+			}
+			return referencesFor("security-profile/"+profile.ResourceName(), hosts)
+		},
+		namedOptions(options, "dns-security-profile-references")...)
 	config := krt.NewManyCollection(
 		configurations,
 		func(_ krt.HandlerContext, configuration model.AgentioConfiguration) []Reference {
 			return configurationReferences(configuration)
 		},
 		namedOptions(options, "dns-agentio-config-references")...)
-	return krt.JoinCollection([]krt.Collection[Reference]{traffic, config}, namedOptions(options, "dns-references")...)
+	return krt.JoinCollection(
+		[]krt.Collection[Reference]{traffic, profiles, config},
+		namedOptions(options, "dns-references")...)
 }
 
 // Track retains DNS entries for the lifetime of their source references.

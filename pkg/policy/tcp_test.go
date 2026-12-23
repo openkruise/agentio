@@ -16,9 +16,15 @@ package policy
 
 import (
 	"net/netip"
+	"slices"
 	"testing"
 
 	agents "github.com/openkruise/agents-api/agents/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/openkruise/agentio/pkg/krt"
+	"github.com/openkruise/agentio/pkg/model"
 )
 
 func TestTCPRulesOrderedDestinationMatching(t *testing.T) {
@@ -71,6 +77,60 @@ func TestTCPRulesOrderedDestinationMatching(t *testing.T) {
 	}
 	if allow, _ := MatchTCPRules(empty.Rules, netip.MustParseAddrPort("192.0.2.1:443")); !allow {
 		t.Fatal("empty policy must allow")
+	}
+}
+
+func TestGlobalTCPPeers(t *testing.T) {
+	services := krt.NewStaticCollection(nil, []*corev1.Service{{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "root", Name: "db"},
+		Spec:       corev1.ServiceSpec{ClusterIP: "10.1.0.1"},
+	}}, krt.WithStop(t.Context().Done()))
+	inputs := testTrafficPolicyInputs("root", services, nil, nil, nil)
+	source := model.SecurityProfile{Global: true, Name: "global"}
+	source.Spec.TCPRules = []agents.TCPRule{{
+		Name:   "deny",
+		Action: agents.TCPActionDeny,
+		Match: []agents.TCPMatch{
+			{Peers: []agents.TrafficPolicyPeer{{FQDN: "missing.example.com"}}},
+			{
+				CIDRs: []string{"10.0.0.1"},
+				Peers: []agents.TrafficPolicyPeer{
+					{Service: &agents.TrafficPolicyServiceRef{Name: "db"}},
+					{CIDR: "192.0.2.123/24"},
+				},
+			},
+			{Ports: []int32{80}},
+		},
+	}}
+	compiled, err := CompileSecurityProfile(krt.TestingDummyContext{}, source, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := compiled.TCPPolicy.Rules[0].Match
+	if len(got) != 2 || !slices.Equal(got[0].Cidrs, []string{"10.0.0.1/32", "10.1.0.1/32", "192.0.2.0/24"}) ||
+		len(got[1].Cidrs) != 0 || !slices.Equal(got[1].Ports, []uint32{80}) {
+		t.Fatalf("unexpected TCP matches: %v", got)
+	}
+	if _, err := CompileTCPMatcher(source.Spec.TCPRules); err == nil {
+		t.Fatal("unresolved peers must not compile into a local wildcard matcher")
+	}
+}
+
+func TestValidateTCPPeers(t *testing.T) {
+	for _, peer := range []agents.TrafficPolicyPeer{
+		{CIDR: "10.0.0.0/33"},
+		{CIDR: "::ffff:192.0.2.1"},
+		{FQDN: "*.example.com"},
+		{Workload: &agents.TrafficPolicyWorkloadRef{Namespace: "demo", Selector: map[string]string{"bad label": "db"}}},
+	} {
+		rules := []agents.TCPRule{{
+			Name:   "invalid",
+			Action: agents.TCPActionAllow,
+			Match:  []agents.TCPMatch{{Peers: []agents.TrafficPolicyPeer{peer}}},
+		}}
+		if err := ValidateTCPRules(rules); err == nil {
+			t.Errorf("accepted invalid peer %+v", peer)
+		}
 	}
 }
 

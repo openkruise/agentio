@@ -291,6 +291,40 @@ tcpRules:
 
 The first rule allows either database address on port 5432 and any registry address in the subnet on port 443 or 8443. For example, `[2001:db8::10]:5432` and `192.0.2.65:8443` are allowed. The empty match clause in the last rule covers all IPv4 and IPv6 destinations on every port, so `[2001:db8::10]:443` and `192.0.2.65:5432` are denied. Keep this catch-all last.
 
+### Match Services, Pods and DNS addresses
+
+In a `SecurityProfile` or `GlobalSecurityProfile`, use `tcpRules[].match[].peers` to reuse destinations from a TrafficPolicy `to` list. Install the CRDs that declare `peers` and upgrade agentiod before applying these rules. For HTTP enforcement, set `epe.securityProfileSource: xds` first. The Kubernetes profile source cannot resolve peers. Sandbox annotations accept static TCP matches only.
+
+```yaml
+tcpRules:
+- name: allow-databases
+  match:
+  - peers:
+    - service:
+        name: database
+    - workload:
+        namespace: data
+        selector:
+          app: postgres
+    ports: [5432]
+  - peers:
+    - fqdn: db.example.com
+    ports: [443]
+  action: Allow
+- name: deny-rest
+  match: [{}]
+  action: Deny
+```
+
+Each peer specifies one of the following destinations.
+
+- `service` includes the Service's primary ClusterIP and EndpointSlice IP addresses. The namespace defaults to the profile namespace or, for a global profile, the root namespace. Use `name: "*"` for all Services in that namespace. Ports match the checked destination directly, without Service port translation.
+- `workload` selects Pod IPs by namespace and labels.
+- `fqdn` matches IPs from [cached DNS answers](../design/fqdn-resolution-and-cache.md). Other names sharing an IP can match too. Use application rules for HTTP domain or TLS SNI matching.
+- `cidr` matches an IP or network.
+
+A match accepts any address from its `cidrs` or `peers` and checks the ports in the same entry. An unresolved peer contributes no addresses. If all peers are unresolved and there are no static addresses, evaluation continues to the next match or rule. This applies to both Allow and Deny. Keep the final Deny when migrating an allowlist because the complete SecurityProfile chain defaults to allow.
+
 ### Check the destination after an HTTP header change
 
 For this example, keep the selector from the first manifest and use the following `rules` and `tcpRules` under `spec`.

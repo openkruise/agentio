@@ -82,7 +82,7 @@ func TestPolicyModelsUseSelector(t *testing.T) {
 					!reflect.DeepEqual(profile.Spec.Selector, tc.selector) {
 					t.Fatal("policy model changed the selector")
 				}
-				compiled, err := policy.CompileSecurityProfile(*profile)
+				compiled, err := policy.CompileSecurityProfile(nil, *profile, policy.TrafficPolicyInputs{})
 				if err != nil {
 					t.Fatal(err)
 				}

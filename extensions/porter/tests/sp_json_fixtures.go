@@ -108,7 +108,9 @@ func main() {
 			})
 		}
 		compiled, err := policy.CompileSecurityProfile(
+			nil,
 			model.SecurityProfile{UID: "bench-uid", Name: c.name, Namespace: "bench", Spec: spec},
+			policy.TrafficPolicyInputs{},
 		)
 		if err != nil {
 			panic(err)

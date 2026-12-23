@@ -35,7 +35,7 @@ import (
 // tests may provide an in-memory implementation.
 type HostnameResolver func(krt.HandlerContext, string) []netip.Addr
 
-// TrafficPolicyInputs carries the collections and indexes a TrafficPolicy uses to resolve peers.
+// TrafficPolicyInputs provides peer resolution for TrafficPolicy and shared SecurityProfile rules.
 type TrafficPolicyInputs struct {
 	RootNamespace string
 

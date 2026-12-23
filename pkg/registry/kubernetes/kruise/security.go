@@ -126,6 +126,13 @@ func SandboxSecurityProfile(sandbox metav1.Object) (*agents.SecurityProfileSpec,
 }
 
 func validateSandboxProfile(namespace string, spec *agents.SecurityProfileSpec) error {
+	for _, rule := range spec.TCPRules {
+		for _, match := range rule.Match {
+			if match.Peers != nil {
+				return fmt.Errorf("inline TCP rule %q cannot specify peers", rule.Name)
+			}
+		}
+	}
 	for _, input := range spec.Inputs {
 		if input.ConfigMap != nil && input.ConfigMap.Namespace != "" && input.ConfigMap.Namespace != namespace {
 			return fmt.Errorf("inline ConfigMap input %q must use the Sandbox namespace", input.Name)

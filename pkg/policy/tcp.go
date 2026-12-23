@@ -22,18 +22,69 @@ import (
 	agents "github.com/openkruise/agents-api/agents/v1alpha1"
 
 	securityv1 "github.com/openkruise/agentio/api/security/v1"
+	"github.com/openkruise/agentio/pkg/krt"
 )
 
 // CompileTCPRules validates and normalizes the inline gateway destination chain.
 func CompileTCPRules(rules []agents.TCPRule) (*securityv1.TCPPolicy, error) {
-	result := tcpPolicyFromRules(rules)
+	return compileTCPRules(rules, false)
+}
+
+// ValidateTCPRules checks shared rules before peer resolution. Even a rule
+// whose peers currently resolve to nothing must have a valid name, action and ports.
+func ValidateTCPRules(rules []agents.TCPRule) error {
+	_, err := compileTCPRules(rules, true)
+	return err
+}
+
+func compileTCPRules(rules []agents.TCPRule, shared bool) (*securityv1.TCPPolicy, error) {
+	result, err := tcpPolicyFromRules(rules, shared)
+	if err != nil {
+		return nil, err
+	}
 	if err := NormalizeTCPPolicy(result); err != nil {
 		return nil, err
 	}
 	return result, nil
 }
 
-func tcpPolicyFromRules(rules []agents.TCPRule) *securityv1.TCPPolicy {
+func compileSharedTCPRules(
+	ctx krt.HandlerContext, rules []agents.TCPRule, namespace string, inputs TrafficPolicyInputs,
+) (*securityv1.TCPPolicy, error) {
+	result, err := compileTCPRules(rules, true)
+	if err != nil {
+		return nil, err
+	}
+	var cache workloadPeerCache
+	kept := result.Rules[:0]
+	for i, rule := range result.Rules {
+		matches := rule.Match[:0]
+		for j, clause := range rule.Match {
+			peers := rules[i].Match[j].Peers
+			if len(peers) > 0 {
+				for _, address := range resolvePeers(ctx, peers, namespace, inputs, &cache) {
+					ip, _ := netip.AddrFromSlice(address.Address)
+					prefix := netip.PrefixFrom(ip, int(address.Length)).Masked()
+					clause.Cidrs = append(clause.Cidrs, prefix.String())
+				}
+				// An empty wire address list is a wildcard. Omit only this
+				// alternative when none of its declared destinations resolve.
+				if len(clause.Cidrs) == 0 {
+					continue
+				}
+			}
+			matches = append(matches, clause)
+		}
+		rule.Match = matches
+		if len(matches) > 0 {
+			kept = append(kept, rule)
+		}
+	}
+	result.Rules = kept
+	return result, nil
+}
+
+func tcpPolicyFromRules(rules []agents.TCPRule, shared bool) (*securityv1.TCPPolicy, error) {
 	result := &securityv1.TCPPolicy{}
 	for _, rule := range rules {
 		out := &securityv1.TCPRule{Name: rule.Name}
@@ -44,6 +95,14 @@ func tcpPolicyFromRules(rules []agents.TCPRule) *securityv1.TCPPolicy {
 			out.Action = securityv1.TCPAction_TCP_ACTION_DENY
 		}
 		for _, match := range rule.Match {
+			if len(match.Peers) > 0 {
+				if !shared {
+					return nil, fmt.Errorf("tcpRules %q: peers require a shared profile delivered via xDS", rule.Name)
+				}
+				if err := validateTCPPeers(match.Peers); err != nil {
+					return nil, fmt.Errorf("tcpRules %q: %w", rule.Name, err)
+				}
+			}
 			clause := &securityv1.TCPMatch{Cidrs: slices.Clone(match.CIDRs)}
 			for _, port := range match.Ports {
 				clause.Ports = append(clause.Ports, uint32(port))
@@ -52,7 +111,7 @@ func tcpPolicyFromRules(rules []agents.TCPRule) *securityv1.TCPPolicy {
 		}
 		result.Rules = append(result.Rules, out)
 	}
-	return result
+	return result, nil
 }
 
 // NormalizeTCPPolicy validates an unpublished policy and canonicalizes its CIDRs.
@@ -115,7 +174,11 @@ type TCPMatcher struct {
 
 // CompileTCPMatcher prepares the supplied SecurityProfile rules for repeated lookups.
 func CompileTCPMatcher(rules []agents.TCPRule) (TCPMatcher, error) {
-	return NewTCPMatcher(tcpPolicyFromRules(rules))
+	tcp, err := tcpPolicyFromRules(rules, false)
+	if err != nil {
+		return TCPMatcher{}, err
+	}
+	return NewTCPMatcher(tcp)
 }
 
 // NewTCPMatcher takes ownership of tcp and normalizes it in place.

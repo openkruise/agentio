@@ -162,12 +162,12 @@ func TestPolicyAttachmentValidation(t *testing.T) {
 }
 
 func TestPolicyAttachmentEqualityTracksOnlyReferenceFields(t *testing.T) {
-	policy, err := CompileSecurityProfile(model.SecurityProfile{
+	policy, err := CompileSecurityProfile(nil, model.SecurityProfile{
 		Name:         "security-profile",
 		Namespace:    "demo",
 		CreationTime: time.Unix(100, 0),
 		Spec:         securitySpec(nil, map[string]string{"app": "sandbox"}),
-	})
+	}, TrafficPolicyInputs{})
 	if err != nil {
 		t.Fatal(err)
 	}

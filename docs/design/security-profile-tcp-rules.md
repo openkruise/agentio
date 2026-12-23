@@ -75,6 +75,13 @@ for TCP decisions and SNI metadata.
 
 Adjacent SNI entries with identical action and port sets merge their domain lists.
 Entries separated by a different action remain ordered, including wildcard matches.
+Agentiod resolves shared TCP peers with the TrafficPolicy Service, EndpointSlice,
+Pod and DNS dependencies. Each profile owns its DNS references independently.
+Only concrete addresses reach the TCP wire format. A peer-only clause with no
+addresses is omitted, as is a rule left with no clauses. An explicit `{}`
+continues to match every destination. Address updates change the shared
+profile body and preserve Workload references.
+
 TCP rules retain their source order; shared profiles follow the existing priority
 ordering and precede the Sandbox profile.
 Porter uses an authenticated identity and one captured resource snapshot to return the ordered per-profile SNI/TCP view as a JSON string in `agentio:connection:policy` metadata. The gateway registers this immutable view in a worker-local shared store and passes its content hash through `agentio.connection.policy_hash`. CONNECT and TCP consumers hold references until the last consumer exits; SNI and TCP share one lazy parse per stored view. Raw TCP and unmatched TLS are authorized by the Rust network filter against the original address before TCP proxy connects. Explicit SNI passthrough resolves SNI and rechecks earlier profiles against the selected numeric address; its own TCP rules are skipped. TLS termination relays the full policy hash to the next listener. The passthrough profile boundary is not relayed. Missing or malformed connection policy fails closed; an empty profile list is valid and allows traffic. Porter emits only the grouped connection policy, without a flat SNI projection or an original-address decision. Only successfully compiled profiles are published; a missing referenced profile remains an unavailable dependency.
@@ -85,7 +92,7 @@ This changes native gateway deployment contracts: install the updated SecurityPr
 
 ## API dependency
 
-The API types and CRDs are available in [agents-api #67](https://github.com/openkruise/agents-api/pull/67). Agentio pins `github.com/openkruise/agents-api` to `v0.7.0-alpha1.0.20261113034313-6be2827c6155`; no local module replacement is required. TCP actions use the API's `TCPActionType` values `Allow` and `Deny`. Destination matches accept CIDRs and individual IP addresses.
+[agents-api #67](https://github.com/openkruise/agents-api/pull/67) introduced static TCP rules. Dynamic targets require the API and CRDs with `TCPMatch.peers`. TCP actions use the API's `TCPActionType` values `Allow` and `Deny`. Destination matches accept CIDRs and individual IP addresses.
 
 Sandbox annotations support `security-profile` and `e2b-network`, combined into one inline profile in the order `security-profile.rules → E2B.rules → security-profile.tcpRules → E2B.tcpRules`. The legacy `security-rules` array remains compatible but is mutually exclusive with `security-profile`. See the [Sandbox annotation reference](../reference/security-profile.md#sandbox-policy-annotations) for conversion and update semantics. Sandbox Manager writes the snapshots; its API and migration switch are separate from Agentio's annotation consumption.
 
