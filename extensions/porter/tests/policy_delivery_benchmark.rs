@@ -18,7 +18,7 @@ use agentio_porter::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use prost::Message;
-use prost_types::{Any, Struct, Value};
+use prost_types::{Any, Struct};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     hint::black_box,
@@ -632,34 +632,25 @@ impl Snapshot {
             Self::Lookup(value) => value,
         }
     }
-    fn tcp_projection(&self) -> Vec<Value> {
-        self.segments().iter().map(|p| p.tcp.project()).collect()
+    fn tcp_projection(&self) -> Vec<String> {
+        self.segments()
+            .iter()
+            .map(|p| serde_json::to_string(p.tcp.as_ref()).unwrap())
+            .collect()
     }
     fn response(&self) -> Vec<u8> {
-        let profiles = self
+        let profiles: Vec<_> = self
             .segments()
             .iter()
             .enumerate()
             .map(|(index, p)| {
-                view::object([
-                    ("uid".into(), view::string(index.to_string())),
-                    ("tcpPolicy".into(), p.tcp.project()),
-                    (
-                        "sniPolicy".into(),
-                        view::object([(
-                            "rules".into(),
-                            view::list(view::project_rules(&p.sni).collect()),
-                        )]),
-                    ),
-                ])
+                view::connection_profile_json(&index.to_string(), &p.sni, &p.tcp).unwrap()
             })
             .collect();
+        let policy = format!(r#"{{"profiles":[{}]}}"#, profiles.join(","));
         let metadata = view::object([(
             "connection".into(),
-            view::object([(
-                "policy".into(),
-                view::object([("profiles".into(), view::list(profiles))]),
-            )]),
+            view::object([("policy".into(), view::string(policy))]),
         )]);
         extproc::ProcessingResponse {
             response: Some(extproc::processing_response::Response::RequestHeaders(
@@ -766,10 +757,10 @@ fn delivery_semantics_self_check() {
             .unwrap() else {
                 unreachable!()
             };
-            assert_eq!(real.rules, *snapshot.segments()[0].sni);
+            let segment = &snapshot.segments()[0];
             assert_eq!(
-                real.tcp_policy.project(),
-                snapshot.segments()[0].tcp.project()
+                real.connection_json,
+                view::connection_profile_json(&real.uid, &segment.sni, &segment.tcp).unwrap()
             );
         }
         apply(&cache, mode, &plan(case, mode, "policy", 1)).unwrap();
@@ -920,14 +911,10 @@ fn delivery_semantics_self_check() {
             .tcp_projection()
             .iter()
             .map(|value| {
-                let Some(prost_types::value::Kind::StructValue(policy)) = &value.kind else {
-                    panic!("invalid policy")
-                };
-                let Some(prost_types::value::Kind::ListValue(rules)) = &policy.fields["rules"].kind
-                else {
-                    panic!("invalid rules")
-                };
-                rules.values.len()
+                serde_json::from_str::<serde_json::Value>(value).unwrap()["rules"]
+                    .as_array()
+                    .unwrap()
+                    .len()
             })
             .sum();
         assert_eq!(tcp_rules, layered.profiles * layered.tcp);
@@ -947,10 +934,8 @@ fn delivery_semantics_self_check() {
     })
     .unwrap();
     assert_eq!(
-        empty.tcp.project(),
-        tcp::Policy::compile(TcpPolicy::default())
-            .unwrap()
-            .project()
+        serde_json::to_value(empty.tcp.as_ref()).unwrap(),
+        serde_json::json!({"rules":[]})
     );
 }
 

@@ -16,7 +16,8 @@ use crate::{
     },
 };
 use prost::Message;
-use prost_types::{Any, Struct, Value, value::Kind};
+use prost_types::{Any, Struct, value::Kind};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 const UID: &str = "Kubernetes//Pod/ns/pod";
@@ -189,28 +190,27 @@ fn connection_profiles(response: extproc::ProcessingResponse) -> Vec<Value> {
     let Some(Kind::StructValue(connection)) = &fields["connection"].kind else {
         panic!("missing connection")
     };
-    let Some(Kind::StructValue(policy)) = &connection.fields["policy"].kind else {
-        panic!("missing policy")
+    let Some(Kind::StringValue(policy)) = &connection.fields["policy"].kind else {
+        panic!("missing connection policy JSON")
     };
-    let Some(Kind::ListValue(profiles)) = &policy.fields["profiles"].kind else {
-        panic!("missing profiles")
-    };
-    profiles.values.clone()
+    #[derive(serde::Deserialize)]
+    struct ConnectionPolicy {
+        profiles: Vec<Value>,
+    }
+    serde_json::from_str::<ConnectionPolicy>(policy)
+        .unwrap()
+        .profiles
 }
 
 fn assert_policies(response: extproc::ProcessingResponse, actions: &[Option<TcpAction>]) {
     let profiles = connection_profiles(response);
     assert_eq!(profiles.len(), actions.len());
     for (profile, action) in profiles.iter().zip(actions) {
-        let Some(Kind::StructValue(profile)) = &profile.kind else {
-            panic!("invalid profile")
-        };
         let source = SecurityProfile::decode(policy(*action).value.as_slice()).unwrap();
+        let expected = crate::tcp::Policy::compile(source.tcp_policy.unwrap()).unwrap();
         assert_eq!(
-            profile.fields["tcpPolicy"],
-            crate::tcp::Policy::compile(source.tcp_policy.unwrap())
-                .unwrap()
-                .project()
+            profile["tcpPolicy"],
+            serde_json::to_value(expected).unwrap()
         );
     }
 }
@@ -444,18 +444,14 @@ async fn shared_profiles_update_without_workload_and_preserve_binding_order() {
         ResourceKind::SecurityProfile,
         "second",
         &[],
-        second.clone(),
+        second,
     );
     let profiles = connection_profiles(p.handle(request("")).await.unwrap());
-    let Some(Kind::StructValue(profile)) = &profiles[0].kind else {
-        panic!("missing profile")
-    };
     assert_eq!(
-        profile.fields["sniPolicy"],
-        view::object([(
-            "rules".into(),
-            view::list(view::project_rules(&second.sni_policy.unwrap().rules).collect())
-        )])
+        profiles[0]["sniPolicy"],
+        serde_json::json!({
+            "rules":[{"action":"SNI_ACTION_PASSTHROUGH","match":{"sni":["blocked.example"],"ports":[443]}}]
+        })
     );
     assert_policies(
         p.handle(request("")).await.unwrap(),
@@ -709,15 +705,11 @@ async fn omitted_hbone_id_preserves_inline_tcp_and_sni_profiles() {
         );
         assert_policies(response.clone(), &[None, Some(TcpAction::Deny)]);
         let profiles = connection_profiles(response);
-        let Some(Kind::StructValue(inline)) = &profiles[1].kind else {
-            panic!("missing inline Sandbox profile");
-        };
         assert_eq!(
-            inline.fields["sniPolicy"],
-            view::object([(
-                "rules".into(),
-                view::list(view::project_rules(&profile.sni_policy.unwrap().rules).collect()),
-            )])
+            profiles[1]["sniPolicy"],
+            serde_json::json!({
+                "rules":[{"action":"SNI_ACTION_DENY","match":{"sni":["blocked.example"],"ports":[443]}}]
+            })
         );
         seed(
             &p.client,

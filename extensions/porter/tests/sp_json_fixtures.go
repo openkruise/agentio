@@ -97,9 +97,9 @@ func main() {
 			})
 		}
 		for i := 0; i < c.tcp; i++ {
-			cidr, action := fmt.Sprintf("198.51.100.%d/32", i%256), "deny"
+			cidr, action := fmt.Sprintf("198.51.100.%d/32", i%256), agents.TCPActionDeny
 			if i == c.tcp-1 {
-				cidr, action = "192.0.2.1/32", "allow"
+				cidr, action = "192.0.2.1/32", agents.TCPActionAllow
 			}
 			spec.TCPRules = append(spec.TCPRules, agents.TCPRule{
 				Name:   fmt.Sprintf("tcp-%d", i),

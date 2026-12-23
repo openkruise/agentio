@@ -744,14 +744,9 @@ func call(
 			m["workload"].GetStructValue().GetFields()["uid"].GetStringValue() != source(i).WorkloadAlias() {
 			return fmt.Errorf("wrong workload UID")
 		}
-		profiles := m["connection"].GetStructValue().GetFields()["policy"].GetStructValue().GetFields()["profiles"].GetListValue().
-			GetValues()
-		ruleCount := 0
-		for _, profile := range profiles {
-			ruleCount += len(
-				profile.GetStructValue().GetFields()["sniPolicy"].GetStructValue().GetFields()["rules"].GetListValue().
-					GetValues(),
-			)
+		ruleCount, err := sniRuleCount(m["connection"].GetStructValue().GetFields()["policy"])
+		if err != nil {
+			return err
 		}
 		want := 8
 		if mode == "sandbox" {
@@ -768,6 +763,34 @@ func call(
 		return fmt.Errorf("expected EOF: %w", e)
 	}
 	return nil
+}
+
+// Accept both formats so the load generator can compare Porter versions.
+func sniRuleCount(policy *structpb.Value) (int, error) {
+	count := 0
+	if raw, ok := policy.GetKind().(*structpb.Value_StringValue); ok {
+		var decoded struct {
+			Profiles []struct {
+				SNIPolicy struct {
+					Rules []struct{} `json:"rules"`
+				} `json:"sniPolicy"`
+			} `json:"profiles"`
+		}
+		if err := json.Unmarshal([]byte(raw.StringValue), &decoded); err != nil {
+			return 0, fmt.Errorf("decode connection policy: %w", err)
+		}
+		for _, profile := range decoded.Profiles {
+			count += len(profile.SNIPolicy.Rules)
+		}
+		return count, nil
+	}
+
+	profiles := policy.GetStructValue().GetFields()["profiles"].GetListValue().GetValues()
+	for _, profile := range profiles {
+		sni := profile.GetStructValue().GetFields()["sniPolicy"].GetStructValue()
+		count += len(sni.GetFields()["rules"].GetListValue().GetValues())
+	}
+	return count, nil
 }
 
 type phaseResult struct {

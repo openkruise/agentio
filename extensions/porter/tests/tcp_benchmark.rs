@@ -259,7 +259,11 @@ fn inventory(
     (resources, requests)
 }
 
-fn allowed(response: extproc::ProcessingResponse, profile_count: Option<usize>) {
+fn allowed(
+    response: extproc::ProcessingResponse,
+    profile_count: Option<usize>,
+    verify_count: bool,
+) {
     assert!(matches!(
         response.response,
         Some(extproc::processing_response::Response::RequestHeaders(_))
@@ -277,13 +281,14 @@ fn allowed(response: extproc::ProcessingResponse, profile_count: Option<usize>) 
     let Some(Kind::StructValue(connection)) = &agentio.fields["connection"].kind else {
         panic!("missing connection policy")
     };
-    let Some(Kind::StructValue(policy)) = &connection.fields["policy"].kind else {
+    let Some(Kind::StringValue(policy)) = &connection.fields["policy"].kind else {
         panic!("missing policy")
     };
-    let Some(Kind::ListValue(profiles)) = &policy.fields["profiles"].kind else {
-        panic!("missing profiles")
-    };
-    assert_eq!(profiles.values.len(), profile_count);
+    // Validate the projected profiles during warmup, outside the timed path.
+    if verify_count {
+        let policy: serde_json::Value = serde_json::from_str(policy).unwrap();
+        assert_eq!(policy["profiles"].as_array().unwrap().len(), profile_count);
+    }
 }
 
 fn report(case: &str, mode: &str, mut samples: Vec<f64>, elapsed: Duration) {
@@ -320,7 +325,7 @@ fn project_system_tcp_policy_benchmark() {
         let start = Instant::now();
         for _ in 0..500 {
             let now = Instant::now();
-            std::hint::black_box(policy.project());
+            std::hint::black_box(serde_json::to_string(&policy).unwrap());
             samples.push(now.elapsed().as_secs_f64() * 1e6);
         }
         report(
@@ -445,14 +450,16 @@ async fn run_cases(gateway: Gateway, sandbox_mode: bool, cases: &[(usize, usize)
             allowed(
                 processor.handle(request.clone()).await.unwrap(),
                 profile_count,
+                false,
             );
             durations.push(start.elapsed().as_secs_f64() * 1e6);
         }
         report(&case, "cold_handler_tls_ads", durations, begin.elapsed());
-        for _ in 0..1000 {
+        for warmup in 0..1000 {
             allowed(
                 processor.handle(requests[0].clone()).await.unwrap(),
                 profile_count,
+                warmup == 0,
             );
         }
         let begin = Instant::now();
@@ -462,6 +469,7 @@ async fn run_cases(gateway: Gateway, sandbox_mode: bool, cases: &[(usize, usize)
             allowed(
                 processor.handle(requests[0].clone()).await.unwrap(),
                 profile_count,
+                false,
             );
             durations.push(start.elapsed().as_secs_f64() * 1e6);
         }
@@ -499,7 +507,11 @@ async fn run_cases(gateway: Gateway, sandbox_mode: bool, cases: &[(usize, usize)
                             .await
                             .unwrap()
                             .into_inner();
-                        allowed(stream.message().await.unwrap().unwrap(), profile_count);
+                        allowed(
+                            stream.message().await.unwrap().unwrap(),
+                            profile_count,
+                            false,
+                        );
                         assert!(stream.message().await.unwrap().is_none());
                         durations.push(start.elapsed().as_secs_f64() * 1e6);
                     }

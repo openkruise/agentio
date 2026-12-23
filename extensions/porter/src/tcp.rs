@@ -5,14 +5,15 @@ use crate::wire::agentio::security::{TcpAction, TcpMatch, TcpPolicy};
 use anyhow::{Context, Result, ensure};
 use std::net::IpAddr;
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct Policy {
     rules: Vec<Rule>,
 }
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 struct Rule {
     name: String,
-    allow: bool,
+    action: &'static str,
+    #[serde(rename = "match")]
     clauses: Vec<TcpMatch>,
 }
 
@@ -44,67 +45,11 @@ impl Policy {
             }
             rules.push(Rule {
                 name: rule.name,
-                allow: action == TcpAction::Allow,
+                action: action.as_str_name(),
                 clauses: rule.r#match,
             });
         }
         Ok(Self { rules })
-    }
-
-    pub fn project(&self) -> prost_types::Value {
-        use crate::view::{list, object, string};
-        use prost_types::{Value, value::Kind};
-        object([(
-            "rules".into(),
-            list(
-                self.rules
-                    .iter()
-                    .map(|rule| {
-                        object([
-                            ("name".into(), string(&rule.name)),
-                            (
-                                "action".into(),
-                                string(if rule.allow {
-                                    "TCP_ACTION_ALLOW"
-                                } else {
-                                    "TCP_ACTION_DENY"
-                                }),
-                            ),
-                            (
-                                "match".into(),
-                                list(
-                                    rule.clauses
-                                        .iter()
-                                        .map(|clause| {
-                                            object([
-                                                (
-                                                    "cidrs".into(),
-                                                    list(clause.cidrs.iter().map(string).collect()),
-                                                ),
-                                                (
-                                                    "ports".into(),
-                                                    list(
-                                                        clause
-                                                            .ports
-                                                            .iter()
-                                                            .map(|p| Value {
-                                                                kind: Some(Kind::NumberValue(
-                                                                    f64::from(*p),
-                                                                )),
-                                                            })
-                                                            .collect(),
-                                                    ),
-                                                ),
-                                            ])
-                                        })
-                                        .collect(),
-                                ),
-                            ),
-                        ])
-                    })
-                    .collect(),
-            ),
-        )])
     }
 }
 
@@ -135,57 +80,19 @@ mod tests {
         let mut input = rules.clone();
         input[1].r#match[0].cidrs[1] = "fc00:0:0::/07".into();
         let policy = Policy::compile(TcpPolicy { rules: input }).unwrap();
-        let expected = crate::view::object([("rules".into(), crate::view::list(vec![]))]);
         assert_eq!(
-            Policy::compile(TcpPolicy::default()).unwrap().project(),
-            expected
+            serde_json::to_value(Policy::compile(TcpPolicy::default()).unwrap()).unwrap(),
+            serde_json::json!({"rules": []})
         );
-        let projected = policy.project();
-        let prost_types::value::Kind::StructValue(fields) = projected.kind.unwrap() else {
-            panic!("policy must be an object")
-        };
-        let prost_types::value::Kind::ListValue(rules_value) =
-            fields.fields["rules"].kind.as_ref().unwrap()
-        else {
-            panic!("rules must be a list")
-        };
-        assert_eq!(rules_value.values.len(), 2);
-        for (value, source) in rules_value.values.iter().zip(&rules) {
-            let Some(prost_types::value::Kind::StructValue(rule)) = &value.kind else {
-                panic!("invalid rule")
-            };
-            assert_eq!(rule.fields["name"], crate::view::string(&source.name));
-            assert_eq!(
-                rule.fields["action"],
-                crate::view::string(TcpAction::try_from(source.action).unwrap().as_str_name())
-            );
-            let Some(prost_types::value::Kind::ListValue(clauses)) = &rule.fields["match"].kind
-            else {
-                panic!("invalid clauses")
-            };
-            assert_eq!(clauses.values.len(), source.r#match.len());
-            for (value, source) in clauses.values.iter().zip(&source.r#match) {
-                let Some(prost_types::value::Kind::StructValue(clause)) = &value.kind else {
-                    panic!("invalid clause")
-                };
-                assert_eq!(
-                    clause.fields["cidrs"],
-                    crate::view::list(source.cidrs.iter().map(crate::view::string).collect())
-                );
-                assert_eq!(
-                    clause.fields["ports"],
-                    crate::view::list(
-                        source
-                            .ports
-                            .iter()
-                            .map(|port| prost_types::Value {
-                                kind: Some(prost_types::value::Kind::NumberValue(f64::from(*port)))
-                            })
-                            .collect()
-                    )
-                );
-            }
-        }
+        assert_eq!(
+            serde_json::to_value(policy).unwrap(),
+            serde_json::json!({
+                "rules":[
+                    {"name":"allow","action":"TCP_ACTION_ALLOW","match":[{"cidrs":["10.1.0.0/16"],"ports":[443]}]},
+                    {"name":"deny","action":"TCP_ACTION_DENY","match":[{"cidrs":["10.0.0.0/8","fc00::/7"],"ports":[]}]}
+                ]
+            })
+        );
         for cidr in ["invalid", "10.0.0.0/33", "::ffff:10.0.0.0/120"] {
             let mut bad = rules.clone();
             bad[0].r#match[0].cidrs = vec![cidr.into()];
