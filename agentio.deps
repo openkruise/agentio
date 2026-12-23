@@ -4,7 +4,7 @@
     "name": "ZTUNNEL_REPO_SHA",
     "repoName": "openkruise/ztunnel",
     "file": "",
-    "lastStableSHA": "cf600342e7f66d9f90013107767b68741fb80ba9"
+    "lastStableSHA": "3a0ff8ac7d3816b6d7fe8a8a1fee8b1eafe79e87"
   },
   {
     "_comment": "Immutable digest of the multi-architecture proxy image.",
