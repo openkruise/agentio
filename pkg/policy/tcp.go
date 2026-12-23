@@ -30,8 +30,8 @@ func CompileTCPRules(rules []agents.TCPRule) (*securityv1.TCPPolicy, error) {
 	return compileTCPRules(rules, false)
 }
 
-// ValidateTCPRules checks shared rules before peer resolution. Even a rule
-// whose peers currently resolve to nothing must have a valid name, action and ports.
+// ValidateTCPRules checks names, actions, ports and destinations even when
+// the configured targets currently resolve to no addresses.
 func ValidateTCPRules(rules []agents.TCPRule) error {
 	_, err := compileTCPRules(rules, true)
 	return err
@@ -60,7 +60,7 @@ func compileSharedTCPRules(
 	for i, rule := range result.Rules {
 		matches := rule.Match[:0]
 		for j, clause := range rule.Match {
-			peers := rules[i].Match[j].Peers
+			peers := tcpDestinationPeers(rules[i].Match[j])
 			if len(peers) > 0 {
 				for _, address := range resolvePeers(ctx, peers, namespace, inputs, &cache) {
 					ip, _ := netip.AddrFromSlice(address.Address)
@@ -84,6 +84,22 @@ func compileSharedTCPRules(
 	return result, nil
 }
 
+// Adapt the flat TCP match to the existing TrafficPolicy resolver. Literal
+// CIDRs are already normalized on the wire clause and need no lookup.
+func tcpDestinationPeers(match agents.TCPMatch) []agents.TrafficPolicyPeer {
+	peers := make([]agents.TrafficPolicyPeer, 0, len(match.FQDNs)+len(match.Services)+len(match.Workloads))
+	for _, host := range match.FQDNs {
+		peers = append(peers, agents.TrafficPolicyPeer{FQDN: host})
+	}
+	for i := range match.Services {
+		peers = append(peers, agents.TrafficPolicyPeer{Service: &match.Services[i]})
+	}
+	for i := range match.Workloads {
+		peers = append(peers, agents.TrafficPolicyPeer{Workload: &match.Workloads[i]})
+	}
+	return peers
+}
+
 func tcpPolicyFromRules(rules []agents.TCPRule, shared bool) (*securityv1.TCPPolicy, error) {
 	result := &securityv1.TCPPolicy{}
 	for _, rule := range rules {
@@ -95,11 +111,14 @@ func tcpPolicyFromRules(rules []agents.TCPRule, shared bool) (*securityv1.TCPPol
 			out.Action = securityv1.TCPAction_TCP_ACTION_DENY
 		}
 		for _, match := range rule.Match {
-			if len(match.Peers) > 0 {
+			if len(match.FQDNs)+len(match.Services)+len(match.Workloads) > 0 {
 				if !shared {
-					return nil, fmt.Errorf("tcpRules %q: peers require a shared profile delivered via xDS", rule.Name)
+					return nil, fmt.Errorf(
+						"tcpRules %q: fqdns, services and workloads require a shared profile delivered via xDS",
+						rule.Name,
+					)
 				}
-				if err := validateTCPPeers(match.Peers); err != nil {
+				if err := validateTCPDestinations(match); err != nil {
 					return nil, fmt.Errorf("tcpRules %q: %w", rule.Name, err)
 				}
 			}

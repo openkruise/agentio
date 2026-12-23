@@ -128,8 +128,8 @@ func SandboxSecurityProfile(sandbox metav1.Object) (*agents.SecurityProfileSpec,
 func validateSandboxProfile(namespace string, spec *agents.SecurityProfileSpec) error {
 	for _, rule := range spec.TCPRules {
 		for _, match := range rule.Match {
-			if match.Peers != nil {
-				return fmt.Errorf("inline TCP rule %q cannot specify peers", rule.Name)
+			if match.FQDNs != nil || match.Services != nil || match.Workloads != nil {
+				return fmt.Errorf("inline TCP rule %q cannot specify fqdns, services or workloads", rule.Name)
 			}
 		}
 	}

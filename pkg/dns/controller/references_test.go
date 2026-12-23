@@ -70,9 +70,7 @@ func TestReferencesRetainSharedHostnameUntilLastOwnerIsDeleted(t *testing.T) {
 		Name:      "api",
 		Namespace: "demo",
 		Spec: agentsv1alpha1.SecurityProfileSpec{TCPRules: []agentsv1alpha1.TCPRule{{
-			Match: []agentsv1alpha1.TCPMatch{{Peers: []agentsv1alpha1.TrafficPolicyPeer{
-				{FQDN: "API.EXAMPLE.COM."}, {FQDN: "api.example.com"},
-			}}},
+			Match: []agentsv1alpha1.TCPMatch{{FQDNs: []string{"API.EXAMPLE.COM.", "api.example.com"}}},
 		}}},
 	})
 	configurations.ConditionalUpdateObject(model.AgentioConfiguration{Value: &configv1.AgentioConfig{

@@ -35,7 +35,7 @@ import (
 	"github.com/openkruise/agentio/pkg/model"
 )
 
-func TestSecurityProfileTCPPeerUpdates(t *testing.T) {
+func TestSecurityProfileTCPDestinationUpdates(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stop := krt.WithStop(t.Context().Done())
 		services := krt.NewMutableCollection[*corev1.Service](nil, nil, stop)
@@ -51,8 +51,8 @@ func TestSecurityProfileTCPPeerUpdates(t *testing.T) {
 		source := model.SecurityProfile{UID: "uid", Name: "database", Namespace: "demo"}
 		if err := json.Unmarshal([]byte(`{"tcpRules":[
 			{"name":"allow","action":"Allow","match":[
-				{"peers":[{"service":{"name":"db"}},{"workload":{"namespace":"data","selector":{"app":"db"}}}],"ports":[5432]},
-				{"peers":[{"fqdn":"db.example.com"}],"ports":[443]}]},
+				{"services":[{"name":"db"}],"workloads":[{"namespace":"data","selector":{"app":"db"}}],"ports":[5432]},
+				{"fqdns":["db.example.com"],"ports":[443]}]},
 			{"name":"deny-rest","action":"Deny","match":[{}]}
 		]}`), &source.Spec); err != nil {
 			t.Fatal(err)

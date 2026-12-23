@@ -81,27 +81,17 @@ func ValidateTrafficPolicy(spec agentsv1alpha1.TrafficPolicySpec) field.ErrorLis
 	return errs
 }
 
-func validateTCPPeers(peers []agentsv1alpha1.TrafficPolicyPeer) error {
-	for i, peer := range peers {
-		switch {
-		case peer.CIDR != "":
-			prefix, err := parsePrefix(peer.CIDR)
-			if err != nil {
-				return fmt.Errorf("peers[%d]: invalid CIDR %q: %w", i, peer.CIDR, err)
-			}
-			if prefix.Addr().Is4In6() || strings.Contains(peer.CIDR, "%") {
-				return fmt.Errorf("peers[%d]: unsupported IP or CIDR %q", i, peer.CIDR)
-			}
-		case peer.FQDN != "":
-			host := strings.TrimSuffix(strings.ToLower(peer.FQDN), ".")
-			if problems := kubevalidation.IsDNS1123Subdomain(host); len(problems) != 0 {
-				return fmt.Errorf("peers[%d]: invalid FQDN %q: %s", i, peer.FQDN, strings.Join(problems, ", "))
-			}
-		case peer.Workload != nil:
-			selector := metav1.LabelSelector{MatchLabels: peer.Workload.Selector}
-			if _, err := metav1.LabelSelectorAsSelector(&selector); err != nil {
-				return fmt.Errorf("peers[%d]: invalid workload selector: %w", i, err)
-			}
+func validateTCPDestinations(match agentsv1alpha1.TCPMatch) error {
+	for i, fqdn := range match.FQDNs {
+		host := strings.TrimSuffix(strings.ToLower(fqdn), ".")
+		if problems := kubevalidation.IsDNS1123Subdomain(host); len(problems) != 0 {
+			return fmt.Errorf("fqdns[%d]: invalid FQDN %q: %s", i, fqdn, strings.Join(problems, ", "))
+		}
+	}
+	for i, workload := range match.Workloads {
+		selector := metav1.LabelSelector{MatchLabels: workload.Selector}
+		if _, err := metav1.LabelSelectorAsSelector(&selector); err != nil {
+			return fmt.Errorf("workloads[%d]: invalid workload selector: %w", i, err)
 		}
 	}
 	return nil

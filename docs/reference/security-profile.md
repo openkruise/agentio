@@ -293,22 +293,28 @@ The first rule allows either database address on port 5432 and any registry addr
 
 ### Match Services, Pods and DNS addresses
 
-In a `SecurityProfile` or `GlobalSecurityProfile`, use `tcpRules[].match[].peers` to reuse destinations from a TrafficPolicy `to` list. Install the CRDs that declare `peers` and upgrade agentiod before applying these rules. For HTTP enforcement, set `epe.securityProfileSource: xds` first. The Kubernetes profile source cannot resolve peers. Sandbox annotations accept static TCP matches only.
+Each `tcpRules[].match[]` entry in a `SecurityProfile` or `GlobalSecurityProfile` can combine four address lists. The destination must match an address from any of the lists and a port in the same entry. Omitting all address conditions matches any address.
+
+- `cidrs` matches IP addresses and networks.
+- `fqdns` matches IPs from [cached DNS answers](../design/fqdn-resolution-and-cache.md) for exact names. Other names sharing an IP can match too. Use application rules for HTTP domain or TLS SNI matching.
+- `services` includes each Service's primary ClusterIP and EndpointSlice IP addresses. The namespace defaults to the profile namespace or, for a global profile, the root namespace. Use `name: "*"` for all Services in that namespace. Ports match the checked destination directly, without Service port translation.
+- `workloads` selects Pod IPs by namespace and labels.
+
+Install the updated CRDs and upgrade agentiod before using dynamic destinations. For HTTP enforcement, set `epe.securityProfileSource: xds` first. The Kubernetes profile source and Sandbox annotations support only `cidrs` and `ports` in TCP matches.
 
 ```yaml
 tcpRules:
 - name: allow-databases
   match:
-  - peers:
-    - service:
-        name: database
-    - workload:
-        namespace: data
-        selector:
-          app: postgres
+  - cidrs: ["192.0.2.10"]
+    services:
+    - name: database
+    workloads:
+    - namespace: data
+      selector:
+        app: postgres
     ports: [5432]
-  - peers:
-    - fqdn: db.example.com
+  - fqdns: [db.example.com]
     ports: [443]
   action: Allow
 - name: deny-rest
@@ -316,14 +322,7 @@ tcpRules:
   action: Deny
 ```
 
-Each peer specifies one of the following destinations.
-
-- `service` includes the Service's primary ClusterIP and EndpointSlice IP addresses. The namespace defaults to the profile namespace or, for a global profile, the root namespace. Use `name: "*"` for all Services in that namespace. Ports match the checked destination directly, without Service port translation.
-- `workload` selects Pod IPs by namespace and labels.
-- `fqdn` matches IPs from [cached DNS answers](../design/fqdn-resolution-and-cache.md). Other names sharing an IP can match too. Use application rules for HTTP domain or TLS SNI matching.
-- `cidr` matches an IP or network.
-
-A match accepts any address from its `cidrs` or `peers` and checks the ports in the same entry. An unresolved peer contributes no addresses. If all peers are unresolved and there are no static addresses, evaluation continues to the next match or rule. This applies to both Allow and Deny. Keep the final Deny when migrating an allowlist because the complete SecurityProfile chain defaults to allow.
+If the Service and Pod selectors return no addresses, the first entry still allows `192.0.2.10:5432`. If DNS has no valid answer, the second entry matches nothing and evaluation continues to `deny-rest`. Unresolved destinations contribute no addresses for both Allow and Deny rules. Keep the final Deny when migrating an allowlist because the complete SecurityProfile chain defaults to allow.
 
 ### Check the destination after an HTTP header change
 

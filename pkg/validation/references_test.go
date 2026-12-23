@@ -34,12 +34,12 @@ func TestSecurityProfileServiceExistence(t *testing.T) {
 		servicesSynced: krt.NewStatic(new(true), true, stop).AsCollection(),
 	}
 	src := model.SecurityProfile{Global: true}
-	src.Spec.TCPRules = []agents.TCPRule{{Match: []agents.TCPMatch{{Peers: []agents.TrafficPolicyPeer{
-		{Service: &agents.TrafficPolicyServiceRef{Name: "*"}},
-		{Service: &agents.TrafficPolicyServiceRef{Name: "db"}},
+	src.Spec.TCPRules = []agents.TCPRule{{Match: []agents.TCPMatch{{Services: []agents.TrafficPolicyServiceRef{
+		{Name: "*"},
+		{Name: "db"},
 	}}}}}
 	issues := checker.SecurityProfile(nil, src)
-	if len(issues) != 1 || issues[0].Field != "spec.tcpRules[0].match[0].peers[1].service.name" ||
+	if len(issues) != 1 || issues[0].Field != "spec.tcpRules[0].match[0].services[1].name" ||
 		issues[0].Reason != "ServiceNotFound" {
 		t.Fatalf("missing Service warning: %v", issues)
 	}

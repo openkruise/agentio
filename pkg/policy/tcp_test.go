@@ -80,7 +80,7 @@ func TestTCPRulesOrderedDestinationMatching(t *testing.T) {
 	}
 }
 
-func TestGlobalTCPPeers(t *testing.T) {
+func TestGlobalTCPDestinations(t *testing.T) {
 	services := krt.NewStaticCollection(nil, []*corev1.Service{{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "root", Name: "db"},
 		Spec:       corev1.ServiceSpec{ClusterIP: "10.1.0.1"},
@@ -91,13 +91,11 @@ func TestGlobalTCPPeers(t *testing.T) {
 		Name:   "deny",
 		Action: agents.TCPActionDeny,
 		Match: []agents.TCPMatch{
-			{Peers: []agents.TrafficPolicyPeer{{FQDN: "missing.example.com"}}},
+			{FQDNs: []string{"missing.example.com"}},
 			{
-				CIDRs: []string{"10.0.0.1"},
-				Peers: []agents.TrafficPolicyPeer{
-					{Service: &agents.TrafficPolicyServiceRef{Name: "db"}},
-					{CIDR: "192.0.2.123/24"},
-				},
+				CIDRs:    []string{"10.0.0.1", "192.0.2.123/24"},
+				FQDNs:    []string{"missing.example.com"},
+				Services: []agents.TrafficPolicyServiceRef{{Name: "db"}},
 			},
 			{Ports: []int32{80}},
 		},
@@ -107,29 +105,29 @@ func TestGlobalTCPPeers(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := compiled.TCPPolicy.Rules[0].Match
-	if len(got) != 2 || !slices.Equal(got[0].Cidrs, []string{"10.0.0.1/32", "10.1.0.1/32", "192.0.2.0/24"}) ||
+	if len(got) != 2 || !slices.Equal(got[0].Cidrs, []string{"10.0.0.1/32", "192.0.2.0/24", "10.1.0.1/32"}) ||
 		len(got[1].Cidrs) != 0 || !slices.Equal(got[1].Ports, []uint32{80}) {
 		t.Fatalf("unexpected TCP matches: %v", got)
 	}
 	if _, err := CompileTCPMatcher(source.Spec.TCPRules); err == nil {
-		t.Fatal("unresolved peers must not compile into a local wildcard matcher")
+		t.Fatal("unresolved destinations must not compile into a local wildcard matcher")
 	}
 }
 
-func TestValidateTCPPeers(t *testing.T) {
-	for _, peer := range []agents.TrafficPolicyPeer{
-		{CIDR: "10.0.0.0/33"},
-		{CIDR: "::ffff:192.0.2.1"},
-		{FQDN: "*.example.com"},
-		{Workload: &agents.TrafficPolicyWorkloadRef{Namespace: "demo", Selector: map[string]string{"bad label": "db"}}},
+func TestValidateTCPDestinations(t *testing.T) {
+	for _, match := range []agents.TCPMatch{
+		{CIDRs: []string{"10.0.0.0/33"}},
+		{CIDRs: []string{"::ffff:192.0.2.1"}},
+		{FQDNs: []string{"*.example.com"}},
+		{Workloads: []agents.TrafficPolicyWorkloadRef{{Namespace: "demo", Selector: map[string]string{"bad label": "db"}}}},
 	} {
 		rules := []agents.TCPRule{{
 			Name:   "invalid",
 			Action: agents.TCPActionAllow,
-			Match:  []agents.TCPMatch{{Peers: []agents.TrafficPolicyPeer{peer}}},
+			Match:  []agents.TCPMatch{match},
 		}}
 		if err := ValidateTCPRules(rules); err == nil {
-			t.Errorf("accepted invalid peer %+v", peer)
+			t.Errorf("accepted invalid destination %+v", match)
 		}
 	}
 }

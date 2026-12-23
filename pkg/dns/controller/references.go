@@ -55,8 +55,8 @@ func NewReferences(
 			hosts := sets.New[string]()
 			for _, rule := range profile.Spec.TCPRules {
 				for _, match := range rule.Match {
-					for _, peer := range match.Peers {
-						if host := normalizeHostname(peer.FQDN); host != "" {
+					for _, fqdn := range match.FQDNs {
+						if host := normalizeHostname(fqdn); host != "" {
 							hosts.Insert(host)
 						}
 					}

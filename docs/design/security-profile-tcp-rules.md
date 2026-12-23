@@ -75,10 +75,12 @@ for TCP decisions and SNI metadata.
 
 Adjacent SNI entries with identical action and port sets merge their domain lists.
 Entries separated by a different action remain ordered, including wildcard matches.
-Agentiod resolves shared TCP peers with the TrafficPolicy Service, EndpointSlice,
-Pod and DNS dependencies. Each profile owns its DNS references independently.
-Only concrete addresses reach the TCP wire format. A peer-only clause with no
-addresses is omitted, as is a rule left with no clauses. An explicit `{}`
+
+Agentiod resolves `fqdns`, `services` and `workloads` using the same DNS, Service,
+EndpointSlice and Pod dependencies as TrafficPolicy. Each profile owns its DNS
+references independently. Agentiod combines the resolved addresses with `cidrs`
+in each clause and preserves its ports. It omits a clause whose configured
+destinations yield no addresses and a rule left with no clauses. An explicit `{}`
 continues to match every destination. Address updates change the shared
 profile body and preserve Workload references.
 
@@ -92,7 +94,7 @@ This changes native gateway deployment contracts: install the updated SecurityPr
 
 ## API dependency
 
-[agents-api #67](https://github.com/openkruise/agents-api/pull/67) introduced static TCP rules. Dynamic targets require the API and CRDs with `TCPMatch.peers`. TCP actions use the API's `TCPActionType` values `Allow` and `Deny`. Destination matches accept CIDRs and individual IP addresses.
+[agents-api #67](https://github.com/openkruise/agents-api/pull/67) introduced static TCP rules. Dynamic targets require the API and CRDs with `TCPMatch.fqdns`, `TCPMatch.services` and `TCPMatch.workloads`. TCP actions use the API's `TCPActionType` values `Allow` and `Deny`. Destination matches accept CIDRs and individual IP addresses.
 
 Sandbox annotations support `security-profile` and `e2b-network`, combined into one inline profile in the order `security-profile.rules → E2B.rules → security-profile.tcpRules → E2B.tcpRules`. The legacy `security-rules` array remains compatible but is mutually exclusive with `security-profile`. See the [Sandbox annotation reference](../reference/security-profile.md#sandbox-policy-annotations) for conversion and update semantics. Sandbox Manager writes the snapshots; its API and migration switch are separate from Agentio's annotation consumption.
 
