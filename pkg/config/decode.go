@@ -30,7 +30,7 @@ import (
 
 // Apply decodes YAML/JSON onto a copy of base, which must be non-nil. Omitted
 // and null fields preserve base; supplied fields replace lists and submessages.
-// Unknown fields are ignored with a warning.
+// Unknown fields are ignored with a warning except inside ext_proc authentication.
 // Invalid known fields, duplicate YAML keys, and conflicting oneof members are errors.
 func Apply[T proto.Message](content string, base T) (T, error) {
 	var zero T
@@ -79,6 +79,11 @@ func Apply[T proto.Message](content string, base T) (T, error) {
 func discardUnknownFields(value any, message protoreflect.MessageDescriptor, path string) []string {
 	// Well-known types have custom JSON encodings, including arbitrary Struct keys.
 	if message == nil || message.ParentFile().Package() == "google.protobuf" {
+		return nil
+	}
+	// Keep Secret selection strict. Ignoring a namespace would silently select
+	// a same-named Secret in the root namespace.
+	if message.FullName() == "agentio.config.v1.ExtProcAuthentication" {
 		return nil
 	}
 	object, ok := value.(map[string]any)

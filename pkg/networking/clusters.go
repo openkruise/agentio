@@ -23,6 +23,10 @@ import (
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpointv3 "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
+	injectorv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/credential_injector/v3"
+	codecv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/upstream_codec/v3"
+	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
+	genericv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/http/injected_credentials/generic/v3"
 	internalupstreamv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/internal_upstream/v3"
 	rawbufferv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/raw_buffer/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
@@ -295,7 +299,10 @@ func (b *resourceBuilder) buildExtProcCluster(provider *configv1.ExtProcProvider
 			httpSettings.GetMaxRequestsPerConnection(),
 		)
 	}
-	protocolAny := b.pack(protocol)
+	secrets, ready := b.extProcTLSSecrets[name]
+	if provider.GetAuthentication() != nil && ready {
+		protocol.HttpFilters = b.extProcAuthFilters(secrets.Token)
+	}
 	cluster := &clusterv3.Cluster{
 		Name:                 name,
 		AltStatName:          delimitedStatsPrefix(name),
@@ -322,7 +329,7 @@ func (b *resourceBuilder) buildExtProcCluster(provider *configv1.ExtProcProvider
 				},
 			},
 		},
-		TypedExtensionProtocolOptions: map[string]*anypb.Any{httpProtocolOptionsType: protocolAny},
+		TypedExtensionProtocolOptions: map[string]*anypb.Any{httpProtocolOptionsType: b.pack(protocol)},
 	}
 	if provider.GetServiceRef() != nil {
 		cluster.ClusterDiscoveryType = &clusterv3.Cluster_Type{Type: clusterv3.Cluster_EDS}
@@ -335,64 +342,97 @@ func (b *resourceBuilder) buildExtProcCluster(provider *configv1.ExtProcProvider
 			},
 		}
 	}
-	settings := provider.GetTls()
-	if settings.GetMode() == configv1.ExtProcTLSSettings_MUTUAL {
-		cert := &tlsv3.SdsSecretConfig{Name: model.GatewayIdentitySecret, SdsConfig: workloadSDSConfigSource()}
-		trust := &tlsv3.SdsSecretConfig{Name: model.GatewayRootSecret, SdsConfig: workloadSDSConfigSource()}
-		peerIDs := settings.GetPeerSpiffeIds()
-		if model.ExtProcUsesCertificateRefs(settings) {
-			secrets, ready := b.extProcTLSSecrets[name]
-			if !ready {
-				// Removing SDS resources alone can leave a cluster using stale credentials.
-				cluster.ClusterDiscoveryType = &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC}
-				cluster.LoadAssignment = &endpointv3.ClusterLoadAssignment{ClusterName: name}
-				cluster.EdsClusterConfig = nil
-				return cluster
-			}
-			cert = &tlsv3.SdsSecretConfig{Name: secrets.Certificate, SdsConfig: adsConfigSource()}
-			trust = &tlsv3.SdsSecretConfig{Name: secrets.ValidationContext, SdsConfig: adsConfigSource()}
-			peerIDs = settings.GetServerSpiffeIds()
-		}
-		var peers []*tlsv3.SubjectAltNameMatcher
-		for _, id := range peerIDs {
-			peers = append(peers, &tlsv3.SubjectAltNameMatcher{
-				SanType: tlsv3.SubjectAltNameMatcher_URI,
-				Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: id}},
-			})
-		}
-		if host := settings.GetServerName(); host != "" {
-			peers = append(peers, &tlsv3.SubjectAltNameMatcher{
-				SanType: tlsv3.SubjectAltNameMatcher_DNS,
-				Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: host}},
-			})
-		}
-		tlsConfig := b.pack(&tlsv3.UpstreamTlsContext{
-			Sni: settings.GetServerName(),
-			// Do not reuse authenticated sessions across trust-bundle rotations.
-			MaxSessionKeys: wrapperspb.UInt32(0),
-			CommonTlsContext: &tlsv3.CommonTlsContext{
-				TlsParams: &tlsv3.TlsParameters{
-					TlsMinimumProtocolVersion: tlsv3.TlsParameters_TLSv1_3,
-					TlsMaximumProtocolVersion: tlsv3.TlsParameters_TLSv1_3,
-				},
-				AlpnProtocols:                  []string{"h2"},
-				TlsCertificateSdsSecretConfigs: []*tlsv3.SdsSecretConfig{cert},
-				ValidationContextType: &tlsv3.CommonTlsContext_CombinedValidationContext{
-					CombinedValidationContext: &tlsv3.CommonTlsContext_CombinedCertificateValidationContext{
-						DefaultValidationContext: &tlsv3.CertificateValidationContext{
-							MatchTypedSubjectAltNames: peers,
-						},
-						ValidationContextSdsSecretConfig: trust,
-					},
-				},
-			},
-		})
-		cluster.TransportSocket = &corev3.TransportSocket{
-			Name:       "envoy.transport_sockets.tls",
-			ConfigType: &corev3.TransportSocket_TypedConfig{TypedConfig: tlsConfig},
-		}
+	if model.ExtProcUsesSecrets(provider) && !ready {
+		// Removing SDS resources alone can leave a cluster using stale credentials.
+		cluster.ClusterDiscoveryType = &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC}
+		cluster.LoadAssignment = &endpointv3.ClusterLoadAssignment{ClusterName: name}
+		cluster.EdsClusterConfig = nil
+		return cluster
+	}
+	if provider.GetTls().GetMode() != configv1.ExtProcTLSSettings_DISABLE {
+		cluster.TransportSocket = b.extProcTLSSocket(provider, secrets)
 	}
 	return cluster
+}
+
+// Attach the injector to the processor's upstream cluster only. Sandbox requests
+// to the same host use separate forwarding clusters.
+func (b *resourceBuilder) extProcAuthFilters(token string) []*hcmv3.HttpFilter {
+	return []*hcmv3.HttpFilter{
+		httpFilter("envoy.filters.http.credential_injector", b.pack(&injectorv3.CredentialInjector{
+			Overwrite: true,
+			Credential: &corev3.TypedExtensionConfig{
+				Name: "envoy.http.injected_credentials.generic",
+				TypedConfig: b.pack(&genericv3.Generic{
+					Credential:        &tlsv3.SdsSecretConfig{Name: token, SdsConfig: adsConfigSource()},
+					HeaderValuePrefix: "Bearer ",
+				}),
+			},
+		})),
+		httpFilter("envoy.filters.http.upstream_codec", b.pack(&codecv3.UpstreamCodec{})),
+	}
+}
+
+func (b *resourceBuilder) extProcTLSSocket(
+	provider *configv1.ExtProcProvider, secrets ExtProcTLSSecrets,
+) *corev3.TransportSocket {
+	settings := provider.GetTls()
+	host := model.ExtProcServerName(provider)
+	peerIDs := settings.GetServerSpiffeIds()
+	common := &tlsv3.CommonTlsContext{
+		TlsParams: &tlsv3.TlsParameters{
+			TlsMinimumProtocolVersion: tlsv3.TlsParameters_TLSv1_3,
+			TlsMaximumProtocolVersion: tlsv3.TlsParameters_TLSv1_3,
+		},
+		AlpnProtocols: []string{"h2"},
+	}
+	var trust *tlsv3.SdsSecretConfig
+	if secrets.ValidationContext != "" {
+		trust = &tlsv3.SdsSecretConfig{Name: secrets.ValidationContext, SdsConfig: adsConfigSource()}
+	}
+	if settings.GetMode() == configv1.ExtProcTLSSettings_MUTUAL {
+		cert := &tlsv3.SdsSecretConfig{Name: secrets.Certificate, SdsConfig: adsConfigSource()}
+		if !model.ExtProcUsesCertificateRefs(settings) {
+			cert = &tlsv3.SdsSecretConfig{Name: model.GatewayIdentitySecret, SdsConfig: workloadSDSConfigSource()}
+			trust = &tlsv3.SdsSecretConfig{Name: model.GatewayRootSecret, SdsConfig: workloadSDSConfigSource()}
+			peerIDs = settings.GetPeerSpiffeIds()
+		}
+		common.TlsCertificateSdsSecretConfigs = []*tlsv3.SdsSecretConfig{cert}
+	}
+	var peers []*tlsv3.SubjectAltNameMatcher
+	for _, id := range peerIDs {
+		peers = append(peers, &tlsv3.SubjectAltNameMatcher{
+			SanType: tlsv3.SubjectAltNameMatcher_URI,
+			Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: id}},
+		})
+	}
+	if host != "" {
+		peers = append(peers, &tlsv3.SubjectAltNameMatcher{
+			SanType: tlsv3.SubjectAltNameMatcher_DNS,
+			Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: host}},
+		})
+	}
+	validation := &tlsv3.CertificateValidationContext{MatchTypedSubjectAltNames: peers}
+	if trust == nil {
+		validation.TrustedCa = upstreamTrustedCA(b.upstreamTrustBundle)
+		common.ValidationContextType = &tlsv3.CommonTlsContext_ValidationContext{ValidationContext: validation}
+	} else {
+		common.ValidationContextType = &tlsv3.CommonTlsContext_CombinedValidationContext{
+			CombinedValidationContext: &tlsv3.CommonTlsContext_CombinedCertificateValidationContext{
+				DefaultValidationContext:         validation,
+				ValidationContextSdsSecretConfig: trust,
+			},
+		}
+	}
+	return &corev3.TransportSocket{
+		Name: "envoy.transport_sockets.tls",
+		ConfigType: &corev3.TransportSocket_TypedConfig{TypedConfig: b.pack(&tlsv3.UpstreamTlsContext{
+			Sni: host,
+			// Do not reuse authenticated sessions across trust-bundle rotations.
+			MaxSessionKeys:   wrapperspb.UInt32(0),
+			CommonTlsContext: common,
+		})},
+	}
 }
 
 func defaultCircuitBreakers() *clusterv3.CircuitBreakers {

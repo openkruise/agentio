@@ -688,7 +688,7 @@ func (b *resourceBuilder) extProcFilter(
 			TargetSpecifier: &corev3.GrpcService_EnvoyGrpc_{
 				EnvoyGrpc: &corev3.GrpcService_EnvoyGrpc{
 					ClusterName: cluster,
-					Authority:   provider.GetTls().GetServerName(),
+					Authority:   model.ExtProcServerName(provider),
 				},
 			},
 		},

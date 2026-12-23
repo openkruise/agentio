@@ -66,6 +66,9 @@ func decodeEgressGateway(content string) (*configv1.EgressGateway, error) {
 	if err := model.ValidateExtProcServiceRef(value.GetExtProc()); err != nil {
 		return nil, fmt.Errorf("extProc: %w", err)
 	}
+	if value.GetExtProc().GetAuthentication() != nil {
+		return nil, fmt.Errorf("extProc.authentication is only supported in AgentioConfig")
+	}
 	if model.ExtProcUsesCertificateRefs(value.GetExtProc().GetTls()) {
 		return nil, fmt.Errorf("extProc.tls certificate references are only supported in AgentioConfig")
 	}

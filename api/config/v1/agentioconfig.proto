@@ -404,6 +404,30 @@ message ExtProcProvider {
   // Both namespace and name are required. Missing Services or ready endpoints
   // produce an empty endpoint assignment; they do not fall back to DNS.
   ServiceReference service_ref = 10;
+
+  // Optional gRPC authentication for this processor. With TLS omitted or
+  // disabled, the gateway sends the bearer token in plaintext. Use SIMPLE
+  // or MUTUAL to protect the token in transit.
+  //
+  // This example adds a scanner after the primary processor. The gateway
+  // verifies scanner.example.com using its upstream CA bundle and sends
+  // the token as Bearer authorization metadata on each new scanner RPC.
+  // Store the raw token in the scanner-credentials Secret in Agentiod's
+  // root namespace. Omit the Bearer prefix and any trailing newline.
+  //
+  //   additionalExtProcs:
+  //   - name: scanner
+  //     service: scanner.example.com
+  //     port: 443
+  //     failureModeAllow: false
+  //     tls:
+  //       mode: SIMPLE
+  //     authentication:
+  //       bearerToken:
+  //         secretRef:
+  //           name: scanner-credentials
+  //           key: token
+  ExtProcAuthentication authentication = 11;
 }
 
 // ServiceReference identifies a Kubernetes Service for external processing.
@@ -420,6 +444,8 @@ message ExtProcTLSSettings {
     // Use mutual TLS. Certificate references select Kubernetes credentials;
     // omission uses the gateway's workload certificate and trust bundle.
     MUTUAL = 1;
+    // Verify the processor without a client certificate. Defaults to upstream CA trust.
+    SIMPLE = 2;
   }
   // Defaults to DISABLE when mode is omitted, including an empty tls object.
   Mode mode = 1;
@@ -433,7 +459,8 @@ message ExtProcTLSSettings {
   // A Kubernetes client identity requires a CA trust bundle for the processor.
   ExtProcTrustBundle trust_bundle = 4;
 
-  // DNS name used for SNI and server certificate verification with Kubernetes credentials.
+  // DNS name used for SNI and server certificate verification. Defaults to
+  // service for SIMPLE with a DNS endpoint.
   // Mutually exclusive with server_spiffe_ids.
   string server_name = 6;
 
@@ -659,4 +686,18 @@ message ProtectedBackend {
   // Declared TCP Service ports to allow on ClusterIPs only. These exceptions
   // take precedence over user profiles and never apply to backend addresses.
   repeated int32 allow_ports = 4;
+}
+
+message ExtProcAuthentication {
+  ExtProcBearerToken bearer_token = 1;
+}
+
+message ExtProcBearerToken {
+  // Required Secret in Agentiod's root namespace. Store only the token, without "Bearer ".
+  ExtProcSecretKeyRef secret_ref = 1;
+}
+
+message ExtProcSecretKeyRef {
+  string name = 1;
+  string key = 2;
 }
