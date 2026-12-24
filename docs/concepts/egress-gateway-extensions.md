@@ -31,3 +31,4 @@ On the request path, additional processors can see changes already applied by EP
 
 - [Develop an additional external processor](../development/additional-ext-proc-server.md)
 - [Develop an HTTPCallout server](../development/httpcallout-server.md)
+- [Evaluate OpenShell REST policies with HTTPCallout](../integrations/openshell.md)
