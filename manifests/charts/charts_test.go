@@ -145,7 +145,8 @@ func TestGatewayAPIDiscovery(t *testing.T) {
 	discovery := renderAgentio(t, "--set", "agentiod.gatewayAPI.enabled=true")
 	requireContains(t, discovery, watch, enabled)
 	requireNotContains(t, discovery, `"gateways/status"`)
-	requireContains(t, renderAgentio(t, "--set", "agentiod.gatewayDeployer.enabled=true"), watch, enabled, `"gateways/status"`)
+	deployer := renderAgentio(t, "--set", "agentiod.gatewayDeployer.enabled=true")
+	requireContains(t, deployer, watch, enabled, `"gateways/status"`)
 }
 
 func TestAgentioOwnsOnlyAgentioPolicyCRDs(t *testing.T) {

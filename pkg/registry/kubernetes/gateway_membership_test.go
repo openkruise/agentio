@@ -314,7 +314,12 @@ func TestGatewayAPIMembershipTracksGatewayAndClass(t *testing.T) {
 	}
 	r, err := New(
 		client,
-		Options{EnableGatewayAPI: true, ClusterID: "test", TrustDomain: "cluster.local", RootNamespace: "agentio-system"},
+		Options{
+			EnableGatewayAPI: true,
+			ClusterID:        "test",
+			TrustDomain:      "cluster.local",
+			RootNamespace:    "agentio-system",
+		},
 		ctx.Done(),
 	)
 	if err != nil {
