@@ -239,9 +239,6 @@ jobs:
           target="$SANDBOX_MANAGER_CHART"
           generated_paths=(
             "$target/values.yaml"
-            "$target/README.md"
-            "$target/templates/tls/epe-certificate.yaml"
-            "$SANDBOX_CONTROLLER_CHART/README.md"
             "$target/templates/agentio"
             "$target/files/agentio"
             "$SANDBOX_CONTROLLER_CHART/values.yaml"
@@ -257,7 +254,6 @@ jobs:
             while IFS= read -r changed; do
               case "$changed" in
                 "$target/values.yaml"|"$target/templates/agentio/"*|"$target/files/agentio/"*|\
-                "$target/README.md"|"$target/templates/tls/epe-certificate.yaml"|"$SANDBOX_CONTROLLER_CHART/README.md"|\
                 "$SANDBOX_CONTROLLER_CHART/values.yaml"|"$SANDBOX_CONTROLLER_CHART/templates/"*) ;;
                 *)
                   echo "Existing branch contains an unexpected change: $changed" >&2

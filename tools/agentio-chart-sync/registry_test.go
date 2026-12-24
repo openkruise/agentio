@@ -94,24 +94,6 @@ func TestApplyReleasedBundlePreservesChartImageRegistry(t *testing.T) {
 		}
 	}
 	testIntegrationEgressDefaults(t, manager)
-	t.Run("legacy EPE client certificate", func(t *testing.T) {
-		rendered := renderChart(t, manager, map[string]any{"agentio": map[string]any{
-			"enabled": true,
-			"global":  map[string]any{"namespace": "custom-system"},
-			"epe": map[string]any{
-				"fullnameOverride": "custom-epe",
-				"credentialProvider": map[string]any{
-					"mtls": map[string]any{"source": "files"},
-				},
-			},
-		}})
-		deployment := rendered["sandbox-manager/templates/agentio/epe/deployment.yaml"]
-		for _, want := range []string{`value: "custom-epe-mtls-client-cert"`, `value: "custom-system"`, `value: "secret"`} {
-			if !strings.Contains(deployment, want) {
-				t.Fatalf("EPE deployment missing %s", want)
-			}
-		}
-	})
 	beforeManager, beforeController := readTestTree(t, manager), readTestTree(t, controller)
 	if err := runApply(args); err != nil {
 		t.Fatal(err)
@@ -244,8 +226,6 @@ func testIntegrationEgressDefaults(t *testing.T, chart string) {
 		service string
 	}{
 		{name: "default gateway and EPE", policy: "GATEWAY", service: "agentio-egress.sandbox-system.svc.cluster.local"},
-		{name: "legacy disabled", agentio: map[string]any{"egressGateway": map[string]any{"mode": "disabled"}}},
-		{name: "legacy static", agentio: map[string]any{"egressGateway": map[string]any{"mode": "static"}}, policy: "GATEWAY", service: "agentio-egress.sandbox-system.svc.cluster.local"},
 		{name: "custom gateway address", agentio: map[string]any{"global": map[string]any{"namespace": "custom", "clusterDomain": "example.internal"}, "egressGateway": map[string]any{"fullnameOverride": "my-egress"}}, policy: "GATEWAY", service: "my-egress.custom.svc.example.internal"},
 		{name: "explicit passthrough", agentio: map[string]any{"agentiod": map[string]any{"config": map[string]any{"values": map[string]any{"egressPolicies": []any{map[string]any{"policy": "PASSTHROUGH"}}}}}}, policy: "PASSTHROUGH"},
 		{name: "explicit empty routes", agentio: map[string]any{"agentiod": map[string]any{"config": map[string]any{"values": map[string]any{"egressPolicies": []any{}}}}}},

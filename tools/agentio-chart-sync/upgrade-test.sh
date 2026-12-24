@@ -16,25 +16,10 @@ jq -e --arg uid "$uid" --arg version "$version" '
   .metadata.uid == $uid and (.spec.template.spec.containers[0].image | endswith(":" + $version))
 ' <<<"$gateway"
 
-for mode in mode=disabled enabled=false; do
-  rendered=$(helm template sandbox-manager "$new" "${args[@]}" --set "agentio.egressGateway.$mode")
-  if grep -Eq '^  name: agentio-egress$|policy: GATEWAY' <<<"$rendered"; then
-    echo "$mode unexpectedly enabled the gateway or its default route" >&2
+for mode in disabled static gatewayAPI; do
+  if output=$(helm template sandbox-manager "$new" "${args[@]}" --set "agentio.egressGateway.mode=$mode" 2>&1); then
+    echo "expected a migration error for mode=$mode" >&2
     exit 1
   fi
-done
-if output=$(helm template sandbox-manager "$new" "${args[@]}" --set agentio.egressGateway.mode=gatewayAPI 2>&1); then
-  echo "legacy gatewayAPI mode must require explicit migration" >&2
-  exit 1
-fi
-grep -q 'migrate Gateway API resources' <<<"$output"
-
-mtls=agentio.epe.credentialProvider.mtls
-for config in "$mtls.source=files,$mtls.secretName=client-test" \
-              "$mtls.source=secret,$mtls.secret.name=client-test,$mtls.secret.namespace=sandbox-system"; do
-  rendered=$(helm template sandbox-manager "$new" "${args[@]}" --set "enableTLS=true,tls.epe.enabled=true,$config")
-  grep -q 'secretName: "client-test"' <<<"$rendered"
-  grep -A1 'name: CREDENTIAL_PROVIDER_MTLS_SOURCE' <<<"$rendered" | grep 'value: "secret"'
-  grep -A1 'name: CREDENTIAL_PROVIDER_SECRET_NAME' <<<"$rendered" | grep 'value: "client-test"'
-  grep -A1 'name: CREDENTIAL_PROVIDER_SECRET_NAMESPACE' <<<"$rendered" | grep 'value: "sandbox-system"'
+  grep -q 'agentio.egressGateway.mode was removed' <<<"$output"
 done

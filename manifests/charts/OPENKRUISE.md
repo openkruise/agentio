@@ -45,11 +45,11 @@ Applied images use `registry`, `repository`, `tag`, and `digest` fields. Docker 
 
 ## Upgrade from the embedded 0.2.0 chart
 
-Use the updated sync tool with the released bundle. It retains both static gateway selector labels so Helm can update the Deployment in place. The tool also updates the parent EPE Certificate template and the Agentio entries in both chart READMEs. Review those files with the generated templates.
+The sync tool keeps the static gateway selector unchanged so Helm can upgrade the Deployment in place. Use `--reset-values -f values.yaml` with your explicit overrides.
 
-Upgrade with `--reset-values -f values.yaml` and your explicit overrides so the chart supplies the new component defaults. Remove legacy `agentio.egressGateway.mode` when setting `agentio.egressGateway.enabled`. While present, `disabled` and `static` take precedence over the new switch. For `gatewayAPI`, export the Gateway before upgrading and arrange for its separate management before removing the old mode. The manager no longer creates Gateway API objects.
+Replace `agentio.egressGateway.mode: disabled` with `agentio.egressGateway.enabled: false` and `static` with `enabled: true`. For `gatewayAPI`, export the Gateway before upgrading and arrange for its separate management. The manager no longer creates Gateway API objects.
 
-For credential-provider mTLS, legacy `source: files` now watches the previous Secret directly, including a custom `secretName`. For new configurations set `agentio.epe.credentialProvider.mtls.source: secret` and specify `secret.namespace` and `secret.name` under that same `mtls` key. With `enableTLS=true` and `tls.epe.enabled=true` use the Agentio namespace so cert-manager issues the credential into the Secret watched by EPE.
+For credential-provider mTLS, replace `agentio.epe.credentialProvider.mtls.source: files` with `source: secret` and set `secret.namespace` and `secret.name` under the same `mtls` key. If you use `tls.epe.enabled`, update the parent chart's Certificate template to issue that Secret in the Agentio namespace.
 
 ## Configure the installation
 
