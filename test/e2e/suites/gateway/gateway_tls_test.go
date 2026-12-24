@@ -16,6 +16,9 @@ package gateway
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -359,6 +363,102 @@ data:
 			return nil
 		})
 	})
+}
+
+func TestSandboxWebSocketTLS(t *testing.T) {
+	environment, scope := rig.BeginScenario(t)
+	namespace := resolvedAgentioConfig.Namespace
+	const name = "wss-origin"
+	host := name + "." + namespace + ".svc.cluster.local"
+	key, chain, ca := generateConnectProxyCertificate(t, host)
+	harness.DeployTLSEcho(t, scope, namespace, namespace, name, ca, chain, key)
+	ctx, cancel := e2e.Context(t, 3*time.Minute)
+	defer cancel()
+	if _, err := environment.Kube.WaitReadyPods(ctx, namespace, "app="+name, 1); err != nil {
+		t.Fatal(err)
+	}
+	applyGatewayTLSTerminationProfile(t, scope, host)
+	rig.ApplyConfig(t, scope, map[string]any{"Namespace": namespace, "Host": host}, `
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: `+harness.ConfigMapName+`
+data:
+  config: |
+    egressPolicies:
+    - gateway:
+        service: egress-gateway.{{ .Namespace }}.svc.cluster.local
+      policy: GATEWAY
+    egressGateways:
+    - name: egress-gateway
+      namespace: {{ .Namespace }}
+      upstreamTrustBundle:
+        additionalSources:
+        - configMapRef: {name: wss-origin-ca, key: ca.crt}
+      tlsTermination:
+        includeHosts: ["{{ .Host }}"]
+`)
+
+	// TEST-NET forces gateway resolution. The echo payload reports the origin
+	// protocol independently of the client's HTTP/1.1 connection.
+	harness.RetryAssertion(t, 2*time.Minute, 2*time.Second, func() error {
+		body, stderr, err := externalCurl(ctx, "-k", "--http1.1", "--noproxy", "*", "--max-time", "10",
+			"--resolve", host+":443:192.0.2.1", "https://"+host+"/")
+		if err != nil || !strings.Contains(body, "Proto=HTTP/2.0") {
+			return fmt.Errorf("expected HTTP/2 at HTTPS origin, got %q, stderr=%q, err=%v", body, stderr, err)
+		}
+		return nil
+	})
+
+	secret, err := environment.Cluster.Kube.CoreV1().Secrets(namespace).Get(ctx, "agentio-mitm-ca", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(secret.Data["root-cert.pem"]) {
+		t.Fatal("empty MITM root bundle")
+	}
+	client := trafficFixture.Client
+	pod := client.WorkloadsOrFail(t)[0].Name
+	// Relay raw TCP through the captured client Pod. The Go client performs
+	// TLS verification, the WebSocket handshake and frame exchange.
+	probe, stop := context.WithTimeout(ctx, 15*time.Second)
+	conn, relay := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer relay.Close() //nolint:errcheck // In-memory pipe.
+		cmd := []string{"bash", "-ec", "exec 3<>/dev/tcp/192.0.2.1/443; cat <&3 & cat >&3"}
+		stderr, err := environment.Kube.ExecStream(probe, client.Namespace(), pod, "app", cmd, relay, relay)
+		if err != nil && probe.Err() == nil {
+			t.Errorf("client TCP relay: %v, stderr=%s", err, stderr)
+		}
+	}()
+	defer func() {
+		stop()
+		conn.Close() //nolint:errcheck // Unblock the exec stream on exit.
+		<-done
+	}()
+	dialer := websocket.Dialer{
+		TLSClientConfig: &tls.Config{RootCAs: roots},
+		NetDialContext:  func(context.Context, string, string) (net.Conn, error) { return conn, nil },
+	}
+	ws, _, err := dialer.DialContext(probe, "wss://"+host+"/", http.Header{"Testwebsocket": {"enabled"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close() //nolint:errcheck // The echo server closes after its reply.
+	if err := ws.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	const message = "agentio-wss-probe"
+	if err := ws.WriteMessage(websocket.TextMessage, []byte(message)); err != nil {
+		t.Fatal(err)
+	}
+	_, data, err := ws.ReadMessage()
+	if err != nil || !bytes.Contains(data, []byte("Proto=HTTP/1.1")) || !bytes.Contains(data, []byte(message)) {
+		t.Fatalf("expected HTTP/1.1 WebSocket echo, got %q, err=%v", data, err)
+	}
 }
 
 func TestSandboxEgressHTTP2(t *testing.T) {

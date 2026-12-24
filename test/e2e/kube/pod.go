@@ -115,8 +115,21 @@ func (c *Client) Exec(
 	command []string,
 	stdin io.Reader,
 ) (string, string, error) {
+	var stdout bytes.Buffer
+	stderr, err := c.ExecStream(ctx, namespace, pod, container, command, stdin, &stdout)
+	return stdout.String(), stderr, err
+}
+
+// ExecStream exposes stdout while the process is running for interactive protocols.
+func (c *Client) ExecStream(
+	ctx context.Context,
+	namespace, pod, container string,
+	command []string,
+	stdin io.Reader,
+	stdout io.Writer,
+) (string, error) {
 	if c.kube == nil || c.restConfig == nil {
-		return "", "", errors.New("Kubernetes client and REST config are required for Pod exec")
+		return "", errors.New("Kubernetes client and REST config are required for Pod exec")
 	}
 	request := c.kube.CoreV1().RESTClient().Post().
 		Resource("pods").
@@ -133,17 +146,17 @@ func (c *Client) Exec(
 		}, scheme.ParameterCodec)
 	executor, err := remotecommand.NewSPDYExecutor(c.restConfig, "POST", request.URL())
 	if err != nil {
-		return "", "", fmt.Errorf("create exec stream for pod %s/%s: %w", namespace, pod, err)
+		return "", fmt.Errorf("create exec stream for pod %s/%s: %w", namespace, pod, err)
 	}
-	var stdout, stderr bytes.Buffer
+	var stderr bytes.Buffer
 	err = executor.StreamWithContext(ctx, remotecommand.StreamOptions{
 		Stdin:  stdin,
-		Stdout: &stdout,
+		Stdout: stdout,
 		Stderr: &stderr,
 		Tty:    false,
 	})
 	if err != nil {
-		return stdout.String(), stderr.String(), fmt.Errorf("exec pod %s/%s container %s: %w", namespace, pod, container, err)
+		return stderr.String(), fmt.Errorf("exec pod %s/%s container %s: %w", namespace, pod, container, err)
 	}
-	return stdout.String(), stderr.String(), nil
+	return stderr.String(), nil
 }

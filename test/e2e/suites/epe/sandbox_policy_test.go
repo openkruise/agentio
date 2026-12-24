@@ -74,17 +74,15 @@ func TestSandboxInlineHTTPPolicies(t *testing.T) {
 	}
 }
 
-func TestSandboxWebSocketTLS(t *testing.T) {
+func TestSandboxWebSocketPolicies(t *testing.T) {
 	f := newSandboxPolicyFixture(t)
 	f.useTrustedE2BOrigin(t)
 	caller := f.caller(t, "sandbox-wss", true)
 	f.rules(t, caller, sandboxHTTPRules("wss-enforced", http.StatusForbidden))
 
-	// Wait for policy propagation, then prove the same origin negotiates h2
-	// for ordinary HTTPS. Forcing all TLS traffic to HTTP/1.1 must fail here.
+	// Wait for the Sandbox policy to reach EPE before attempting an upgrade.
 	const marker = "RequestHeader=X-Sandbox-Policy:wss-enforced"
 	f.check(t, caller, caller.id, "/sandbox-mutate", true, http.StatusOK, marker)
-	f.check(t, caller, caller.id, "/sandbox-control", true, http.StatusOK, "Proto=HTTP/2.0")
 
 	dialer := websocket.Dialer{
 		TLSClientConfig: &tls.Config{ServerName: f.serverName, RootCAs: f.mitmRoots, NextProtos: []string{"http/1.1"}},
@@ -99,7 +97,7 @@ func TestSandboxWebSocketTLS(t *testing.T) {
 	}
 	// The Istio echo server uses Testwebsocket to select its frame echo handler.
 	headers := http.Header{"Testwebsocket": {"enabled"}, "X-Sandbox-Policy": {"must-be-replaced"}}
-	t.Run("upgrade and exchange frames", func(t *testing.T) {
+	t.Run("mutate handshake headers", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(f.ctx, 15*time.Second)
 		defer cancel()
 		ws, _, err := dialer.DialContext(ctx, "wss://"+f.serverName+"/sandbox-mutate", headers)
@@ -107,18 +105,15 @@ func TestSandboxWebSocketTLS(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer ws.Close() //nolint:errcheck // The echo server closes after its reply.
-		const message = "agentio-wss-probe"
-		if err := ws.WriteMessage(websocket.TextMessage, []byte(message)); err != nil {
+		if err := ws.WriteMessage(websocket.TextMessage, []byte("probe")); err != nil {
 			t.Fatal(err)
 		}
 		_, data, err := ws.ReadMessage()
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"Proto=HTTP/1.1", marker, message} {
-			if !bytes.Contains(data, []byte(want)) {
-				t.Fatalf("WebSocket reply %q missing %q", data, want)
-			}
+		if !bytes.Contains(data, []byte(marker)) || bytes.Contains(data, []byte("must-be-replaced")) {
+			t.Fatalf("expected policy to replace the handshake header, got %q", data)
 		}
 	})
 	t.Run("block before upgrade", func(t *testing.T) {
