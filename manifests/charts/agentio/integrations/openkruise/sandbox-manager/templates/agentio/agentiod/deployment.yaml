@@ -147,6 +147,8 @@ spec:
               value: {{ false | quote }}
             - name: AGENTIO_VALIDATION_WEBHOOK_CONFIG_NAME
               value: {{ printf "%s-validator-%s" (include "agentio.agentiod.fullname" .) (include "agentio.namespace" .) | quote }}
+            - name: AGENTIO_ENABLE_GATEWAY_API
+              value: {{ (or .Values.agentio.agentiod.gatewayAPI.enabled .Values.agentio.agentiod.gatewayDeployer.enabled) | quote }}
             - name: AGENTIO_ENABLE_GATEWAY_DEPLOYER
               value: {{ (and (ne (.Values.agentio.agentiod.controlPlanePool | default "proxy") "policy") .Values.agentio.agentiod.gatewayDeployer.enabled) | quote }}
             - name: AGENTIO_GATEWAY_LEASE_NAME

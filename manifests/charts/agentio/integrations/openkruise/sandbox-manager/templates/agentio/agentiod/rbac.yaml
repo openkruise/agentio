@@ -31,9 +31,11 @@ rules:
   - apiGroups: ["agents.kruise.io"]
     resources: ["securityprofiles/status", "globalsecurityprofiles/status", "trafficpolicies/status", "globaltrafficpolicies/status"]
     verbs: ["patch"]
+  {{- if or .Values.agentio.agentiod.gatewayAPI.enabled .Values.agentio.agentiod.gatewayDeployer.enabled }}
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["gateways", "gatewayclasses"]
     verbs: ["get", "list", "watch"]
+  {{- end }}
   - apiGroups: ["authentication.k8s.io"]
     resources: ["tokenreviews"]
     verbs: ["create"]
