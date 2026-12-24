@@ -279,7 +279,6 @@ func TestTrafficPolicyEvictionReconcilesOnlyNewDemands(t *testing.T) {
 	workload := workloadWithTrafficRefs(t, addressResource(t, "w", "w"), "a", "b", "c")
 	recorder := &demandRecordingGenerator{inner: TrafficPolicyGenerator{}}
 	scope := gatewayScope()
-	scope.Class = model.ClientAgentioEgress
 	server := newTestServerWithGenerators(t, scope, []model.Resource{a, b, c, orphan, workload},
 		map[string]ResourceGenerator{model.TrafficPolicyType: recorder})
 	stream := newFakeStream(t.Context(), 1)

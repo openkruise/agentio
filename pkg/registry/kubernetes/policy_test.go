@@ -706,3 +706,35 @@ func TestExtProcSecretTLSConfig(t *testing.T) {
 		t.Fatal("Gateway API parameters accepted TLS certificate references")
 	}
 }
+
+func TestExtProcBearerTokenConfig(t *testing.T) {
+	const provider = `service: scanner.example.com
+  tls: {mode: SIMPLE}
+  authentication:
+    bearerToken:
+      secretRef: {name: scanner-credentials, key: token}`
+	for _, prefix := range []string{"sandboxExtProc:\n  ", "additionalExtProcs:\n- name: scanner\n  "} {
+		for _, valid := range []string{
+			provider,
+			strings.Replace(provider, "SIMPLE", "DISABLE", 1),
+			strings.Replace(provider, "  tls: {mode: SIMPLE}\n", "", 1),
+		} {
+			if _, err := applyAgentioConfig(prefix+valid, defaultAgentioConfiguration()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, invalid := range []string{
+			strings.Replace(provider, "key: token", "key: ''", 1),
+			strings.Replace(provider, "name: scanner-credentials", "name: ''", 1),
+			strings.Replace(provider, "key: token", "key: token, namespace: other", 1),
+			strings.Replace(provider, "key: token", "key: token, value: inline", 1),
+		} {
+			if _, err := applyAgentioConfig(prefix+invalid, defaultAgentioConfiguration()); err == nil {
+				t.Errorf("invalid configuration accepted: %s", invalid)
+			}
+		}
+	}
+	if _, err := decodeEgressGateway("extProc:\n  " + provider); err == nil {
+		t.Fatal("Gateway parameters must not select control-plane Secrets")
+	}
+}

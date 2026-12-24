@@ -47,7 +47,6 @@ import (
 	"github.com/openkruise/agentio/test/e2e"
 	"github.com/openkruise/agentio/test/e2e/components/echo"
 	"github.com/openkruise/agentio/test/e2e/components/hbone"
-	e2econfig "github.com/openkruise/agentio/test/e2e/config"
 	"github.com/openkruise/agentio/test/e2e/kube"
 	"github.com/openkruise/agentio/test/e2e/suites/internal/harness"
 )
@@ -156,13 +155,8 @@ func (f *sandboxPolicyFixture) useTrustedE2BOrigin(t *testing.T) {
 	f.serverName = name + "." + f.namespace + ".svc.cluster.local"
 	ca := newEPECertificate(t, nil, "")
 	server := newEPECertificate(t, &ca, f.serverName)
-	e2econfig.New(f.scope).EvalFile(f.namespace, map[string]string{
-		"GatewayNamespace": resolvedAgentioConfig.Namespace,
-		"CA":               string(epeCertificatePEM(ca)),
-		"Cert":             string(epeCertificatePEM(server)),
-		"Key":              string(epePrivateKeyPEM(t, server)),
-		"Image":            echo.DefaultImage,
-	}, "testdata/sandbox-e2b-origin.yaml").ApplyOrFail(t, kube.CreateOnly)
+	harness.DeployTLSEcho(t, f.scope, f.namespace, resolvedAgentioConfig.Namespace, name,
+		string(epeCertificatePEM(ca)), string(epeCertificatePEM(server)), string(epePrivateKeyPEM(t, server)))
 	if _, err := f.environment.Kube.WaitReadyPods(f.ctx, f.namespace, "app="+name, 1); err != nil {
 		t.Fatal(err)
 	}

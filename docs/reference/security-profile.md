@@ -10,7 +10,17 @@ A `SecurityProfile` selects Pods only in its metadata namespace. A `GlobalSecuri
 
 All matching profiles are ordered by lower `spec.priority` first (default `1000`), then earlier creation time, name, and namespace. Global and namespaced profiles are merged into that one order; an exact ordering tie places the global profile first because its namespace is empty.
 
-For HTTP requests, EPE evaluates each profile's matching HTTP rules in manifest order, then its TCP rules. A [terminal action](#when-actions-stop-rule-evaluation) stops the chain. If the profile reaches no decision, evaluation continues with the next profile.
+For HTTP requests, priority applies to the **whole profile**. EPE evaluates the profile's matching HTTP rules in manifest order, then its TCP rules unless a [terminal HTTP action](#when-actions-stop-rule-evaluation) has already decided the request. EPE moves to the next profile only if the current one reaches no decision.
+
+**Both TCP `Allow` and TCP `Deny` stop evaluation of all later HTTP and TCP rules.** For example, suppose two profiles with priorities `100` and `200` select the same workload. If the request reaches the TCP rules in profile `100`, the outcome depends on the first matching rule.
+
+| TCP result in profile `100` | Effect on profile `200` |
+| --- | --- |
+| `Allow` | EPE skips profile `200`, including any HTTP `block` or header changes. Earlier request header changes are preserved. |
+| `Deny` | EPE rejects the request without evaluating profile `200`, even if its HTTP rules would select `bypass`. |
+| No match | EPE continues with the HTTP rules in profile `200`, followed by its TCP rules if needed. |
+
+Independent TrafficPolicy and gateway restrictions still apply.
 
 ### Built-in protection for managed services
 

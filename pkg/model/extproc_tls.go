@@ -30,19 +30,55 @@ func ExtProcUsesCertificateRefs(settings *configv1.ExtProcTLSSettings) bool {
 		len(settings.GetGatewayClientCertificateSecretRefs()) > 0
 }
 
+// ExtProcUsesSecrets reports whether the processor needs resources from Agentiod's SDS.
+func ExtProcUsesSecrets(provider *configv1.ExtProcProvider) bool {
+	return provider.GetAuthentication() != nil || ExtProcUsesCertificateRefs(provider.GetTls())
+}
+
+// ExtProcServerName is shared by gRPC authority, SNI and certificate verification.
+func ExtProcServerName(provider *configv1.ExtProcProvider) string {
+	tls := provider.GetTls()
+	if tls.GetMode() == configv1.ExtProcTLSSettings_SIMPLE && provider.GetServiceRef() == nil &&
+		tls.GetServerName() == "" && len(tls.GetServerSpiffeIds()) == 0 {
+		return provider.GetService()
+	}
+	return tls.GetServerName()
+}
+
+// ValidateExtProcSecurity validates the authentication and its transport together.
+func ValidateExtProcSecurity(provider *configv1.ExtProcProvider) error {
+	settings := provider.GetTls()
+	if auth := provider.GetAuthentication(); auth != nil {
+		ref := auth.GetBearerToken().GetSecretRef()
+		if len(validation.IsDNS1123Subdomain(ref.GetName())) != 0 || len(validation.IsConfigMapKey(ref.GetKey())) != 0 {
+			return fmt.Errorf("extProc.authentication.bearerToken.secretRef requires a valid Secret name and key")
+		}
+	}
+	return validateExtProcTLS(settings, ExtProcServerName(provider))
+}
+
 // ValidateExtProcTLS checks the processor's transport and exact peer identities.
 func ValidateExtProcTLS(settings *configv1.ExtProcTLSSettings) error {
+	return validateExtProcTLS(settings, settings.GetServerName())
+}
+
+func validateExtProcTLS(settings *configv1.ExtProcTLSSettings, serverName string) error {
 	references := ExtProcUsesCertificateRefs(settings)
 	serverIdentity := settings.GetServerName() != "" || len(settings.GetServerSpiffeIds()) > 0
 	peerIDs := settings.GetPeerSpiffeIds()
 	switch settings.GetMode() {
 	case configv1.ExtProcTLSSettings_DISABLE:
 		if references || serverIdentity || len(peerIDs) > 0 {
-			return fmt.Errorf("extProc.tls certificate references and peer identities require MUTUAL mode")
+			return fmt.Errorf("extProc.tls certificate references and peer identities require SIMPLE or MUTUAL mode")
 		}
+	case configv1.ExtProcTLSSettings_SIMPLE:
+		if settings.GetClientCertificate() != nil || len(settings.GetGatewayClientCertificateSecretRefs()) != 0 {
+			return fmt.Errorf("extProc.tls SIMPLE mode does not accept client certificates")
+		}
+		return validateExtProcCertificateRefs(settings, serverName)
 	case configv1.ExtProcTLSSettings_MUTUAL:
 		if references {
-			return validateExtProcCertificateRefs(settings)
+			return validateExtProcCertificateRefs(settings, serverName)
 		}
 		if serverIdentity {
 			return fmt.Errorf("extProc.tls.serverName and serverSpiffeIDs require Kubernetes certificate references")
@@ -51,7 +87,7 @@ func ValidateExtProcTLS(settings *configv1.ExtProcTLSSettings) error {
 			return fmt.Errorf("extProc.tls.peerSpiffeIDs must not be empty in MUTUAL mode")
 		}
 	default:
-		return fmt.Errorf("extProc.tls.mode must be DISABLE or MUTUAL")
+		return fmt.Errorf("extProc.tls.mode must be DISABLE, SIMPLE or MUTUAL")
 	}
 	return validateExtProcSpiffeIDs("peerSpiffeIDs", peerIDs)
 }
@@ -75,11 +111,10 @@ func validateExtProcSpiffeIDs(field string, ids []string) error {
 	return nil
 }
 
-func validateExtProcCertificateRefs(settings *configv1.ExtProcTLSSettings) error {
+func validateExtProcCertificateRefs(settings *configv1.ExtProcTLSSettings, name string) error {
 	if len(settings.GetPeerSpiffeIds()) != 0 {
 		return fmt.Errorf("extProc.tls.peerSpiffeIDs is reserved for workload credentials")
 	}
-	name := settings.GetServerName()
 	if (name == "") == (len(settings.GetServerSpiffeIds()) == 0) {
 		return fmt.Errorf("extProc.tls certificate references require exactly one of serverName or serverSpiffeIDs")
 	}
@@ -89,6 +124,9 @@ func validateExtProcCertificateRefs(settings *configv1.ExtProcTLSSettings) error
 		}
 	}
 	bundle := settings.GetTrustBundle()
+	if settings.GetMode() == configv1.ExtProcTLSSettings_SIMPLE && bundle == nil && name != "" {
+		return nil
+	}
 	switch {
 	case bundle.GetConfigMapRef() != nil:
 		if err := validateExtProcReference("trustBundle.configMapRef", bundle.GetConfigMapRef()); err != nil {
@@ -101,6 +139,15 @@ func validateExtProcCertificateRefs(settings *configv1.ExtProcTLSSettings) error
 	default:
 		return fmt.Errorf("extProc.tls requires trustBundle.configMapRef or trustBundle.secretRef")
 	}
+	if settings.GetMode() == configv1.ExtProcTLSSettings_MUTUAL {
+		if err := validateExtProcClientCertificates(settings); err != nil {
+			return err
+		}
+	}
+	return validateExtProcSpiffeIDs("serverSpiffeIDs", settings.GetServerSpiffeIds())
+}
+
+func validateExtProcClientCertificates(settings *configv1.ExtProcTLSSettings) error {
 	overrides := settings.GetGatewayClientCertificateSecretRefs()
 	if client := settings.GetClientCertificate(); client != nil {
 		if client.GetSecretRef() == nil {
@@ -130,7 +177,7 @@ func validateExtProcCertificateRefs(settings *configv1.ExtProcTLSSettings) error
 			return err
 		}
 	}
-	return validateExtProcSpiffeIDs("serverSpiffeIDs", settings.GetServerSpiffeIds())
+	return nil
 }
 
 func validateExtProcReference(field string, ref *configv1.TargetReference) error {

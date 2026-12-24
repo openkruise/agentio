@@ -20,10 +20,11 @@ import (
 	"testing"
 	"time"
 
+	securityv1 "github.com/openkruise/agentio/api/security/v1"
+
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/pkg/model"
 )
 

@@ -15,7 +15,6 @@
 package compiler
 
 import (
-	"slices"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -27,26 +26,16 @@ import (
 
 func TestBuildWDSAddressClientFormats(t *testing.T) {
 	resource, err := buildWDSAddress(wdsProjection{
-		Workload: projectionTestWorkload(),
-		SNIPolicy: &extensionsv1.SniTrafficPolicy{Rules: []*extensionsv1.SniRule{{
-			Match:  &extensionsv1.SniMatch{Sni: []string{"example.com"}},
-			Action: extensionsv1.SniAction_SNI_ACTION_PASSTHROUGH,
-		}}},
+		Workload:                  projectionTestWorkload(),
 		SecurityProfileReferences: []*extensionsv1.PolicyResourceReference{{Name: "demo/profile", Uid: "profile-uid"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, class := range []model.ClientClass{model.ClientAgentioEgress, model.ClientEgressGateway, model.ClientEPE} {
+	for _, class := range []model.ClientClass{model.ClientAgentioEgress, model.ClientEPE} {
 		expected := &workloadv1.Address{}
 		if err := resourceValue(t, *resource).UnmarshalTo(expected); err != nil {
 			t.Fatal(err)
-		}
-		if class == model.ClientAgentioEgress || class == model.ClientEPE {
-			expected.GetWorkload().Extensions = slices.DeleteFunc(
-				expected.GetWorkload().Extensions,
-				func(e *workloadv1.Extension) bool { return e.Name == "sni-traffic-policy" },
-			)
 		}
 		generated, err := resource.Generate(model.ClientScope{Class: class}, model.WorkloadType)
 		if err != nil {

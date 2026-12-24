@@ -5,7 +5,7 @@ Use `additionalExtProcs` to run an Envoy gRPC processor after the primary proces
 ## Before you begin
 
 - Route traffic from a test workload through the native Envoy egress gateway and allow the test destinations in its traffic policy. [Route traffic through an egress gateway](route-traffic-through-egress-gateway.md)
-- Deploy the [class-marker example](../development/additional-ext-proc-server.md#connect-the-gateway) as a Service on port 9002 in `agentio-system`. It reads `x-traffic-class` and sets `x-processed-class` on the response. Choose test origins that leave `x-processed-class` unset.
+- Build the [class-marker example](../development/additional-ext-proc-server.md#connect-the-gateway) and deploy its plaintext demo on port 9002 in `agentio-system`. It reads `x-traffic-class` and sets `x-processed-class` on the response. Choose test origins that leave `x-processed-class` unset.
 - Configure the MITM signing CA and make the workload trust it before testing HTTPS inspection. If you enable CA injection for this task, recreate the test Pod to pick up the trust bundle. [TLS termination](../reference/agentio-configuration.md#tls-termination-for-https-inspection) · [Configure client CA trust](configure-client-ca-trust.md)
 
 ## Attach a processor and verify HTTP

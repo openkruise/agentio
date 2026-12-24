@@ -57,6 +57,8 @@ const (
 	ExcludeInterfaces        = "exclude-interfaces"
 	IncludeOutboundIPRanges  = "include-outbound-ip-ranges"
 	ExcludeOutboundIPRanges  = "exclude-outbound-ip-ranges"
+	IncludeOutboundCgroups   = "include-outbound-cgroups"
+	ExcludeOutboundCgroups   = "exclude-outbound-cgroups"
 	IncludeOutboundPorts     = "include-outbound-ports"
 	ExcludeOutboundPorts     = "exclude-outbound-ports"
 	OutboundCapturePort      = "outbound-capture-port"
@@ -84,7 +86,8 @@ const (
 	NativeNftables           = "native-nftables"
 	ForceIptablesBinary      = "force-iptables-binary"
 
-	NativeNftablesOutputPriority = "native-nftables-output-priority"
+	NativeNftablesOutputPriority         = "native-nftables-output-priority"
+	PreserveVirtualInterfaceLocalTraffic = "preserve-virtual-interface-local-traffic"
 )
 
 // Defaults for environment-only settings.

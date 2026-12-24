@@ -638,6 +638,74 @@
       }
     },
     {
+      "type_url": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "name": "tls_websocket_originate",
+      "resource": {
+        "name": "tls_websocket_originate",
+        "altStatName": "tls_websocket_originate;",
+        "type": "ORIGINAL_DST",
+        "connectTimeout": "7s",
+        "lbPolicy": "CLUSTER_PROVIDED",
+        "circuitBreakers": {
+          "thresholds": [
+            {
+              "maxConnections": 4294967295,
+              "maxPendingRequests": 4294967295,
+              "maxRequests": 4294967295,
+              "maxRetries": 4294967295
+            }
+          ]
+        },
+        "typedExtensionProtocolOptions": {
+          "envoy.extensions.upstreams.http.v3.HttpProtocolOptions": {
+            "@type": "type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions",
+            "commonHttpProtocolOptions": {
+              "idleTimeout": "300s"
+            },
+            "upstreamHttpProtocolOptions": {
+              "autoSni": true,
+              "autoSanValidation": true
+            },
+            "explicitHttpConfig": {
+              "httpProtocolOptions": {
+                "enableTrailers": true
+              }
+            }
+          }
+        },
+        "transportSocket": {
+          "name": "envoy.transport_sockets.tls",
+          "typedConfig": {
+            "@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext",
+            "commonTlsContext": {
+              "tlsParams": {
+                "tlsMinimumProtocolVersion": "TLSv1_2",
+                "tlsMaximumProtocolVersion": "TLSv1_3",
+                "cipherSuites": [
+                  "ECDHE-ECDSA-AES128-GCM-SHA256",
+                  "ECDHE-RSA-AES128-GCM-SHA256",
+                  "ECDHE-ECDSA-AES256-GCM-SHA384",
+                  "ECDHE-RSA-AES256-GCM-SHA384",
+                  "ECDHE-ECDSA-CHACHA20-POLY1305",
+                  "ECDHE-RSA-CHACHA20-POLY1305",
+                  "AES128-GCM-SHA256",
+                  "AES256-GCM-SHA384"
+                ]
+              },
+              "validationContext": {
+                "trustedCa": {
+                  "filename": "/etc/ssl/cert.pem"
+                }
+              },
+              "alpnProtocols": [
+                "http/1.1"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
       "type_url": "type.googleapis.com/envoy.config.listener.v3.Listener",
       "name": "agentio.proxy.tunnel",
       "resource": {
@@ -3740,6 +3808,43 @@
                 }
               },
               {
+                "name": "websocket",
+                "match": {
+                  "prefix": "/",
+                  "headers": [
+                    {
+                      "name": "upgrade",
+                      "stringMatch": {
+                        "exact": "websocket",
+                        "ignoreCase": true
+                      }
+                    }
+                  ]
+                },
+                "route": {
+                  "cluster": "tls_websocket_originate",
+                  "timeout": "4s",
+                  "retryPolicy": {
+                    "retryOn": "connect-failure,refused-stream",
+                    "numRetries": 3,
+                    "perTryTimeout": "1s",
+                    "retryHostPredicate": [
+                      {
+                        "name": "envoy.retry_host_predicates.previous_hosts",
+                        "typedConfig": {
+                          "@type": "type.googleapis.com/envoy.extensions.retry.host.previous_hosts.v3.PreviousHostsPredicate"
+                        }
+                      }
+                    ],
+                    "hostSelectionRetryMaxAttempts": "5"
+                  },
+                  "maxGrpcTimeout": "4s"
+                },
+                "decorator": {
+                  "operation": "tls_websocket_originate"
+                }
+              },
+              {
                 "name": "default",
                 "match": {
                   "prefix": "/"
@@ -4121,6 +4226,33 @@
                       "upgradeType": "CONNECT"
                     }
                   ]
+                }
+              },
+              {
+                "name": "websocket",
+                "match": {
+                  "prefix": "/",
+                  "headers": [
+                    {
+                      "name": "upgrade",
+                      "stringMatch": {
+                        "exact": "websocket",
+                        "ignoreCase": true
+                      }
+                    }
+                  ]
+                },
+                "route": {
+                  "cluster": "tls_websocket_originate",
+                  "timeout": "12s",
+                  "retryPolicy": {
+                    "retryOn": "reset-before-request",
+                    "numRetries": 2
+                  },
+                  "maxGrpcTimeout": "12s"
+                },
+                "decorator": {
+                  "operation": "tls_websocket_originate"
                 }
               },
               {

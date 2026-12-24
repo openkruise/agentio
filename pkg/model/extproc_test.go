@@ -60,6 +60,28 @@ func TestValidateAdditionalExtProcs(t *testing.T) {
 	}
 }
 
+func TestExtProcSimpleTLS(t *testing.T) {
+	p := &configv1.ExtProcProvider{
+		Service: "scanner.example.com",
+		Tls:     &configv1.ExtProcTLSSettings{Mode: configv1.ExtProcTLSSettings_SIMPLE},
+	}
+	if err := ValidateExtProcSecurity(p); err != nil || ExtProcServerName(p) != p.Service {
+		t.Fatalf("expected server identity from the DNS endpoint: %v", err)
+	}
+	p.ServiceRef = &configv1.ServiceReference{Name: "scanner", Namespace: "demo"}
+	if ValidateExtProcSecurity(p) == nil {
+		t.Fatal("serviceRef must not inherit the ignored service as the server identity")
+	}
+	p.Tls.ServerName = "scanner.example.com"
+	if err := ValidateExtProcSecurity(p); err != nil {
+		t.Fatal(err)
+	}
+	p.Tls.ClientCertificate = &configv1.ExtProcClientCertificate{}
+	if ValidateExtProcSecurity(p) == nil {
+		t.Fatal("SIMPLE must reject client certificates")
+	}
+}
+
 func TestExtProcServiceReference(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

@@ -90,7 +90,7 @@ type workloadResource struct {
 	extensions []*workloadv1.Extension
 	mu         sync.Mutex
 	hash       string
-	cached     [3][2]*EncodedResource
+	cached     [2][2]*EncodedResource
 }
 
 // WorkloadContents transfers ownership of the base Workload and extensions.
@@ -139,16 +139,12 @@ func (r *workloadResource) Generate(scope ClientScope, typeURL string) (EncodedR
 		return EncodedResource{}, fmt.Errorf("Workload cannot generate %s", typeURL)
 	}
 	const (
-		legacy = iota
+		native = iota
 		ztunnel
-		native
 	)
-	format := legacy
-	switch scope.Class {
-	case ClientSharedZTunnel, ClientDedicatedZTunnel:
+	format := native
+	if scope.Class == ClientSharedZTunnel || scope.Class == ClientDedicatedZTunnel {
 		format = ztunnel
-	case ClientAgentioEgress, ClientEPE:
-		format = native
 	}
 	output := 0
 	if typeURL == WorkloadType {
@@ -162,15 +158,8 @@ func (r *workloadResource) Generate(scope ClientScope, typeURL string) (EncodedR
 	}
 	workload := proto.Clone(r.workload).(*workloadv1.Workload)
 	for _, extension := range r.extensions {
-		switch extension.GetName() {
-		case "sni-traffic-policy":
-			if format != legacy {
-				continue
-			}
-		case "security-profile-reference":
-			if format == ztunnel {
-				continue
-			}
+		if format == ztunnel && extension.GetName() == "security-profile-reference" {
+			continue
 		}
 		workload.Extensions = append(workload.Extensions, extension)
 	}

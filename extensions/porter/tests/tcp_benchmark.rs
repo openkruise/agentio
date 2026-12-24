@@ -5,8 +5,7 @@
 //! The inventory server substitutes for Agentiod compilation.
 
 use agentio_porter::wire::agentio::security::{
-    SniAction, SniMatch, SniPolicy as SniTrafficPolicy, SniRule, TcpAction, TcpMatch, TcpPolicy,
-    TcpRule,
+    SniAction, SniMatch, SniPolicy, SniRule, TcpAction, TcpMatch, TcpPolicy, TcpRule,
 };
 use agentio_porter::{
     discovery::{CacheConfig, Client, TransportConfig},
@@ -36,6 +35,7 @@ use tonic::{
 };
 
 const WDS: &str = "type.googleapis.com/istio.workload.Workload";
+const SNI: &str = "type.googleapis.com/agentio.security.SNIPolicy";
 const TCP: &str = "type.googleapis.com/agentio.extensions.TCPPolicy";
 
 // Match the allocator used by the Linux Porter binary.
@@ -146,8 +146,8 @@ fn inventory(
             Extension {
                 name: "sni".into(),
                 config: Some(pack(
-                    "type.googleapis.com/agentio.extensions.SniTrafficPolicy",
-                    SniTrafficPolicy {
+                    SNI,
+                    SniPolicy {
                         rules: (0..8)
                             .map(|j| SniRule {
                                 proxy: None,
@@ -164,13 +164,13 @@ fn inventory(
         ];
         let mut retained = Vec::new();
         let mut tcp = TcpPolicy::default();
-        let mut sni = SniTrafficPolicy::default();
+        let mut sni = SniPolicy::default();
         for extension in extensions {
             let value = extension.config.as_ref().unwrap();
             if value.type_url == TCP {
                 tcp = TcpPolicy::decode(value.value.as_slice()).unwrap();
-            } else if value.type_url.ends_with(".SniTrafficPolicy") {
-                sni = SniTrafficPolicy::decode(value.value.as_slice()).unwrap();
+            } else if value.type_url == SNI {
+                sni = SniPolicy::decode(value.value.as_slice()).unwrap();
             } else {
                 retained.push(extension);
             }
@@ -259,7 +259,11 @@ fn inventory(
     (resources, requests)
 }
 
-fn allowed(response: extproc::ProcessingResponse, profile_count: Option<usize>) {
+fn allowed(
+    response: extproc::ProcessingResponse,
+    profile_count: Option<usize>,
+    verify_count: bool,
+) {
     assert!(matches!(
         response.response,
         Some(extproc::processing_response::Response::RequestHeaders(_))
@@ -277,13 +281,14 @@ fn allowed(response: extproc::ProcessingResponse, profile_count: Option<usize>) 
     let Some(Kind::StructValue(connection)) = &agentio.fields["connection"].kind else {
         panic!("missing connection policy")
     };
-    let Some(Kind::StructValue(policy)) = &connection.fields["policy"].kind else {
+    let Some(Kind::StringValue(policy)) = &connection.fields["policy"].kind else {
         panic!("missing policy")
     };
-    let Some(Kind::ListValue(profiles)) = &policy.fields["profiles"].kind else {
-        panic!("missing profiles")
-    };
-    assert_eq!(profiles.values.len(), profile_count);
+    // Validate the projected profiles during warmup, outside the timed path.
+    if verify_count {
+        let policy: serde_json::Value = serde_json::from_str(policy).unwrap();
+        assert_eq!(policy["profiles"].as_array().unwrap().len(), profile_count);
+    }
 }
 
 fn report(case: &str, mode: &str, mut samples: Vec<f64>, elapsed: Duration) {
@@ -295,6 +300,41 @@ fn report(case: &str, mode: &str, mut samples: Vec<f64>, elapsed: Duration) {
         "p50_us":samples[samples.len()/2], "p99_us":samples[(samples.len()*99/100).min(samples.len()-1)],
         "rps":samples.len() as f64/elapsed.as_secs_f64()})
     );
+}
+
+// One protectedBackends policy is shared by all CONNECT requests. Measure just
+// the conversion into ext_proc metadata, after the xDS update has been applied.
+#[test]
+#[ignore = "performance benchmark; run release build in isolation with --nocapture"]
+fn project_system_tcp_policy_benchmark() {
+    for count in [10, 1_000, 10_000] {
+        let policy = agentio_porter::tcp::Policy::compile(TcpPolicy {
+            rules: vec![TcpRule {
+                name: "deny-system-services".into(),
+                action: TcpAction::Deny as i32,
+                r#match: vec![TcpMatch {
+                    cidrs: (0..count)
+                        .map(|i| format!("10.2.{}.{}/32", i / 256, i % 256))
+                        .collect(),
+                    ports: vec![],
+                }],
+            }],
+        })
+        .unwrap();
+        let mut samples = Vec::with_capacity(500);
+        let start = Instant::now();
+        for _ in 0..500 {
+            let now = Instant::now();
+            std::hint::black_box(serde_json::to_string(&policy).unwrap());
+            samples.push(now.elapsed().as_secs_f64() * 1e6);
+        }
+        report(
+            &format!("{count} CIDRs"),
+            "project",
+            samples,
+            start.elapsed(),
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -410,14 +450,16 @@ async fn run_cases(gateway: Gateway, sandbox_mode: bool, cases: &[(usize, usize)
             allowed(
                 processor.handle(request.clone()).await.unwrap(),
                 profile_count,
+                false,
             );
             durations.push(start.elapsed().as_secs_f64() * 1e6);
         }
         report(&case, "cold_handler_tls_ads", durations, begin.elapsed());
-        for _ in 0..1000 {
+        for warmup in 0..1000 {
             allowed(
                 processor.handle(requests[0].clone()).await.unwrap(),
                 profile_count,
+                warmup == 0,
             );
         }
         let begin = Instant::now();
@@ -427,6 +469,7 @@ async fn run_cases(gateway: Gateway, sandbox_mode: bool, cases: &[(usize, usize)
             allowed(
                 processor.handle(requests[0].clone()).await.unwrap(),
                 profile_count,
+                false,
             );
             durations.push(start.elapsed().as_secs_f64() * 1e6);
         }
@@ -464,7 +507,11 @@ async fn run_cases(gateway: Gateway, sandbox_mode: bool, cases: &[(usize, usize)
                             .await
                             .unwrap()
                             .into_inner();
-                        allowed(stream.message().await.unwrap().unwrap(), profile_count);
+                        allowed(
+                            stream.message().await.unwrap().unwrap(),
+                            profile_count,
+                            false,
+                        );
                         assert!(stream.message().await.unwrap().is_none());
                         durations.push(start.elapsed().as_secs_f64() * 1e6);
                     }

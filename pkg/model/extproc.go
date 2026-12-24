@@ -81,7 +81,7 @@ func ValidateAdditionalExtProcs(providers []*configv1.ExtProcProvider) error {
 				return fmt.Errorf("%s: invalid header mode %d", field, mode.GetHeaderMode())
 			}
 		}
-		if err := ValidateExtProcTLS(provider.GetTls()); err != nil {
+		if err := ValidateExtProcSecurity(provider); err != nil {
 			return fmt.Errorf("%s: %w", field, err)
 		}
 	}

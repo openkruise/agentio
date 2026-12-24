@@ -1,14 +1,13 @@
 // Copyright 2026 The Kruise Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Opt-in ingestion prototype; JSON is not yet supported by production Porter.
+//! Opt-in ingestion prototype; production Porter receives protobuf from xDS.
 //! Reference protobufs come from the real Go SecurityProfile compiler.
 
 use agentio_porter::{
     tcp, view,
     wire::agentio::security::{
-        SniAction, SniMatch, SniPolicy as SniTrafficPolicy, SniRule, TcpAction, TcpMatch,
-        TcpPolicy, TcpRule,
+        SniAction, SniMatch, SniPolicy, SniRule, TcpAction, TcpMatch, TcpPolicy, TcpRule,
     },
 };
 use anyhow::Result;
@@ -91,7 +90,6 @@ struct TcpMatchInput {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
 enum TcpActionInput {
     Allow,
     Deny,
@@ -126,7 +124,7 @@ fn compile_json(input: Profile) -> Result<Compiled> {
             })
             .collect(),
     };
-    let mut sni = Vec::new();
+    let mut sni: Vec<SniRule> = Vec::new();
     for rule in input.spec.rules {
         let tls = rule.actions.tls.map(|tls| tls.action);
         let action = match tls {
@@ -152,6 +150,19 @@ fn compile_json(input: Profile) -> Result<Compiled> {
                 }
             }
             if !domains.is_empty() {
+                // Match the Go compiler's coalescing of adjacent rules in these proxy-free fixtures.
+                if let Some(last) = sni.last_mut()
+                    && last.action == action as i32
+                    && let Some(previous) = last.r#match.as_mut()
+                    && previous.ports == matched.ports
+                {
+                    for name in domains {
+                        if !previous.sni.contains(&name) {
+                            previous.sni.push(name);
+                        }
+                    }
+                    continue;
+                }
                 sni.push(SniRule {
                     proxy: None,
                     r#match: Some(SniMatch {
@@ -171,7 +182,7 @@ fn compile_json(input: Profile) -> Result<Compiled> {
 
 fn protobuf(sni: &[u8], tcp: &[u8]) -> Compiled {
     Compiled {
-        sni: SniTrafficPolicy::decode(sni).unwrap().rules,
+        sni: SniPolicy::decode(sni).unwrap().rules,
         tcp: tcp::Policy::compile(TcpPolicy::decode(tcp).unwrap()).unwrap(),
     }
 }
@@ -185,11 +196,8 @@ fn full_value(source: &str) -> Compiled {
     compile_json(serde_json::from_value(value).unwrap()).unwrap()
 }
 
-fn hot(policy: &Compiled) -> (prost_types::Value, Vec<prost_types::Value>) {
-    (
-        policy.tcp.project(),
-        view::project_rules(&policy.sni).collect(),
-    )
+fn hot(policy: &Compiled) -> String {
+    view::connection_profile_json("bench-uid", &policy.sni, &policy.tcp).unwrap()
 }
 
 fn measure<T>(case: &str, mode: &str, stage: &str, mut f: impl FnMut() -> T) {

@@ -63,7 +63,7 @@ var (
 	cpuLimitEnv       = env.Register(
 		"AGENTIO_CPU_LIMIT",
 		"",
-		"CPU limit as a positive integer, used when concurrency is omitted.",
+		"CPU limit or request as a positive Kubernetes quantity, rounded up to whole cores when concurrency is omitted.",
 	)
 	terminationGraceEnv = env.Register(
 		"AGENTIO_TERMINATION_GRACE_PERIOD_SECONDS",

@@ -17,6 +17,7 @@ package charts_test
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +29,8 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
+
+	"github.com/openkruise/agentio/pkg/gatewayagent"
 )
 
 type renderedObject struct {
@@ -133,6 +136,17 @@ func requireNotContains(t *testing.T, manifest string, values ...string) {
 			t.Errorf("rendered manifest unexpectedly contains %q", value)
 		}
 	}
+}
+
+func TestGatewayAPIDiscovery(t *testing.T) {
+	const watch = `resources: ["gateways", "gatewayclasses"]`
+	const enabled = "name: AGENTIO_ENABLE_GATEWAY_API\n              value: \"true\""
+	requireNotContains(t, renderAgentio(t), watch, enabled)
+	discovery := renderAgentio(t, "--set", "agentiod.gatewayAPI.enabled=true")
+	requireContains(t, discovery, watch, enabled)
+	requireNotContains(t, discovery, `"gateways/status"`)
+	deployer := renderAgentio(t, "--set", "agentiod.gatewayDeployer.enabled=true")
+	requireContains(t, deployer, watch, enabled, `"gateways/status"`)
 }
 
 func TestAgentioOwnsOnlyAgentioPolicyCRDs(t *testing.T) {
@@ -454,14 +468,19 @@ func TestStaticEgressGateway(t *testing.T) {
 
 func TestStaticGatewayCPULimit(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		want string
-		args []string
+		name    string
+		want    string
+		workers int32
+		args    []string
 	}{
-		{"default request", "500m", nil},
-		{"CPU limit preferred", "2", []string{"--set", "egressGateway.resources.limits.cpu=2"}},
-		{"explicit override", "3", []string{"--set", "egressGateway.resources.limits.cpu=2", "--set-string", "egressGateway.env.AGENTIO_CPU_LIMIT=3"}},
-		{"no CPU resources", "", []string{"--set", "egressGateway.resources.requests.cpu=null"}},
+		{"default request", "500m", 1, nil},
+		{"CPU limit preferred", "2", 2, []string{"--set", "egressGateway.resources.limits.cpu=2"}},
+		{"fractional limit", "1500m", 2, []string{"--set", "egressGateway.resources.limits.cpu=1500m"}},
+		{"explicit override", "3", 3, []string{
+			"--set", "egressGateway.resources.limits.cpu=2", "--set-string", "egressGateway.env.AGENTIO_CPU_LIMIT=3",
+		}},
+		{"explicit concurrency", "500m", 4, []string{"--set", "egressGateway.agentConfig.concurrency=4"}},
+		{"no CPU resources", "", 0, []string{"--set", "egressGateway.resources.requests.cpu=null"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args := append([]string{"--show-only", "templates/gateway/deployment.yaml",
@@ -470,14 +489,19 @@ func TestStaticGatewayCPULimit(t *testing.T) {
 			if err := yaml.Unmarshal([]byte(renderAgentio(t, args...)), &deployment); err != nil {
 				t.Fatal(err)
 			}
+			t.Setenv("AGENTIO_CPU_LIMIT", "")
 			var found []corev1.EnvVar
 			for _, container := range deployment.Spec.Template.Spec.Containers {
 				if container.Name != "agentio-proxy" {
 					continue
 				}
 				for _, env := range container.Env {
-					if env.Name == "AGENTIO_CPU_LIMIT" {
+					switch env.Name {
+					case "AGENTIO_CPU_LIMIT":
 						found = append(found, env)
+						t.Setenv(env.Name, env.Value)
+					case "AGENTIO_GATEWAY_CONFIG":
+						t.Setenv(env.Name, env.Value)
 					}
 				}
 			}
@@ -490,6 +514,13 @@ func TestStaticGatewayCPULimit(t *testing.T) {
 			}
 			if wantCount == 1 && found[0].Value != tc.want {
 				t.Fatalf("AGENTIO_CPU_LIMIT = %q, want %q", found[0].Value, tc.want)
+			}
+			config, err := gatewayagent.LoadConfig(nil, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if config.Proxy.Concurrency != tc.workers {
+				t.Fatalf("gateway concurrency = %d, want %d", config.Proxy.Concurrency, tc.workers)
 			}
 		})
 	}

@@ -1,0 +1,13 @@
+apiVersion: agents.kruise.io/v1alpha1
+kind: SecurityProfile
+metadata: {name: native, namespace: demo}
+spec:
+  priority: 200
+  selector:
+    matchLabels: {openshell.ai/policy: managed}
+  rules:
+    - name: stop
+      match:
+        - domains: ["api.example.com"]
+      actions:
+        block: {statusCode: 451}

@@ -126,6 +126,9 @@ agentio:
       values: {}
       sourcesName: agentio-config-sources
       sources: ""
+    # Watch Gateway and GatewayClass. Automatically enabled by gatewayDeployer.
+    gatewayAPI:
+      enabled: false
     gatewayDeployer:
       leaseName: agentiod-gateway-deployer-leader
       # Gateway objects and per-Gateway deployment patches are user-managed.

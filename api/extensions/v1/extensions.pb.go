@@ -21,6 +21,7 @@
 package extensionsv1
 
 import (
+	any1 "github.com/golang/protobuf/ptypes/any"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -241,11 +242,134 @@ func (x *WorkloadMetadata) GetMeshInternalTrafficPolicy() MeshInternalTrafficPol
 	return MeshInternalTrafficPolicy_MESH_INTERNAL_PEER_AWARE
 }
 
+// PolicyResourceReference identifies one policy and its reference-specific metadata.
+type PolicyResourceReference struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// UID is the source object's identity. Consumers currently resolve by name.
+	Uid string `protobuf:"bytes,2,opt,name=uid,proto3" json:"uid,omitempty"`
+	// Typed, policy-specific metadata; policy bodies are distributed separately.
+	Extensions    []*any1.Any `protobuf:"bytes,3,rep,name=extensions,proto3" json:"extensions,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PolicyResourceReference) Reset() {
+	*x = PolicyResourceReference{}
+	mi := &file_api_extensions_v1_extensions_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PolicyResourceReference) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PolicyResourceReference) ProtoMessage() {}
+
+func (x *PolicyResourceReference) ProtoReflect() protoreflect.Message {
+	mi := &file_api_extensions_v1_extensions_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PolicyResourceReference.ProtoReflect.Descriptor instead.
+func (*PolicyResourceReference) Descriptor() ([]byte, []int) {
+	return file_api_extensions_v1_extensions_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *PolicyResourceReference) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *PolicyResourceReference) GetUid() string {
+	if x != nil {
+		return x.Uid
+	}
+	return ""
+}
+
+func (x *PolicyResourceReference) GetExtensions() []*any1.Any {
+	if x != nil {
+		return x.Extensions
+	}
+	return nil
+}
+
+// PolicyReference carries ordered bindings for one policy type on a Workload
+// or Sandbox. The enclosing resource supplies the target identity.
+type PolicyReference struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// TypeURL identifies the referenced resource type; it does not guarantee that
+	// the server supports xDS subscriptions for that type. Consumers resolve
+	// bodies through the source supported for that type.
+	TypeUrl string `protobuf:"bytes,1,opt,name=type_url,json=typeUrl,proto3" json:"type_url,omitempty"`
+	// Ordered according to the source policy API. The data plane evaluates the
+	// referenced resources in this order and does not apply its own tie-breaks.
+	// An empty list means no policies apply; an unresolved reference does not.
+	Resources     []*PolicyResourceReference `protobuf:"bytes,2,rep,name=resources,proto3" json:"resources,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PolicyReference) Reset() {
+	*x = PolicyReference{}
+	mi := &file_api_extensions_v1_extensions_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PolicyReference) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PolicyReference) ProtoMessage() {}
+
+func (x *PolicyReference) ProtoReflect() protoreflect.Message {
+	mi := &file_api_extensions_v1_extensions_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PolicyReference.ProtoReflect.Descriptor instead.
+func (*PolicyReference) Descriptor() ([]byte, []int) {
+	return file_api_extensions_v1_extensions_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *PolicyReference) GetTypeUrl() string {
+	if x != nil {
+		return x.TypeUrl
+	}
+	return ""
+}
+
+func (x *PolicyReference) GetResources() []*PolicyResourceReference {
+	if x != nil {
+		return x.Resources
+	}
+	return nil
+}
+
 var File_api_extensions_v1_extensions_proto protoreflect.FileDescriptor
 
 const file_api_extensions_v1_extensions_proto_rawDesc = "" +
 	"\n" +
-	"\"api/extensions/v1/extensions.proto\x12\x12agentio.extensions\"o\n" +
+	"\"api/extensions/v1/extensions.proto\x12\x12agentio.extensions\x1a\x19google/protobuf/any.proto\"o\n" +
 	"\x16TrafficPolicyExtension\x12\x1a\n" +
 	"\bpriority\x18\x01 \x01(\x05R\bpriority\x129\n" +
 	"\x04mode\x18\x02 \x01(\x0e2%.agentio.extensions.TrafficPolicyModeR\x04mode\"\x87\x02\n" +
@@ -254,7 +378,16 @@ const file_api_extensions_v1_extensions_proto_rawDesc = "" +
 	"\x1cmesh_internal_traffic_policy\x18\x02 \x01(\x0e2-.agentio.extensions.MeshInternalTrafficPolicyR\x19meshInternalTrafficPolicy\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01*X\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"u\n" +
+	"\x17PolicyResourceReference\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
+	"\x03uid\x18\x02 \x01(\tR\x03uid\x124\n" +
+	"\n" +
+	"extensions\x18\x03 \x03(\v2\x14.google.protobuf.AnyR\n" +
+	"extensions\"w\n" +
+	"\x0fPolicyReference\x12\x19\n" +
+	"\btype_url\x18\x01 \x01(\tR\atypeUrl\x12I\n" +
+	"\tresources\x18\x02 \x03(\v2+.agentio.extensions.PolicyResourceReferenceR\tresources*X\n" +
 	"\x19MeshInternalTrafficPolicy\x12\x1c\n" +
 	"\x18MESH_INTERNAL_PEER_AWARE\x10\x00\x12\x1d\n" +
 	"\x19MESH_INTERNAL_PASSTHROUGH\x10\x01*+\n" +
@@ -277,23 +410,28 @@ func file_api_extensions_v1_extensions_proto_rawDescGZIP() []byte {
 }
 
 var file_api_extensions_v1_extensions_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_api_extensions_v1_extensions_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_api_extensions_v1_extensions_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_api_extensions_v1_extensions_proto_goTypes = []any{
-	(MeshInternalTrafficPolicy)(0), // 0: agentio.extensions.MeshInternalTrafficPolicy
-	(TrafficPolicyMode)(0),         // 1: agentio.extensions.TrafficPolicyMode
-	(*TrafficPolicyExtension)(nil), // 2: agentio.extensions.TrafficPolicyExtension
-	(*WorkloadMetadata)(nil),       // 3: agentio.extensions.WorkloadMetadata
-	nil,                            // 4: agentio.extensions.WorkloadMetadata.LabelsEntry
+	(MeshInternalTrafficPolicy)(0),  // 0: agentio.extensions.MeshInternalTrafficPolicy
+	(TrafficPolicyMode)(0),          // 1: agentio.extensions.TrafficPolicyMode
+	(*TrafficPolicyExtension)(nil),  // 2: agentio.extensions.TrafficPolicyExtension
+	(*WorkloadMetadata)(nil),        // 3: agentio.extensions.WorkloadMetadata
+	(*PolicyResourceReference)(nil), // 4: agentio.extensions.PolicyResourceReference
+	(*PolicyReference)(nil),         // 5: agentio.extensions.PolicyReference
+	nil,                             // 6: agentio.extensions.WorkloadMetadata.LabelsEntry
+	(*any1.Any)(nil),                // 7: google.protobuf.Any
 }
 var file_api_extensions_v1_extensions_proto_depIdxs = []int32{
 	1, // 0: agentio.extensions.TrafficPolicyExtension.mode:type_name -> agentio.extensions.TrafficPolicyMode
-	4, // 1: agentio.extensions.WorkloadMetadata.labels:type_name -> agentio.extensions.WorkloadMetadata.LabelsEntry
+	6, // 1: agentio.extensions.WorkloadMetadata.labels:type_name -> agentio.extensions.WorkloadMetadata.LabelsEntry
 	0, // 2: agentio.extensions.WorkloadMetadata.mesh_internal_traffic_policy:type_name -> agentio.extensions.MeshInternalTrafficPolicy
-	3, // [3:3] is the sub-list for method output_type
-	3, // [3:3] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	7, // 3: agentio.extensions.PolicyResourceReference.extensions:type_name -> google.protobuf.Any
+	4, // 4: agentio.extensions.PolicyReference.resources:type_name -> agentio.extensions.PolicyResourceReference
+	5, // [5:5] is the sub-list for method output_type
+	5, // [5:5] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_api_extensions_v1_extensions_proto_init() }
@@ -307,7 +445,7 @@ func file_api_extensions_v1_extensions_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_extensions_v1_extensions_proto_rawDesc), len(file_api_extensions_v1_extensions_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   3,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

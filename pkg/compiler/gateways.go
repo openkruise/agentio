@@ -27,7 +27,6 @@ import (
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/pkg/clienttrust"
 	"github.com/openkruise/agentio/pkg/config"
-	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/networking"
@@ -221,7 +220,6 @@ func newGatewayResources(
 				ExtProcTLSSecrets:          tlsRefs,
 				EgressAuthorization:        egressAuthorization,
 				BodyProcessing:             audit,
-				DiscoveryAddress:           inputs.DiscoveryAddress,
 				TrustDomain:                inputs.TrustDomain,
 				UpstreamTrustBundle:        trustBundle(upstreamTrust),
 				ProxyTrustBundle:           trustBundle(proxyTrust),
@@ -394,25 +392,11 @@ func recordGatewayFailureIfCurrent(
 
 func gatewayResourcesFor(inputs networking.Inputs) (*compiledGateway, error) {
 	item := inputs.Gateway
-	var built []model.Resource
-	var bindings []networking.EndpointBinding
-	usesNetworkLimits := features.GatewayNetworkLimits &&
-		(item.Config.GetBandwidthLimit() != nil || item.Config.GetConnectConcurrencyLimit() != nil)
-	for _, legacy := range []bool{true, false} {
-		// Native-only controls must not publish an unprotected legacy variant.
-		if legacy && (usesNetworkLimits || len(inputs.EgressAuthorization.GetDeniedCidrs()) > 0) {
-			continue
-		}
-		inputs.LegacyGateway = legacy
-		variant, err := networking.BuildGateway(inputs)
-		if err != nil {
-			return nil, fmt.Errorf("compile gateway %s (legacy=%t): %w", item.ResourceName(), legacy, err)
-		}
-		built = append(built, variant.StaticResources...)
-		bindings = append(bindings, variant.EndpointBindings...)
+	compiled, err := networking.BuildGateway(inputs)
+	if err != nil {
+		return nil, fmt.Errorf("compile gateway %s: %w", item.ResourceName(), err)
 	}
-	result := make([]model.Resource, 0, len(built))
-	for _, resource := range built {
+	for i, resource := range compiled.StaticResources {
 		normalized, err := model.NewResource(
 			resource.Key,
 			resource.XDSName,
@@ -423,15 +407,9 @@ func gatewayResourcesFor(inputs networking.Inputs) (*compiledGateway, error) {
 		if err != nil {
 			return nil, fmt.Errorf("compile gateway %s: %w", item.ResourceName(), err)
 		}
-		result = append(result, normalized)
+		compiled.StaticResources[i] = normalized
 	}
-	return &compiledGateway{
-		Name: item.ResourceName(),
-		GatewayCompilation: networking.GatewayCompilation{
-			StaticResources:  result,
-			EndpointBindings: bindings,
-		},
-	}, nil
+	return &compiledGateway{Name: item.ResourceName(), GatewayCompilation: *compiled}, nil
 }
 
 func validateGatewayPatches(

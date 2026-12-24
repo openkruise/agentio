@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+
+version: 1
+network_policies:
+  reports:
+    binaries: [{path: "/**"}]
+    endpoints:
+      - host: api.example.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: {method: GET, path: /team-a/weekly}

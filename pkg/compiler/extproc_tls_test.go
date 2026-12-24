@@ -19,7 +19,10 @@ import (
 	"time"
 
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
+	injectorv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/credential_injector/v3"
+	genericv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/http/injected_credentials/generic/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
+	httpv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -110,8 +113,8 @@ func TestAdditionalExtProcSecretTLS(t *testing.T) {
 
 	clusterName := networking.AdditionalExtProcName(provider)
 	clientName, rootsName := "ext-proc/"+clusterName+"/client", "ext-proc/"+clusterName+"/ca"
-	clusterKey := gatewayResourceName(model.ClusterType, gateway, "agentio-egress|"+clusterName)
-	endpointKey := gatewayResourceName(model.EndpointType, gateway, "agentio-egress|"+clusterName)
+	clusterKey := gatewayResourceName(model.ClusterType, gateway, clusterName)
+	endpointKey := gatewayResourceName(model.EndpointType, gateway, clusterName)
 	get := fixture.compiler.graph.resources.GetKey
 	cluster := func() *clusterv3.Cluster {
 		resource := get(clusterKey)
@@ -199,6 +202,107 @@ func TestAdditionalExtProcSecretTLS(t *testing.T) {
 		roots := secret(gateway, rootsName)
 		return roots != nil && roots.Hash != oldRoots && available()
 	}, "switching the CA source updates the SDS validation context")
+	simple := proto.Clone(next).(*configv1.AgentioConfig)
+	tls := simple.GetAdditionalExtProcs()[0].Tls
+	tls.Mode = configv1.ExtProcTLSSettings_SIMPLE
+	tls.ClientCertificate = nil
+	tls.GatewayClientCertificateSecretRefs = nil
+	simple.AdditionalExtProcs[0].Authentication = &configv1.ExtProcAuthentication{
+		BearerToken: &configv1.ExtProcBearerToken{
+			SecretRef: &configv1.ExtProcSecretKeyRef{Name: "scanner-credentials", Key: "token"},
+		},
+	}
+	putToken := func(value string) {
+		secrets.ConditionalUpdateObject(&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: rootNamespace, Name: "scanner-credentials"},
+			Data:       map[string][]byte{"token": []byte(value)},
+		})
+	}
+	putToken("scanner-v1")
+	fixture.agentioConfig.ConditionalUpdateObject(model.AgentioConfiguration{Value: simple})
+	tokenName := "ext-proc/" + clusterName + "/token"
+	testutil.Eventually(t, func() bool {
+		return secret(gateway, tokenName) != nil && secret(gateway, clientName) == nil &&
+			cluster().GetType() == clusterv3.Cluster_EDS
+	}, "SIMPLE replaces the client certificate with a bearer token")
+	token := new(tlsv3.Secret)
+	if err := secret(gateway, tokenName).Value.UnmarshalTo(token); err != nil {
+		t.Fatal(err)
+	}
+	if string(token.GetGenericSecret().GetSecret().GetInlineBytes()) != "scanner-v1" {
+		t.Fatal("expected token from the referenced Secret")
+	}
+	if err := cluster().GetTransportSocket().GetTypedConfig().UnmarshalTo(ctx); err != nil {
+		t.Fatal(err)
+	}
+	common = ctx.GetCommonTlsContext()
+	if ctx.GetSni() != host || len(common.GetTlsCertificateSdsSecretConfigs()) != 0 ||
+		common.GetCombinedValidationContext().GetValidationContextSdsSecretConfig().GetName() != rootsName {
+		t.Fatal("expected server-only TLS with the original trust bundle")
+	}
+	const protocol = "envoy.extensions.upstreams.http.v3.HttpProtocolOptions"
+	opts := new(httpv3.HttpProtocolOptions)
+	if err := cluster().GetTypedExtensionProtocolOptions()[protocol].UnmarshalTo(opts); err != nil {
+		t.Fatal(err)
+	}
+	filters := opts.GetHttpFilters()
+	if len(filters) != 2 || filters[1].GetName() != "envoy.filters.http.upstream_codec" {
+		t.Fatal("missing upstream filter chain")
+	}
+	injector := new(injectorv3.CredentialInjector)
+	if err := filters[0].GetTypedConfig().UnmarshalTo(injector); err != nil {
+		t.Fatal(err)
+	}
+	generic := new(genericv3.Generic)
+	if err := injector.GetCredential().GetTypedConfig().UnmarshalTo(generic); err != nil {
+		t.Fatal(err)
+	}
+	if !injector.GetOverwrite() || injector.GetAllowRequestWithoutCredential() ||
+		generic.GetCredential().GetName() != tokenName || generic.GetHeaderValuePrefix() != "Bearer " {
+		t.Fatal("expected mandatory Bearer injection from the provider's SDS reference")
+	}
+	before := get(clusterKey).Hash
+	putToken("scanner-v2")
+	testutil.Eventually(t, func() bool {
+		current := secret(gateway, tokenName)
+		return current != nil && current.Value.UnmarshalTo(token) == nil &&
+			string(token.GetGenericSecret().GetSecret().GetInlineBytes()) == "scanner-v2"
+	}, "updating the token changes its SDS value")
+	if get(clusterKey).Hash != before {
+		t.Fatal("rotating the token changed the processor cluster")
+	}
+	putToken("invalid\nvalue")
+	testutil.Eventually(t, unavailable, "invalid token withdraws endpoints")
+	putToken("scanner-v3")
+	testutil.Eventually(t, func() bool {
+		return secret(gateway, tokenName) != nil && get(endpointKey) != nil
+	}, "repairing the token restores the processor")
+	secrets.DeleteObject(rootNamespace + "/scanner-credentials")
+	testutil.Eventually(t, func() bool {
+		return unavailable() && secret(gateway, tokenName) == nil
+	}, "deleting the token removes stale credentials and endpoints")
+	putToken("scanner-v4")
+	testutil.Eventually(t, func() bool {
+		return secret(gateway, tokenName) != nil && get(endpointKey) != nil
+	}, "recreating the token restores the processor")
 	secrets.DeleteObject(credentialNamespace + "/secret-ca")
 	testutil.Eventually(t, unavailable, "removing a CA Secret withdraws credentials and endpoints")
+	if secret(gateway, tokenName) != nil {
+		t.Fatal("token reference remained after CA removal")
+	}
+	plaintext := proto.Clone(simple).(*configv1.AgentioConfig)
+	plaintext.AdditionalExtProcs[0].Tls = nil
+	fixture.agentioConfig.ConditionalUpdateObject(model.AgentioConfiguration{Value: plaintext})
+	testutil.Eventually(t, func() bool {
+		return secret(gateway, tokenName) != nil && get(endpointKey) != nil
+	}, "plaintext ext_proc needs only the token Secret")
+	if cluster().GetTransportSocket() != nil || secret(gateway, rootsName) != nil {
+		t.Fatal("plaintext processor retained TLS configuration")
+	}
+	if err := cluster().GetTypedExtensionProtocolOptions()[protocol].UnmarshalTo(opts); err != nil {
+		t.Fatal(err)
+	}
+	if !proto.Equal(opts.GetHttpFilters()[0], filters[0]) {
+		t.Fatal("disabling TLS changed bearer token injection")
+	}
 }

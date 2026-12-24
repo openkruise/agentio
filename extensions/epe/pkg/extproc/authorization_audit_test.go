@@ -369,10 +369,14 @@ func TestAuthorizationOutcomeWithSendFailure(t *testing.T) {
 type denyDestinationPolicy struct{}
 
 func (denyDestinationPolicy) Authorize(
-	_ context.Context,
+	ctx context.Context,
 	stream *filter.Stream,
-	candidates []netip.AddrPort,
+	resolver filter.DestinationResolver,
 ) ([]netip.AddrPort, error) {
+	candidates, err := resolver.Candidates(ctx, stream)
+	if err != nil {
+		return nil, err
+	}
 	index := 0
 	stream.Info.RecordAuthorization(filter.AuthorizationDecision{
 		Action:      "deny",

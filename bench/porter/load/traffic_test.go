@@ -18,6 +18,8 @@ import (
 	"slices"
 	"testing"
 
+	"google.golang.org/protobuf/types/known/structpb"
+
 	security "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/pkg/model"
 )
@@ -57,5 +59,21 @@ func TestTrafficInventory(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestSNIRuleCount(t *testing.T) {
+	const raw = `{"profiles":[{"sniPolicy":{"rules":[{},{}]}},{"sniPolicy":{"rules":[{}]}}]}`
+	var object structpb.Value
+	if err := object.UnmarshalJSON([]byte(raw)); err != nil {
+		t.Fatal(err)
+	}
+	for _, policy := range []*structpb.Value{&object, structpb.NewStringValue(raw)} {
+		if got, err := sniRuleCount(policy); err != nil || got != 3 {
+			t.Fatalf("%T: got %d rules, err=%v, want 3", policy.GetKind(), got, err)
+		}
+	}
+	if _, err := sniRuleCount(structpb.NewStringValue("{")); err == nil {
+		t.Fatal("expected invalid policy JSON to fail")
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"io"
 	"net"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -54,6 +55,51 @@ func TestNetworkFlags(t *testing.T) {
 			}
 			if cfg.NativeNftablesOutputPriority != want || cfg.RejectNonTCP != tt.reject {
 				t.Fatalf("priority=%s reject=%v", cfg.NativeNftablesOutputPriority, cfg.RejectNonTCP)
+			}
+		})
+	}
+}
+
+func TestPreserveVirtualInterfaceLocalTraffic(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		native     bool
+		preserve   bool
+		interfaces string
+		args       []string
+		want       string
+		wantErr    string
+	}{
+		{"VM", false, false, "tap0", nil, "tap0", ""},
+		{"native without opt-in", true, false, "tap0", nil, "tap0", ""},
+		{"Docker bridges", true, true, "docker0,br-+", nil, "docker0,br-+", ""},
+		{"routed interfaces", true, true, "tap0,veth1", nil, "tap0,veth1", ""},
+		{"CLI overrides environment", true, true, "tap0", []string{"-k", "veth+,tap*"}, "veth+,tap*", ""},
+		{"iptables", false, true, "docker0", nil, "", "requires native nftables"},
+		{"missing interfaces", true, true, "", nil, "", "requires at least one interface"},
+		{"bare wildcard", true, true, "tap0,*", nil, "", "invalid virtual interface"},
+		{"bare iptables wildcard", true, true, "+", nil, "", "invalid virtual interface"},
+		{"embedded wildcard", true, true, "tap*0", nil, "", "invalid virtual interface"},
+		{"invalid name", true, true, "tap 0", nil, "", "invalid virtual interface"},
+		{"too long", true, true, "veth123456789012", nil, "", "invalid virtual interface"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("AGENTIO_NATIVE_NFTABLES", strconv.FormatBool(tt.native))
+			t.Setenv("AGENTIO_PRESERVE_VIRTUAL_INTERFACE_LOCAL_TRAFFIC", strconv.FormatBool(tt.preserve))
+			t.Setenv("AGENTIO_REROUTE_VIRTUAL_INTERFACES", tt.interfaces)
+			cfg, err := loadConfig(tt.args, io.Discard)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("want error containing %q, got %v", tt.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.RerouteVirtualInterfaces != tt.want || cfg.NativeNftables != tt.native ||
+				cfg.PreserveVirtualInterfaceLocalTraffic != tt.preserve {
+				t.Fatalf("unexpected bridge configuration: %s", cfg)
 			}
 		})
 	}
@@ -213,6 +259,36 @@ func TestDryRunMatchesUpstreamBackends(t *testing.T) {
 		}
 		if logs.Len() == 0 {
 			t.Fatal("dry run did not report rules")
+		}
+	}
+}
+
+func TestCgroupFlagsAndEnvironment(t *testing.T) {
+	t.Setenv("AGENTIO_INCLUDE_OUTBOUND_CGROUPS", "classid:123")
+	t.Setenv("AGENTIO_EXCLUDE_OUTBOUND_CGROUPS", "path:pod/system")
+	cfg, err := loadConfig([]string{"--include-outbound-cgroups", "path:pod/app,pod/worker"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter, err := cfg.OutboundCgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := config.CgroupFilter{
+		Include: []config.CgroupSelector{{Path: "pod/app"}, {Path: "pod/worker"}},
+		Exclude: []config.CgroupSelector{{Path: "pod/system"}},
+	}
+	if !reflect.DeepEqual(filter, want) {
+		t.Fatalf("got %+v, want %+v", filter, want)
+	}
+	t.Setenv("AGENTIO_EXCLUDE_OUTBOUND_CGROUPS", "")
+	for _, v := range []string{
+		"classid:0x100000000", "classid:-1", "classid:1,", "classid:1,classid:2", "classid:1,path:a",
+		"path:/", "path:a/../b", "path:a//b", "path:a b", "path:a,", "path:a,path:b", "path:a,classid:2", "unknown:10",
+	} {
+		t.Setenv("AGENTIO_INCLUDE_OUTBOUND_CGROUPS", v)
+		if _, err := loadConfig(nil, io.Discard); err == nil {
+			t.Errorf("accepted invalid selector %q", v)
 		}
 	}
 }

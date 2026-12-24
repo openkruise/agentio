@@ -455,3 +455,28 @@ func TestStateFromRestoreFormat(t *testing.T) {
 		})
 	}
 }
+
+func TestCleanupFromStateReleasesCgroupDispatchTargets(t *testing.T) {
+	state := map[string]struct {
+		Chains []string
+		Rules  []string
+	}{
+		"nat": {
+			Chains: []string{"AGENTIO_OUTPUT_CAPTURE", "AGENTIO_OUTPUT"},
+			Rules: []string{
+				"-A OUTPUT -j AGENTIO_OUTPUT",
+				"-A AGENTIO_OUTPUT -m cgroup --path old/work -g AGENTIO_OUTPUT_CAPTURE",
+			},
+		},
+	}
+	want := [][]string{
+		{"-t", "nat", "-D", "OUTPUT", "-j", "AGENTIO_OUTPUT"},
+		{"-t", "nat", "-F", "AGENTIO_OUTPUT_CAPTURE"},
+		{"-t", "nat", "-F", "AGENTIO_OUTPUT"},
+		{"-t", "nat", "-X", "AGENTIO_OUTPUT_CAPTURE"},
+		{"-t", "nat", "-X", "AGENTIO_OUTPUT"},
+	}
+	if got := BuildCleanupFromState(state); !reflect.DeepEqual(got, want) {
+		t.Fatalf("cleanup = %v, want %v", got, want)
+	}
+}

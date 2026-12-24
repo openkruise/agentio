@@ -19,7 +19,7 @@ import (
 
 	agents "github.com/openkruise/agents-api/agents/v1alpha1"
 
-	extensionsv1 "github.com/openkruise/agentio/api/extensions/v1"
+	securityv1 "github.com/openkruise/agentio/api/security/v1"
 	"github.com/openkruise/agentio/pkg/features"
 )
 
@@ -47,7 +47,7 @@ func TestSNIProxyProjectionAndMergeIdentity(t *testing.T) {
 	if len(compiled.Rules) != 5 || len(compiled.Rules[0].Match.Sni) != 2 {
 		t.Fatalf("incorrect merging: %v", compiled)
 	}
-	legacy := LegacySNIPolicy(compiled)
+
 	for i, want := range []struct {
 		host string
 		port uint32
@@ -59,12 +59,9 @@ func TestSNIProxyProjectionAndMergeIdentity(t *testing.T) {
 		if got == nil || got.Host != want.host || got.Port != want.port || got.RequireTls != want.tls {
 			t.Fatalf("rule %d proxy = %v", i, got)
 		}
-		if legacy.Rules[i].GetAction() != extensionsv1.SniAction_SNI_ACTION_DENY {
-			t.Fatalf("legacy rule %d must reject a proxy it cannot execute", i)
-		}
 	}
 	if compiled.Rules[4].GetProxyAddress() != nil ||
-		legacy.Rules[4].GetAction() != extensionsv1.SniAction_SNI_ACTION_PASSTHROUGH {
+		compiled.Rules[4].GetAction() != securityv1.SniAction_SNI_ACTION_PASSTHROUGH {
 		t.Fatal("ordinary passthrough changed")
 	}
 }

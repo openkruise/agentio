@@ -37,6 +37,7 @@ import (
 const defaultClusterDomain = "cluster.local"
 
 type Options struct {
+	EnableGatewayAPI bool
 	// EnableKruise enables discovery of Kruise Agents Sandbox resources.
 	EnableKruise          bool
 	ClusterID             string
@@ -99,7 +100,7 @@ func New(
 		return nil, fmt.Errorf("CRD watcher-enabled Kubernetes client is required")
 	}
 	if kubeClient.Kube() == nil || kubeClient.AgentsAPI() == nil ||
-		kubeClient.GatewayAPI() == nil || kubeClient.CrdWatcher() == nil {
+		(options.EnableGatewayAPI && kubeClient.GatewayAPI() == nil) || kubeClient.CrdWatcher() == nil {
 		return nil, fmt.Errorf("Kubernetes client is missing a required typed client or CRD watcher")
 	}
 	if strings.TrimSpace(options.ClusterID) == "" || strings.TrimSpace(options.TrustDomain) == "" {
@@ -115,17 +116,6 @@ func New(
 	derivedOptions := func(name string) []krt.CollectionOption {
 		return []krt.CollectionOption{krt.WithName(name), krt.WithStop(stop)}
 	}
-
-	gatewayInformer := kclient.NewDelayedInformer[*gatewayv1.Gateway](
-		kubeClient,
-		gatewayResource,
-		kclient.Filter{},
-	)
-	gatewayClassInformer := kclient.NewDelayedInformer[*gatewayv1.GatewayClass](
-		kubeClient,
-		gatewayClassResource,
-		kclient.Filter{},
-	)
 
 	r := &Registry{options: options}
 
@@ -166,10 +156,6 @@ func New(
 	r.ConfigMaps = configMaps
 	r.TrafficPolicyObjects, r.GlobalTrafficPolicyObjects = trafficPolicyObjects, globalTrafficObjects
 	r.SecurityProfileObjects, r.GlobalSecurityProfileObjects = securityProfileObjects, globalSecurityObjects
-	gatewayInformer.Start(stop)
-	gatewayClassInformer.Start(stop)
-	gatewayObjects := krt.WrapClient(gatewayInformer, derivedOptions("gateway-api-gateways")...)
-	gatewayClassObjects := krt.WrapClient(gatewayClassInformer, derivedOptions("gateway-api-classes")...)
 
 	r.Pods = pods
 	r.KubernetesServices = services
@@ -222,18 +208,34 @@ func New(
 		derivedOptions("telemetry-provider-overrides")...,
 	)
 
-	agentioConfigGateways := newAgentioConfigGateways(r.AgentioConfig, derivedOptions("agentio-config-gateways")...)
-	gatewayAPIConfigurations := newGatewayAPIConfigurations(
-		gatewayObjects,
-		gatewayClassObjects,
-		configMaps,
-		derivedOptions("gateway-api-configurations")...,
-	)
-	r.Gateways = krt.JoinWithMergeCollection(
-		[]krt.Collection[model.Gateway]{agentioConfigGateways, gatewayAPIConfigurations},
-		model.MergeGatewaySources,
-		derivedOptions("egress-gateway-configurations")...,
-	)
+	r.Gateways = newAgentioConfigGateways(r.AgentioConfig, derivedOptions("agentio-config-gateways")...)
+	if options.EnableGatewayAPI {
+		gatewayInformer := kclient.NewDelayedInformer[*gatewayv1.Gateway](
+			kubeClient,
+			gatewayResource,
+			kclient.Filter{},
+		)
+		gatewayClassInformer := kclient.NewDelayedInformer[*gatewayv1.GatewayClass](
+			kubeClient,
+			gatewayClassResource,
+			kclient.Filter{},
+		)
+		gatewayInformer.Start(stop)
+		gatewayClassInformer.Start(stop)
+		gatewayObjects := krt.WrapClient(gatewayInformer, derivedOptions("gateway-api-gateways")...)
+		gatewayClassObjects := krt.WrapClient(gatewayClassInformer, derivedOptions("gateway-api-classes")...)
+		gatewayAPIConfigurations := newGatewayAPIConfigurations(
+			gatewayObjects,
+			gatewayClassObjects,
+			configMaps,
+			derivedOptions("gateway-api-configurations")...,
+		)
+		r.Gateways = krt.JoinWithMergeCollection(
+			[]krt.Collection[model.Gateway]{r.Gateways, gatewayAPIConfigurations},
+			model.MergeGatewaySources,
+			derivedOptions("egress-gateway-configurations")...,
+		)
+	}
 
 	r.TrafficPolicies = newTrafficPolicyModels(trafficPolicyObjects, globalTrafficObjects, derivedOptions)
 	r.Workloads = r.certificateWorkloads(derivedOptions("certificate-workloads")...)

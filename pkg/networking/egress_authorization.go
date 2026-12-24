@@ -55,12 +55,7 @@ func (b *resourceBuilder) egressAuthorizationSettings(mode tcpDestinationMode) m
 		"denied_cidrs": denied,
 	}
 	if mode != tcpOriginalDst {
-		cache := b.dnsCacheConfig()
-		settings["dns"] = map[string]any{
-			"resolver":             cache.GetName(),
-			"max_hosts":            cache.GetMaxHosts().GetValue(),
-			"max_pending_requests": cache.GetDnsCacheCircuitBreaker().GetMaxPendingRequests().GetValue(),
-		}
+		settings["dns"] = b.rustDNSSettings()
 	}
 	return settings
 }
@@ -86,58 +81,42 @@ func (b *resourceBuilder) egressAuthorizationRouteConfig(
 }
 
 // Empty EPE targets preserve the existing candidate; absent candidates use Host/SNI resolution.
-func (b *resourceBuilder) egressTargetFilters() []*hcm.HttpFilter {
-	if !b.legacyGateway {
-		var candidates []*common.FilterStateValue
-		for _, target := range []struct {
-			key  string
-			path string
-		}{
-			{model.FilterStateRouteUpstream, "agentio.route:upstream:address"},
-			{model.FilterStateProxyEndpoint, "agentio.proxy:address"},
-		} {
-			candidates = append(candidates, &common.FilterStateValue{
-				Key:        &common.FilterStateValue_ObjectKey{ObjectKey: target.key},
-				FactoryKey: "envoy.string",
-				Value: &common.FilterStateValue_FormatString{
-					FormatString: formatString("%DYNAMIC_METADATA(" + target.path + ")%"),
-				},
-				SkipIfEmpty: true,
-			})
-		}
-		filter := httpFilter("agentio.egress_target", b.pack(&state.Config{OnRequestHeaders: candidates}))
-		// CONNECT authorization concerns the tunnel target; dialing still targets the proxy.
-		return []*hcm.HttpFilter{b.skipHTTPFilter(filter, b.connectMethodPredicate())}
-	}
-	return []*hcm.HttpFilter{
-		httpFilter("agentio.egress_target", b.pack(&state.Config{OnRequestHeaders: []*common.FilterStateValue{
-			{
-				Key: &common.FilterStateValue_ObjectKey{ObjectKey: dynamicHostKey},
-				Value: &common.FilterStateValue_FormatString{
-					FormatString: formatString("%DYNAMIC_METADATA(agentio.route:upstream:ip)%"),
-				},
-				// Envoy requires the same mutability when replacing the route candidate.
-				SkipIfEmpty: true,
+func (b *resourceBuilder) egressTargetFilter() *hcm.HttpFilter {
+	var candidates []*common.FilterStateValue
+	for _, target := range []struct {
+		key  string
+		path string
+	}{
+		{model.FilterStateRouteUpstream, "agentio.route:upstream:address"},
+		{model.FilterStateProxyEndpoint, "agentio.proxy:address"},
+	} {
+		candidates = append(candidates, &common.FilterStateValue{
+			Key:        &common.FilterStateValue_ObjectKey{ObjectKey: target.key},
+			FactoryKey: "envoy.string",
+			Value: &common.FilterStateValue_FormatString{
+				FormatString: formatString("%DYNAMIC_METADATA(" + target.path + ")%"),
 			},
-			{
-				Key: &common.FilterStateValue_ObjectKey{ObjectKey: dynamicPortKey},
-				Value: &common.FilterStateValue_FormatString{
-					FormatString: formatString("%DYNAMIC_METADATA(agentio.route:upstream:port)%"),
-				},
-				ReadOnly:    true,
-				SkipIfEmpty: true,
-			},
-		}})),
+			SkipIfEmpty: true,
+		})
 	}
+	filter := httpFilter("agentio.egress_target", b.pack(&state.Config{OnRequestHeaders: candidates}))
+	// CONNECT authorization concerns the tunnel target; dialing still targets the proxy.
+	return b.skipHTTPFilter(filter, b.connectMethodPredicate())
 }
 
-// DFP accepts IP:port as its host; the embedded port takes precedence over its default.
-func (b *resourceBuilder) routeUpstreamFilter() *hcm.HttpFilter {
-	return httpFilter("agentio.route_upstream", b.pack(&state.Config{OnRequestHeaders: []*common.FilterStateValue{{
-		Key: &common.FilterStateValue_ObjectKey{ObjectKey: dynamicHostKey},
-		Value: &common.FilterStateValue_FormatString{
-			FormatString: formatString("%FILTER_STATE(agentio.route.upstream:PLAIN)%"),
-		},
-		SkipIfEmpty: true,
-	}}}))
+func (b *resourceBuilder) rustDNSSettings() map[string]any {
+	maxHosts, maxPending := uint32(16384), uint32(4096)
+	if settings := b.dnsCacheSettings; settings != nil {
+		if settings.MaxHosts != nil {
+			maxHosts = settings.GetMaxHosts()
+		}
+		if settings.MaxPendingRequests != nil {
+			maxPending = settings.GetMaxPendingRequests()
+		}
+	}
+	return map[string]any{
+		"resolver":             DNSCacheName,
+		"max_hosts":            maxHosts,
+		"max_pending_requests": maxPending,
+	}
 }

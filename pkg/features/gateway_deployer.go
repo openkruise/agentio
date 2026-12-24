@@ -22,6 +22,12 @@ import (
 )
 
 var (
+	// EnableGatewayAPI enables Gateway API discovery independently of the gateway deployer.
+	EnableGatewayAPI = env.Register(
+		"AGENTIO_ENABLE_GATEWAY_API",
+		false,
+		"Watch Gateway and GatewayClass for egress configuration. The gateway deployer always enables this.",
+	).Get()
 	EnableGatewayDeployer = env.Register(
 		"AGENTIO_ENABLE_GATEWAY_DEPLOYER",
 		false,

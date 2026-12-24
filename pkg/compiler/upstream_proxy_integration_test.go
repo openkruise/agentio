@@ -922,7 +922,6 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 				EgressAuthorization: gatewayACL,
 				Gateway:             model.Gateway{Namespace: "ns", Name: "egress", Config: gatewayConfig},
 				AdditionalExtProcs:  additional,
-				DiscoveryAddress:    "unused:15012",
 				TrustDomain:         "cluster.local",
 				UpstreamTrustBundle: originTrust,
 				ProxyTrustBundle:    proxyTrust,
@@ -1512,6 +1511,7 @@ func nativeEnvoyFixture(
 				name == networking.PassthroughCluster ||
 				name == networking.TLSPassthrough ||
 				name == networking.TLSConnectOriginate ||
+				name == networking.WSSOriginate ||
 				name == networking.TLSProxyOriginate {
 				clusters = append(clusters, value)
 			}

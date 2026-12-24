@@ -50,27 +50,37 @@ pub(super) fn encode(resolved: Resolved) -> extproc::ProcessingResponse {
             view::object([("id".into(), view::string(&sandbox.uid))]),
         );
     }
-    let mut profiles = Vec::new();
+    let mut profiles = Vec::with_capacity(resolved.profiles.len() + 1);
     for resource in &resolved.profiles {
         let View::SecurityProfile(profile) = resource.as_ref() else {
             unreachable!("typed SecurityProfile watch")
         };
-        profiles.push(profile.project_connection());
+        profiles.push(profile.connection_json.as_str());
     }
     if let Some(sandbox) = &resolved.sandbox {
         let View::Sandbox(sandbox) = sandbox.as_ref() else {
             unreachable!("typed Sandbox watch")
         };
         if let Some(profile) = &sandbox.profile {
-            profiles.push(profile.project_connection());
+            profiles.push(profile.connection_json.as_str());
         }
     }
+    // Each fragment is already a validated JSON object, in binding order.
+    const PREFIX: &str = r#"{"profiles":["#;
+    const SUFFIX: &str = "]}";
+    let bytes = profiles.iter().map(|p| p.len() + 1).sum::<usize>();
+    let mut json = String::with_capacity(PREFIX.len() + bytes + SUFFIX.len());
+    json.push_str(PREFIX);
+    for (i, profile) in profiles.into_iter().enumerate() {
+        if i != 0 {
+            json.push(',');
+        }
+        json.push_str(profile);
+    }
+    json.push_str(SUFFIX);
     metadata.insert(
         "connection".into(),
-        view::object([(
-            "policy".into(),
-            view::object([("profiles".into(), view::list(profiles))]),
-        )]),
+        view::object([("policy".into(), view::string(json))]),
     );
     allowed(metadata)
 }

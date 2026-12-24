@@ -28,6 +28,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/openkruise/agentio/test/e2e/components/hbone"
 	"github.com/openkruise/agentio/test/e2e/kube"
 	"github.com/openkruise/agentio/test/e2e/suites/internal/harness"
@@ -70,6 +72,67 @@ func TestSandboxInlineHTTPPolicies(t *testing.T) {
 			return
 		}
 	}
+}
+
+func TestSandboxWebSocketPolicies(t *testing.T) {
+	f := newSandboxPolicyFixture(t)
+	f.useTrustedE2BOrigin(t)
+	caller := f.caller(t, "sandbox-wss", true)
+	f.rules(t, caller, sandboxHTTPRules("wss-enforced", http.StatusForbidden))
+
+	// Wait for the Sandbox policy to reach EPE before attempting an upgrade.
+	const marker = "RequestHeader=X-Sandbox-Policy:wss-enforced"
+	f.check(t, caller, caller.id, "/sandbox-mutate", true, http.StatusOK, marker)
+
+	dialer := websocket.Dialer{
+		TLSClientConfig: &tls.Config{ServerName: f.serverName, RootCAs: f.mitmRoots, NextProtos: []string{"http/1.1"}},
+		NetDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			headers := http.Header{"X-Agentio-Sandbox-Id": {caller.id}}
+			conn, status, err := hbone.Dial(ctx, f.gateway, net.JoinHostPort(f.serverIP, "443"), caller.tls, headers)
+			if err == nil && status != http.StatusOK {
+				return nil, fmt.Errorf("HBONE CONNECT returned %d", status)
+			}
+			return conn, err
+		},
+	}
+	// The Istio echo server uses Testwebsocket to select its frame echo handler.
+	headers := http.Header{"Testwebsocket": {"enabled"}, "X-Sandbox-Policy": {"must-be-replaced"}}
+	t.Run("mutate handshake headers", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(f.ctx, 15*time.Second)
+		defer cancel()
+		ws, _, err := dialer.DialContext(ctx, "wss://"+f.serverName+"/sandbox-mutate", headers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ws.Close() //nolint:errcheck // The echo server closes after its reply.
+		if err := ws.WriteMessage(websocket.TextMessage, []byte("probe")); err != nil {
+			t.Fatal(err)
+		}
+		_, data, err := ws.ReadMessage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(data, []byte(marker)) || bytes.Contains(data, []byte("must-be-replaced")) {
+			t.Fatalf("expected policy to replace the handshake header, got %q", data)
+		}
+	})
+	t.Run("block before upgrade", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(f.ctx, 15*time.Second)
+		defer cancel()
+		ws, resp, err := dialer.DialContext(ctx, "wss://"+f.serverName+"/sandbox-block", headers)
+		if err == nil {
+			ws.Close() //nolint:errcheck // Unexpected upgrade.
+			t.Fatal("blocked request upgraded to WebSocket")
+		}
+		if !errors.Is(err, websocket.ErrBadHandshake) || resp == nil || resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected blocked WebSocket handshake, got response %v, error %v", resp, err)
+		}
+		defer resp.Body.Close() //nolint:errcheck // Buffered handshake response.
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || string(body) != "wss-enforced" {
+			t.Fatalf("expected policy rejection, got body %q, error %v", body, err)
+		}
+	})
 }
 
 func TestSandboxInlineTLSPolicies(t *testing.T) {

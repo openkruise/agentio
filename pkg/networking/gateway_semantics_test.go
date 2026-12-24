@@ -25,44 +25,39 @@ import (
 )
 
 func TestGatewayPathNormalizationDefaults(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		resources, err := Build(Inputs{
-			Gateway: testGateway(&configv1.EgressGateway{
-				TlsTermination: &configv1.TlsTerminationConfig{IncludeHosts: []string{"example.com"}},
-			}),
-			LegacyGateway:    legacy,
-			DiscoveryAddress: "agentiod.agentio-system.svc:15012",
-			TrustDomain:      "cluster.local",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		managers := 0
-		for _, listener := range messagesOf(t, resources, model.ListenerType, func() *listenerv3.Listener { return &listenerv3.Listener{} }) {
-			for _, chain := range listener.FilterChains {
-				for _, filter := range chain.Filters {
-					if filter.Name != "envoy.filters.network.http_connection_manager" {
-						continue
-					}
-					hcm := &hcmv3.HttpConnectionManager{}
-					if err := filter.GetTypedConfig().UnmarshalTo(hcm); err != nil {
-						t.Fatal(err)
-					}
-					managers++
-					if !hcm.GetNormalizePath().GetValue() || hcm.GetMergeSlashes() ||
-						hcm.GetPathWithEscapedSlashesAction() != hcmv3.HttpConnectionManager_KEEP_UNCHANGED {
-						t.Errorf(
-							"legacy=%v listener=%s chain=%s: path handling differs from release defaults",
-							legacy,
-							listener.Name,
-							chain.Name,
-						)
-					}
+	resources, err := Build(Inputs{
+		Gateway: testGateway(&configv1.EgressGateway{
+			TlsTermination: &configv1.TlsTerminationConfig{IncludeHosts: []string{"example.com"}},
+		}),
+		TrustDomain: "cluster.local",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	managers := 0
+	for _, listener := range messagesOf(t, resources, model.ListenerType, func() *listenerv3.Listener { return &listenerv3.Listener{} }) {
+		for _, chain := range listener.FilterChains {
+			for _, filter := range chain.Filters {
+				if filter.Name != "envoy.filters.network.http_connection_manager" {
+					continue
+				}
+				hcm := &hcmv3.HttpConnectionManager{}
+				if err := filter.GetTypedConfig().UnmarshalTo(hcm); err != nil {
+					t.Fatal(err)
+				}
+				managers++
+				if !hcm.GetNormalizePath().GetValue() || hcm.GetMergeSlashes() ||
+					hcm.GetPathWithEscapedSlashesAction() != hcmv3.HttpConnectionManager_KEEP_UNCHANGED {
+					t.Errorf(
+						"listener=%s chain=%s: path handling differs from release defaults",
+						listener.Name,
+						chain.Name,
+					)
 				}
 			}
 		}
-		if managers < 3 {
-			t.Fatalf("only checked %d HTTP managers", managers)
-		}
+	}
+	if managers < 3 {
+		t.Fatalf("only checked %d HTTP managers", managers)
 	}
 }

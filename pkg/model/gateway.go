@@ -79,7 +79,7 @@ func (g Gateway) ValidateForUse() error {
 		strings.TrimSpace(service) == "" {
 		return fmt.Errorf("gateway %s has a whitespace-only ext_proc service", g.ResourceName())
 	}
-	if err := ValidateExtProcTLS(g.Config.GetExtProc().GetTls()); err != nil {
+	if err := ValidateExtProcSecurity(g.Config.GetExtProc()); err != nil {
 		return fmt.Errorf("gateway %s: %w", g.ResourceName(), err)
 	}
 	if err := ValidateUpstreamTLS(g.Config.GetTls().GetOrigination()); err != nil {

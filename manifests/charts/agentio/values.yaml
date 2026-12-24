@@ -183,6 +183,9 @@ agentiod:
       nativeNftables: false
       natOutputPriority: "-100"
       rejectNonTCP: false
+  # Watch Gateway and GatewayClass. Automatically enabled by gatewayDeployer.
+  gatewayAPI:
+    enabled: false
   gatewayDeployer:
     leaseName: agentiod-gateway-deployer-leader
     # Gateway objects and per-Gateway deployment patches are user-managed.

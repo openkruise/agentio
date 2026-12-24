@@ -665,6 +665,86 @@ func TestCNIInjectionStatus(t *testing.T) {
 	if status == "" || pod.Annotations["sidecar.istio.io/status"] != status {
 		t.Fatal("CNI injection must expose the same status to Agentio and the pinned CNI plugin")
 	}
+
+	dind := testPod()
+	dind.Annotations = map[string]string{"traffic.sidecar.agentio.kruise.io/dind": "true"}
+	resp, _ := admitTestPod(t, webhook, dind)
+	if resp.Allowed || resp.Result == nil || !strings.Contains(resp.Result.Message, "CNI") {
+		t.Fatalf("expected CNI to reject DinD capture, got %+v", resp.Result)
+	}
+}
+
+func TestDinDAnnotation(t *testing.T) {
+	const prefix = "traffic.sidecar.agentio.kruise.io/"
+	for _, tt := range []struct {
+		name        string
+		annotations map[string]string
+		interfaces  string
+		dind        bool
+	}{
+		{"absent", nil, "", false},
+		{"disabled", map[string]string{
+			prefix + "dind":                       "false",
+			prefix + "reroute-virtual-interfaces": "tap0",
+		}, "tap0", false},
+		{"defaults", map[string]string{prefix + "dind": "true"}, "docker0,br-*", true},
+		{"custom", map[string]string{
+			prefix + "dind":                       "true",
+			prefix + "reroute-virtual-interfaces": "docker0,lab-*",
+			prefix + "kubevirt-interfaces":        "tap0",
+			prefix + "native-nftables":            "true",
+		}, "docker0,lab-*", true},
+		{"alias", map[string]string{prefix + "dind": "true", prefix + "kubevirt-interfaces": "br-test"}, "br-test", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := testPod()
+			pod.Annotations = tt.annotations
+			patched := injectTestPod(t, newTestWebhook(t, NativeSidecarModeEnabled), pod)
+			init := FindContainer(InitContainerName, patched.Spec.InitContainers)
+			if init == nil {
+				t.Fatal("missing agentio-init")
+			}
+			args := init.Args
+			var interfaces string
+			if i := slices.Index(args, "-k"); i >= 0 {
+				interfaces = args[i+1]
+			}
+			if interfaces != tt.interfaces {
+				t.Fatalf("got -k %q, want %q", interfaces, tt.interfaces)
+			}
+			if !slices.Contains(args, fmt.Sprintf("--native-nftables=%t", tt.dind)) ||
+				slices.Contains(args, "--preserve-virtual-interface-local-traffic") != tt.dind ||
+				!slices.Contains(args, "--native-nftables-output-priority=-100") {
+				t.Fatalf("unexpected capture arguments %v", args)
+			}
+		})
+	}
+}
+
+func TestDinDAnnotationConflicts(t *testing.T) {
+	const prefix = "traffic.sidecar.agentio.kruise.io/"
+	for _, tt := range []struct {
+		name   string
+		key    string
+		value  string
+		reason string
+	}{
+		{"invalid", prefix + "dind", "invalid", "dind"},
+		{"iptables", prefix + "native-nftables", "false", "native-nftables"},
+		{"disabled capture", interceptionModeAnnotation, "NONE", "REDIRECT"},
+		{"empty interfaces", prefix + "reroute-virtual-interfaces", "", "interfaces"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			webhook := newTestWebhook(t, NativeSidecarModeDisabled)
+			pod := testPod()
+			pod.Annotations = map[string]string{prefix + "dind": "true"}
+			pod.Annotations[tt.key] = tt.value
+			resp, _ := admitTestPod(t, webhook, pod)
+			if resp.Allowed || resp.Result == nil || !strings.Contains(resp.Result.Message, tt.reason) {
+				t.Fatalf("expected rejection mentioning %q, got %+v", tt.reason, resp.Result)
+			}
+		})
+	}
 }
 
 func TestAgentioTrafficCaptureAnnotations(t *testing.T) {

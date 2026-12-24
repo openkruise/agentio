@@ -22,6 +22,7 @@ import (
 	"net/netip"
 	"os"
 	"os/user"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -62,6 +63,8 @@ type Config struct {
 	InboundPortsExclude      string        `json:"AGENTIO_EXCLUDE_INBOUND_PORTS"`
 	OwnerGroupsInclude       string        `json:"AGENTIO_INCLUDE_OUTBOUND_OWNER_GROUPS"`
 	OwnerGroupsExclude       string        `json:"AGENTIO_EXCLUDE_OUTBOUND_OWNER_GROUPS"`
+	OutboundCgroupsInclude   string        `json:"AGENTIO_INCLUDE_OUTBOUND_CGROUPS"`
+	OutboundCgroupsExclude   string        `json:"AGENTIO_EXCLUDE_OUTBOUND_CGROUPS"`
 	OutboundPortsInclude     string        `json:"AGENTIO_INCLUDE_OUTBOUND_PORTS"`
 	OutboundPortsExclude     string        `json:"AGENTIO_EXCLUDE_OUTBOUND_PORTS"`
 	OutboundIPRangesInclude  string        `json:"AGENTIO_INCLUDE_OUTBOUND_IP_RANGES"`
@@ -94,7 +97,8 @@ type Config struct {
 	NativeNftables           bool       `json:"AGENTIO_NATIVE_NFTABLES"`
 	ForceIptablesBinary      string     `json:"AGENTIO_FORCE_IPTABLES_BINARY"`
 
-	NativeNftablesOutputPriority string `json:"AGENTIO_NATIVE_NFTABLES_OUTPUT_PRIORITY"`
+	NativeNftablesOutputPriority         string `json:"AGENTIO_NATIVE_NFTABLES_OUTPUT_PRIORITY"`
+	PreserveVirtualInterfaceLocalTraffic bool   `json:"AGENTIO_PRESERVE_VIRTUAL_INTERFACE_LOCAL_TRAFFIC"`
 }
 
 type NetworkRange struct {
@@ -125,6 +129,8 @@ func (c *Config) Print() {
 	b.WriteString(fmt.Sprintf("AGENTIO_EXCLUDE_OUTBOUND_OWNER_GROUPS=%s\n", c.OwnerGroupsExclude))
 	b.WriteString(fmt.Sprintf("AGENTIO_INCLUDE_OUTBOUND_IP_RANGES=%s\n", c.OutboundIPRangesInclude))
 	b.WriteString(fmt.Sprintf("AGENTIO_EXCLUDE_OUTBOUND_IP_RANGES=%s\n", c.OutboundIPRangesExclude))
+	b.WriteString(fmt.Sprintf("AGENTIO_INCLUDE_OUTBOUND_CGROUPS=%s\n", c.OutboundCgroupsInclude))
+	b.WriteString(fmt.Sprintf("AGENTIO_EXCLUDE_OUTBOUND_CGROUPS=%s\n", c.OutboundCgroupsExclude))
 	b.WriteString(fmt.Sprintf("AGENTIO_INCLUDE_OUTBOUND_PORTS=%s\n", c.OutboundPortsInclude))
 	b.WriteString(fmt.Sprintf("AGENTIO_EXCLUDE_OUTBOUND_PORTS=%s\n", c.OutboundPortsExclude))
 	b.WriteString(fmt.Sprintf("AGENTIO_REROUTE_VIRTUAL_INTERFACES=%s\n", c.RerouteVirtualInterfaces))
@@ -141,6 +147,9 @@ func (c *Config) Print() {
 	b.WriteString(fmt.Sprintf("RESOLVER_SERVERS=%s,%s\n", c.DNSServersV4, c.DNSServersV6))
 	b.WriteString(fmt.Sprintf("AGENTIO_NETWORK_NAMESPACE=%s\n", c.NetworkNamespace))
 	b.WriteString(fmt.Sprintf("AGENTIO_CNI_MODE=%s\n", strconv.FormatBool(c.HostFilesystemPodNetwork)))
+	b.WriteString(
+		fmt.Sprintf("AGENTIO_PRESERVE_VIRTUAL_INTERFACE_LOCAL_TRAFFIC=%t\n", c.PreserveVirtualInterfaceLocalTraffic),
+	)
 	b.WriteString(fmt.Sprintf("AGENTIO_EXCLUDE_INTERFACES=%s\n", c.ExcludeInterfaces))
 	b.WriteString(fmt.Sprintf("AGENTIO_RECONCILE=%t\n", c.Reconcile))
 	b.WriteString(fmt.Sprintf("AGENTIO_CLEANUP_ONLY=%t\n", c.CleanupOnly))
@@ -150,6 +159,9 @@ func (c *Config) Print() {
 	b.WriteString(fmt.Sprintf("AGENTIO_FORCE_IPTABLES_BINARY=%s\n", c.ForceIptablesBinary))
 	log.Info(fmt.Sprintf("Agentio effective config:\n%s", b.String()))
 }
+
+// Match interface names or prefixes, never a wildcard that selects every interface.
+var virtualInterfacePattern = regexp.MustCompile(`^[a-zA-Z0-9_.-]+[+*]?$`)
 
 func (c *Config) Validate() error {
 	if c.InboundInterceptionMode != "" && c.InboundInterceptionMode != "REDIRECT" {
@@ -163,7 +175,24 @@ func (c *Config) Validate() error {
 			return err
 		}
 	}
+	if c.PreserveVirtualInterfaceLocalTraffic {
+		if !c.NativeNftables {
+			return fmt.Errorf("preserve-virtual-interface-local-traffic requires native nftables")
+		}
+		interfaces := Split(c.RerouteVirtualInterfaces)
+		if len(interfaces) == 0 {
+			return fmt.Errorf("preserve-virtual-interface-local-traffic requires at least one interface in -k")
+		}
+		for _, name := range interfaces {
+			if len(name) > 15 || name == "." || name == ".." || !virtualInterfacePattern.MatchString(name) {
+				return fmt.Errorf("invalid virtual interface pattern %q", name)
+			}
+		}
+	}
 	if err := ValidateOwnerGroups(c.OwnerGroupsInclude, c.OwnerGroupsExclude); err != nil {
+		return err
+	}
+	if _, err := c.OutboundCgroups(); err != nil {
 		return err
 	}
 

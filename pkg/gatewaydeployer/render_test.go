@@ -372,60 +372,6 @@ func TestRenderUsesAgentioProxyContainerName(t *testing.T) {
 	}
 }
 
-func TestRenderPrefersEgressGatewayValuesAndAcceptsLegacyWaypointValues(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		values map[string]any
-		want   string
-	}{
-		{
-			name: "egress gateway values take precedence",
-			values: map[string]any{
-				"egressGateway": map[string]any{"nodeSelector": map[string]any{"pool": "egress"}},
-				"waypoint":      map[string]any{"nodeSelector": map[string]any{"pool": "legacy"}},
-			},
-			want: "pool: egress",
-		},
-		{
-			name: "legacy waypoint values remain supported",
-			values: map[string]any{
-				"waypoint": map[string]any{"nodeSelector": map[string]any{"pool": "legacy"}},
-			},
-			want: "pool: legacy",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			values := testValues(t, parityValuesOverlay())
-			global := values["global"].(map[string]any)
-			delete(global, "waypoint")
-			delete(global, "egressGateway")
-			for key, value := range tc.values {
-				global[key] = value
-			}
-			rend := testRenderer(t, values)
-			gw := &gatewayv1.Gateway{
-				ObjectMeta: metav1.ObjectMeta{Name: "egress", Namespace: "demo", UID: "uid-egress"},
-				Spec: gatewayv1.GatewaySpec{
-					GatewayClassName: "agentio-egress",
-					Listeners: []gatewayv1.Listener{
-						{Name: "mesh", Port: 15008, Protocol: gatewayv1.ProtocolType("HBONE")},
-					},
-				},
-			}
-			docs, err := rend.Render(
-				egressGatewayTemplateName,
-				buildTemplateInput(*gw, builtinClasses["agentio-egress"], "test-cluster", parityKubeVersion, ""),
-			)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := strings.Join(docs, "\n---\n"); !strings.Contains(got, tc.want) {
-				t.Fatalf("rendered gateway missing %q:\n%s", tc.want, got)
-			}
-		})
-	}
-}
-
 func TestRenderUsesConfiguredTokenAudience(t *testing.T) {
 	values := testValues(t, map[string]any{
 		"global": map[string]any{"sds": map[string]any{"token": map[string]any{"aud": "custom-audience"}}},

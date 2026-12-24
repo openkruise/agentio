@@ -97,6 +97,24 @@ $ export AGENTIO_WORKLOAD_LABEL=curl
 $ export AGENTIO_WORKLOAD_CONTAINER=curl
 ```
 
+## Capture Docker-in-Docker bridge traffic
+
+For a Pod that already runs Docker-in-Docker (DinD), add this annotation to its Pod template and recreate the Pod.
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        traffic.sidecar.agentio.kruise.io/dind: "true"
+```
+
+The sidecar injector configures `agentio-init` to use native nftables and treat TCP from `docker0` and `br-*` as outbound. TCP to the Pod itself or routed through a selected bridge stays local. Docker's network isolation rules still apply. This setting leaves DNS capture and UDP policy unchanged.
+
+To replace the default interface list, set `traffic.sidecar.agentio.kruise.io/reroute-virtual-interfaces` on the same Pod template. For example, use `"docker0,br-*,lab-*"` to include custom bridges. Only select trusted local bridges. In shared clusters, restrict who can configure these annotations.
+
+Use a proxy-init image that supports `--preserve-virtual-interface-local-traffic` and a kernel with nftables FIB support. The default wildcard requires nftables 1.0.3 or later in the image. The injector rejects DinD with CNI capture, `interception-mode: "NONE"`, or an explicit `native-nftables: "false"`.
+
 ## Injection metadata
 
 See [Sidecar injection metadata](../design/sidecar-injection-metadata.md) for the annotations and labels the injector adds to Pods.

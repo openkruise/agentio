@@ -43,7 +43,7 @@ func TestResolveProvidersAppliesPresenceAwareOverrides(t *testing.T) {
 		},
 		RemoveProviders: []string{"envoy"},
 	}
-	got, err := resolveTelemetryProviders(override, nil, false)
+	got, err := resolveTelemetryProviders(override, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,6 @@ func TestResolveProvidersRejectsInvalidOverrides(t *testing.T) {
 			if _, err := resolveTelemetryProviders(
 				&tc.override,
 				nil,
-				false,
 			); err == nil ||
 				!strings.Contains(strings.ToLower(err.Error()), strings.ToLower(tc.want)) {
 				t.Fatalf("ResolveProviders error = %v, want containing %q", err, tc.want)

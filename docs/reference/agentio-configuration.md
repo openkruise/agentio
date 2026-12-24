@@ -17,7 +17,7 @@ The sources are applied in this order:
 
 Agentiod and EPE watch both ConfigMaps. Agentiod distributes gateway and routing updates, and EPE applies extension provider updates. If a layer cannot be parsed or validated, the affected component logs a warning and retains its last successfully applied configuration.
 
-Unknown fields are ignored with a warning listing their full paths, so an older controller can read configuration that contains fields from a newer version. Known fields still undergo type and semantic validation; invalid enum names, duplicate YAML keys, and conflicting oneof members reject the update. Before any valid configuration has been loaded, rejection uses the startup defaults; retained configuration does not survive a process restart.
+Unknown fields are ignored with a warning listing their full paths, except inside ext_proc `authentication`, where unknown fields reject the update. Known fields still undergo type and semantic validation. Invalid enum names, duplicate YAML keys, and conflicting oneof members reject the update. Before any valid configuration has been loaded, rejection uses the startup defaults. Retained configuration does not survive a process restart.
 
 ## Merge behavior
 
@@ -176,7 +176,7 @@ Updates are distributed through xDS without restarting the gateway and take effe
 
 The gateway checks EPE-selected endpoints after SecurityProfile evaluation. A denied endpoint ends the request. Independent EPE deployments enforce platform CIDRs in their forwarding proxy.
 
-Legacy proxyv2 gateways do not support this setting. A nonempty custom list suppresses the legacy gateway resource variant; upgrade gateways to the native image before configuring it. Native gateways always enforce the built-ins. See [destination restrictions](../design/egress-gateway-protocol-and-dfp.md#destination-restrictions) for DNS behavior.
+All Agentio egress gateways enforce the built-in restrictions. See [destination restrictions](../design/egress-gateway-protocol-and-dfp.md#destination-restrictions) for DNS behavior.
 
 ## Trusted EPE identities
 
@@ -261,7 +261,8 @@ An `ExtProcProvider` can be set globally at `sandboxExtProc`, in `additionalExtP
 | `response.attributes` | `string[]` | Empty | Envoy attributes included with response processing messages. |
 | `failureModeAllow` | Boolean | `false` | Continue traffic when the processor is unavailable or returns an error. When `false`, processor failures fail closed. |
 | `messageTimeout` | String | `200ms` | Timeout for each processing message, expressed as a Go duration string. |
-| `tls.mode` | Enum | `DISABLE` | `DISABLE` uses plaintext. `MUTUAL` uses Kubernetes certificate references when configured and the gateway workload identity and trust bundle otherwise. |
+| `tls.mode` | Enum | `DISABLE` | `DISABLE` uses plaintext. `SIMPLE` verifies the processor without a client certificate. `MUTUAL` uses Kubernetes certificate references when configured and the gateway workload identity and trust bundle otherwise. |
+| `authentication.bearerToken.secretRef` | Secret key reference | Unset | Required `name` and `key` select a token in Agentiod's root namespace. Supported with all TLS modes. |
 | `clusterSettings.http.maxConcurrentStreams` | Integer | `1024` (Envoy default) | Maximum concurrent HTTP/2 streams per upstream connection. Agentio leaves the field unset when configured as `0`. |
 | `clusterSettings.http.maxRequestsPerConnection` | Integer | `0` | Maximum requests before closing an upstream connection. `0` means unlimited. |
 
@@ -316,6 +317,64 @@ additionalExtProcs:
 When gateways need separate identities, set `tls.gatewayClientCertificateSecretRefs`. Each key is the gateway's verified `namespace/ServiceAccount` and each value accepts a `name` and optional `namespace`, for example `demo/egress: {name: demo-egress-client, namespace: security-system}`. Matching entries take precedence over `clientCertificate.secretRef`. Omit the default reference to require an explicit identity for every gateway using this processor.
 
 Agentiod watches the referenced objects and sends updates through SDS to the matching Envoy gateways. New handshakes use the updated material. If the selected client Secret or CA bundle is missing or invalid, the processor becomes unavailable on the affected gateway and `failureModeAllow` controls request handling. Configure these references in the central AgentioConfig, including for gateways created through the Gateway API.
+
+### Authenticate the Envoy gateway with a bearer token
+
+The [Go processor example](../development/additional-ext-proc-server.md) shows how to verify the token, read the Sandbox ID and inspect HTTP request and response headers.
+
+> **Warning** — Omitting `tls` or setting `tls.mode: DISABLE` sends the token in plaintext
+> over HTTP/2. Anyone who captures it can reuse it. Use `SIMPLE` or `MUTUAL`
+> to protect the token in transit.
+
+Create an Opaque Secret named `scanner-credentials` in Agentiod's root namespace.
+Store only the raw token under `token`. Omit the `Bearer` prefix, the space
+after it and any trailing newline. Give the processor the same token through
+your secret management system.
+
+Configure the provider in the central AgentioConfig. This example assumes an
+active primary processor and a ConfigMap named `scanner-ca` containing the
+server CA in `ca.crt` in Agentiod's root namespace.
+
+```yaml
+additionalExtProcs:
+  - name: scanner
+    service: scanner.example.com
+    port: 443
+    failureModeAllow: false
+    tls:
+      mode: SIMPLE
+      serverName: scanner.example.com
+      trustBundle:
+        configMapRef:
+          name: scanner-ca
+    authentication:
+      bearerToken:
+        secretRef:
+          name: scanner-credentials
+          key: token
+```
+
+For a DNS endpoint trusted by the gateway's upstream CA bundle, `tls: {mode: SIMPLE}`
+uses `service` for SNI, gRPC authority and exact DNS SAN verification. For
+`serviceRef` or an IP endpoint, specify `serverName` explicitly. SPIFFE
+verification requires `serverSpiffeIDs` and an explicit trust bundle.
+With `SIMPLE` or `MUTUAL`, the processor must support TLS 1.3 and HTTP/2.
+
+The same authentication settings apply to `sandboxExtProc` and
+`egressGateways[].extProc`. Gateway API `parametersRef` cannot select a Secret.
+Upgrade Agentiod and Envoy gateways before enabling authentication. Older
+controllers may ignore the authentication field.
+
+Agentiod reads the Secret and distributes the token through SDS. The Envoy
+credential injector sets `authorization: Bearer <token>` on new gRPC streams
+to this processor only. Validate the incoming gRPC metadata before processing
+messages and reject missing or invalid tokens with `UNAUTHENTICATED`.
+Headers inside `ProcessingRequest` belong to the original business request.
+
+To rotate, let the processor accept both tokens, update the Secret, verify
+new calls, then retire the old token. Existing streams retain their initial
+metadata. A missing Secret, missing key or malformed token makes the processor
+unavailable. Keep `failureModeAllow: false` when failed checks must block traffic.
 
 ## Additional external processors
 
@@ -374,10 +433,9 @@ Each entry in `egressGateways` matches a running gateway by verified workload id
 ### DNS cache
 
 Set `egressGateways[].dnsCache` to size the shared resolver in each gateway process.
-Native HTTP and TCP modules share DNS answers and a pending-request budget across
+HTTP and TCP modules share DNS answers and a pending-request budget across
 listeners and policy updates. Rust selects and authorizes an IP:port, then Envoy's
 `ORIGINAL_DST` cluster connects to it; HTTP Host and TLS identity remain unchanged.
-Legacy proxyv2 gateways continue to use Envoy DFP.
 
 ```yaml
 egressGateways:
@@ -390,14 +448,13 @@ egressGateways:
 
 | Field | Default when omitted | Description |
 | --- | --- | --- |
-| `maxHosts` | `16384` | Native: maximum cached DNS records, shared across ports; reaching capacity evicts cache entries. Legacy DFP: maximum cached distinct `host:port` pairs, rejecting new hosts when full. Must be positive. |
-| `maxPendingRequests` | `4096` | Maximum requests waiting for DNS, including multiple requests for the same host. Native HTTP and TCP share this budget; cached answers do not consume it. Must be positive. |
+| `maxHosts` | `16384` | Maximum cached DNS records across all ports. The resolver evicts records at capacity. Must be positive. |
+| `maxPendingRequests` | `4096` | Maximum requests waiting for DNS, including multiple requests for the same host. HTTP and TCP share this budget. Cache hits do not consume it. Must be positive. |
 
 Omitting `dnsCache`, using `{}`, or omitting individual fields uses these defaults.
-`hostTtl` has been removed and no longer affects DNS behavior. Native DNS answers
-expire by record TTL; legacy DFP retains its fixed 120-second idle lifetime.
+`hostTtl` has been removed and no longer affects DNS behavior. DNS answers expire according to each record’s TTL.
 
-Native DNS is IPv4-only for hostname lookups; explicit numeric targets support both
+DNS is IPv4-only for hostname lookups; explicit numeric targets support both
 IP families. DNS cache capacity does not limit Envoy's upstream connection pools or
 `ORIGINAL_DST` host map. Envoy reclaims unused original-destination hosts separately.
 Monitor gateway memory, DNS load, errors and upstream connections when sizing it.
@@ -412,8 +469,7 @@ connections and HTTP requests use their accepted configuration, including HTTP
 requests on existing connections. Unchanged consumers and in-flight DNS requests
 retain their old generation until their configuration or request is released.
 During convergence, old and new caches and pending budgets coexist. Invalid updates
-leave the accepted configuration unchanged. Legacy proxyv2 gateways still require
-a Pod restart for DNS capacity or pending-limit changes. Each new native resolver
+leave the accepted configuration unchanged. Each new resolver
 generation reads the current system DNS configuration once. Existing generations
 do not watch system DNS server changes; restarting the gateway reloads them.
 Changing `deniedCIDRs` requires no resolver replacement or restart: each request
@@ -558,7 +614,7 @@ Native Envoy gateways resolve the actual ClientHello SNI for TLS passthrough and
 
 Native gateways require a valid SNI hostname before selecting a TLS filter chain. The Rust listener turns missing or malformed SNI, including names containing a port, into a `deny` action; the Envoy matcher selects the rejection chain without connecting upstream. TCP allow rules, excluded hosts and fixed ServiceEntry endpoints do not bypass this check; it also applies when SNI traffic policy is disabled. An HTTPS URL with a literal IP usually sends no SNI and is therefore rejected. Explicit `tcpPassthrough` routes skip HTTP/TLS inspection and retain their opaque TCP behavior.
 
-After TLS termination, non-HTTP TCP payloads and application-level CONNECT requests use the saved outer SNI to resolve the upstream destination and verify its certificate, retaining the original destination port. Nested TLS or an inner CONNECT authority cannot select a different outer destination. HTTP requests continue to require an authority consistent with the outer SNI. Matching `serviceEntries` preserve the explicitly bound original endpoint instead of resolving SNI again, including TLS passthrough and post-termination forwarding. Legacy proxyv2 gateways retain their existing forwarding behavior during upgrades.
+After TLS termination, non-HTTP TCP payloads and application-level CONNECT requests use the saved outer SNI to resolve the upstream destination and verify its certificate, retaining the original destination port. Nested TLS or an inner CONNECT authority cannot select a different outer destination. HTTP requests continue to require an authority consistent with the outer SNI. Matching `serviceEntries` preserve the explicitly bound original endpoint instead of resolving SNI again, including TLS passthrough and post-termination forwarding.
 
 Configure all three parts of the trust boundary:
 
@@ -893,6 +949,25 @@ egressGateways:
 ```
 
 ## Gateway configuration migration
+
+Agentiod accepts gateway xDS connections from `agentio-egress~` (Envoy) and
+`agentio-porter~` (Porter). It rejects the old `waypoint~` node type, including
+reconnections from an existing proxyv2 Pod. This applies to every egress gateway,
+regardless of which policies are enabled.
+
+While Agentiod still supports both versions, roll out the Agentio gateway and
+Porter together. Verify that the new Pods receive xDS updates and forward
+traffic. Drain and remove the proxyv2 Pods before upgrading Agentiod.
+
+If you need a maintenance window, take the old Pods out of service before
+switching the control plane. A running proxyv2 Pod can continue forwarding
+new requests with stale configuration after Agentiod rejects its xDS reconnect.
+A restarted proxyv2 Pod cannot obtain its initial configuration. To roll back,
+restore a compatible Agentiod before bringing proxyv2 Pods back into service.
+
+This change preserves ztunnel Address and Authorization subscriptions. The
+gateway and Porter read SNI rules from SecurityProfiles, so an SNI-only update
+no longer requires republishing Workloads.
 
 The gateway configuration is grouped by protocol. The old fields are removed; update the complete gateway entries in both AgentioConfig sources and Gateway API `parametersRef` ConfigMaps:
 

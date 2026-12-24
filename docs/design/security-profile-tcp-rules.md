@@ -34,7 +34,11 @@ SP A: HTTP rules → TCP rules → SP B: HTTP rules → TCP rules → Sandbox SP
                    allow/deny ── stop           allow/deny ── stop
 ```
 
-Only nonterminal HTTP actions and unmatched TCP rules continue. For example, SP A's TCP deny cannot be overridden by SP B's HTTP bypass; SP A's TCP allow also skips SP B's HTTP block. Each TCP checkpoint resolves the effective HTTP target, applies independent platform restrictions, and evaluates the TCP rules through the current profile once. For direct forwarding, final authorization resolves the final target, applies platform restrictions, rechecks the visited TCP prefix, and pins the selected address. Candidate resolution does not invoke the request-bound TCP authorizer. Resolution or authorization errors at either a checkpoint or final authorization produce a local error response, so ext_proc transport fail-open cannot skip a failed authorization.
+The first TCP checkpoint resolves the direct destination once for the request. Each checkpoint evaluates only its own profile against the remaining addresses. It removes denied addresses and passes unmatched addresses to the next profile. If any address matches an allow rule, EPE selects from the explicitly allowed addresses, pins the selected address and skips later profiles. If all addresses are denied, EPE returns HTTP 403.
+
+An HTTP bypass or the end of the chain selects from the remaining addresses. If the request reached no checkpoint, EPE resolves the target at final selection. A DNS update during evaluation takes effect on a subsequent request. A trusted forwarding action that replaces the destination supplies a new target without replaying earlier profiles. Changing only the path preserves the filtered addresses. The native gateway still enforces its destination restrictions on the actual connection address.
+
+Resolution or authorization errors at a checkpoint or final selection produce a local error response, so ext_proc transport fail-open cannot skip a failed authorization.
 
 After TLS termination, HTTP requests evaluate the complete profile chain from the highest priority. EPE does not consume a TLS selection cursor. Explicit SNI passthrough supplies a TCP view ending before the matched profile; post-termination processing uses the full snapshot.
 
@@ -63,9 +67,9 @@ A TCP deny is a fallthrough rule, not an unconditional IP restriction: an earlie
 The control plane publishes one compiled `agentio.security.SecurityProfile` per
 shared profile, containing HTTP JSON and typed `agentio.security.SNIPolicy` and
 `agentio.security.TCPPolicy` fields. Workloads carry ordered references;
-Sandboxes embed their own SecurityProfile in extensions. HTTP/TCP-only profile updates
-change the profile resource without republishing Workloads. During compatibility
-rollout, SNI changes also update the legacy embedded Workload/Sandbox SNI projection. Porter resolves all
+Sandboxes embed their own SecurityProfile in extensions. Changes to shared HTTP,
+SNI or TCP rules update the profile resource. Workloads keep their existing
+references until the binding or profile UID changes. Porter resolves all
 references under the existing CONNECT deadline and uses the same captured profiles
 for TCP decisions and SNI metadata.
 
@@ -73,11 +77,11 @@ Adjacent SNI entries with identical action and port sets merge their domain list
 Entries separated by a different action remain ordered, including wildcard matches.
 TCP rules retain their source order; shared profiles follow the existing priority
 ordering and precede the Sandbox profile.
-Porter uses an authenticated identity and one captured resource snapshot to return the ordered per-profile SNI/TCP view in `agentio:connection:policy` metadata. The gateway registers this immutable view in a worker-local shared store and passes its content hash through `agentio.connection.policy_hash`. CONNECT and TCP consumers hold references until the last consumer exits; SNI and TCP share one lazy parse per stored view. Raw TCP and unmatched TLS are authorized by the Rust network filter against the original address before TCP proxy connects. Explicit SNI passthrough resolves SNI and rechecks earlier profiles against the selected numeric address; its own TCP rules are skipped. TLS termination relays the full policy hash to the next listener. The passthrough profile boundary is not relayed. Missing or malformed connection policy fails closed; an empty profile list is valid and allows traffic. Porter emits only the grouped connection policy, without a flat SNI projection or an original-address decision. Only successfully compiled profiles are published; a missing referenced profile remains an unavailable dependency.
+Porter uses an authenticated identity and one captured resource snapshot to return the ordered per-profile SNI/TCP view as a JSON string in `agentio:connection:policy` metadata. The gateway registers this immutable view in a worker-local shared store and passes its content hash through `agentio.connection.policy_hash`. CONNECT and TCP consumers hold references until the last consumer exits; SNI and TCP share one lazy parse per stored view. Raw TCP and unmatched TLS are authorized by the Rust network filter against the original address before TCP proxy connects. Explicit SNI passthrough resolves SNI and rechecks earlier profiles against the selected numeric address; its own TCP rules are skipped. TLS termination relays the full policy hash to the next listener. The passthrough profile boundary is not relayed. Missing or malformed connection policy fails closed; an empty profile list is valid and allows traffic. Porter emits only the grouped connection policy, without a flat SNI projection or an original-address decision. Only successfully compiled profiles are published; a missing referenced profile remains an unavailable dependency.
 EPE binds the TCP chain to the same profile snapshot as HTTP rules, checks final
 addresses, and uses the existing upstream-address pinning path.
 
-This changes native gateway deployment contracts: install the updated SecurityProfile and GlobalSecurityProfile CRDs, and use matching Agentiod, Porter and connection-policy gateway versions. The control plane retains legacy WDS/Sandbox projections for legacy clients, but Porter no longer provides the old gateway metadata contract. Existing TrafficPolicy restrictions remain independent; SP bypass cannot override a connection already denied by ztunnel.
+This changes native gateway deployment contracts: install the updated SecurityProfile and GlobalSecurityProfile CRDs, and use matching Agentiod, Porter and connection-policy gateway versions. Existing TrafficPolicy restrictions remain independent; SP bypass cannot override a connection already denied by ztunnel.
 
 ## API dependency
 

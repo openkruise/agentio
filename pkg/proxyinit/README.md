@@ -15,6 +15,7 @@ Dry-run also follows upstream behavior: the iptables backend generates rules wit
 | Environment | Flag | Default | Behavior |
 | --- | --- | --- | --- |
 | `AGENTIO_NATIVE_NFTABLES` | `--native-nftables` | `false` | Use native nftables. Failure is reported without backend fallback. |
+| `AGENTIO_PRESERVE_VIRTUAL_INTERFACE_LOCAL_TRAFFIC` | `--preserve-virtual-interface-local-traffic` | `false` | Keep local TCP on trusted virtual interfaces out of proxy capture. Requires native nftables and `-k`. |
 | `AGENTIO_FORCE_IPTABLES_BINARY` | `--force-iptables-binary` | empty | Select `legacy` or `nft` explicitly for the iptables backend. |
 | `AGENTIO_NATIVE_NFTABLES_OUTPUT_PRIORITY` | `--native-nftables-output-priority` | `-100` | Signed 32-bit priority greater than `-200`; custom values require native nftables. |
 | `AGENTIO_REJECT_NON_TCP` | `--reject-non-tcp` | `false` | Capture all TCP/UDP port 53 DNS and reject other non-TCP output, with the exceptions below. |
@@ -35,6 +36,8 @@ Traffic selection and operational options use the same naming rules:
 | `--exclude-inbound-ports` / `-d` | `AGENTIO_EXCLUDE_INBOUND_PORTS` | Inbound ports excluded from wildcard capture. |
 | `--include-outbound-ip-ranges` / `-i` | `AGENTIO_INCLUDE_OUTBOUND_IP_RANGES` | Destination CIDRs to capture, or `*`. |
 | `--exclude-outbound-ip-ranges` / `-x` | `AGENTIO_EXCLUDE_OUTBOUND_IP_RANGES` | Destination CIDRs excluded from capture. |
+| `--include-outbound-cgroups` | `AGENTIO_INCLUDE_OUTBOUND_CGROUPS` | Limit local output capture to the selected cgroups. |
+| `--exclude-outbound-cgroups` | `AGENTIO_EXCLUDE_OUTBOUND_CGROUPS` | Exempt the selected cgroups from local output capture. |
 | `--include-outbound-ports` / `-q` | `AGENTIO_INCLUDE_OUTBOUND_PORTS` | Outbound ports explicitly included in capture. |
 | `--exclude-outbound-ports` / `-o` | `AGENTIO_EXCLUDE_OUTBOUND_PORTS` | Outbound ports excluded from capture. |
 | `--exclude-interfaces` / `-c` | `AGENTIO_EXCLUDE_INTERFACES` | Interfaces excluded from capture. |
@@ -83,6 +86,62 @@ Backend detection counts actual `-A` / `-I` rules rather than empty table header
 
 Changing configuration requires a fresh Pod/Sandbox network namespace or a fresh VM network setup before application startup. This release does not hot-update live connections, migrate conntrack entries, or clean legacy `ISTIO_*` chains. Do not install both generations into an existing namespace.
 
+## Outbound cgroup selection
+
+Use `--include-outbound-cgroups` and `--exclude-outbound-cgroups` (or
+`AGENTIO_INCLUDE_OUTBOUND_CGROUPS` and `AGENTIO_EXCLUDE_OUTBOUND_CGROUPS`) to select
+locally created sockets. Write the type once per list. If both lists are set,
+they must use the same type.
+
+- For cgroup v1, `classid:1048577,0x100002` matches either net_cls classid.
+  IDs are 32-bit decimal or hexadecimal integers with a `0x` prefix for hex.
+- For cgroup v2, `path:sandbox/system,sandbox/proxy` matches either subtree,
+  including descendants. Use existing paths relative to the visible cgroup2
+  root. Components can contain letters, digits, dots, underscores, hyphens,
+  colons, plus and @. Leading `path:` and `classid:` are reserved for the type.
+
+Each list ignores duplicates, including equivalent decimal and hexadecimal
+IDs. For example, either of these configurations can select application traffic
+while excluding a proxy group.
+
+```sh
+# v1
+--include-outbound-cgroups classid:1,2,3 --exclude-outbound-cgroups classid:3
+
+# v2
+--include-outbound-cgroups path:sandbox/work,sandbox/jobs --exclude-outbound-cgroups path:sandbox/work/system
+```
+
+Exclusions win. With an empty include list, all other sockets are eligible.
+With an include list, at least one selector must match. Eligible traffic follows
+the existing port, CIDR and explicit owner-group policies.
+
+When either list is configured, cgroup membership replaces the proxy UID
+and GID exemptions, including explicitly configured proxy IDs. Place ztunnel
+in an excluded cgroup or outside the included subtrees before enabling
+capture. Otherwise its own connections may be redirected back to the proxy.
+With both lists empty, the existing proxy UID/GID behavior is unchanged.
+
+Cgroup selection covers local TCP redirection, DNS capture and outbound
+non-TCP rejection. Inbound and forwarded packets keep their existing rules.
+
+The caller creates the groups and places processes in them before they open
+sockets. The optional `--run-validation` probe opens its connection from
+proxy-init itself, so run it from a cgroup eligible for capture.
+
+For iptables (legacy or nft frontend), pass `--reconcile` when reinstalling
+v2 selectors in an existing namespace. Recreating the same path creates a new
+kernel object. Native nftables resolves paths when installing its transaction.
+
+Native nftables requires cgroup v2 mounted at `/sys/fs/cgroup` for path
+selectors. A hybrid layout with v2 under `/sys/fs/cgroup/unified` does not
+work. In a private cgroup namespace rooted below the host root, the kernel
+also needs [relative socket cgroup levels](https://github.com/torvalds/linux/commit/7f3287db654395f9c5ddd246325ff7889f550286)
+or a backport. Without this fix, a rule can install successfully and never
+match the intended sockets. Verify capture and proxy exclusion from the target
+namespace before deployment. Use iptables with `xt_cgroup --path` where
+available if the native nftables requirements are unmet.
+
 ## Injection and sandbox charts
 
 The standalone chart exposes:
@@ -117,6 +176,26 @@ Agentio annotation suffixes use lowercase words separated by hyphens. Under `tra
 The earlier Agentio camelCase annotation spellings are no longer read. Helm values keep their existing camelCase field names.
 
 The pinned external CNI still requires its legacy traffic/status annotations; the injector projects Agentio inputs into those keys only when CNI is enabled. That CNI owns traffic capture in its mode; proxy-init performs validation only. These proxy-init options therefore target init-container / guest-local capture. Existing ztunnel protocol environment variables remain governed by the pinned ztunnel binary and are not renamed by this migration.
+
+### Local TCP traffic on virtual interfaces
+
+To preserve local TCP connections while capturing outbound traffic from guests or nested containers, set these variables on the proxy-init container. This example selects two routed interfaces.
+
+```sh
+AGENTIO_NATIVE_NFTABLES=true
+AGENTIO_REROUTE_VIRTUAL_INTERFACES='veth0,tap*'
+AGENTIO_PRESERVE_VIRTUAL_INTERFACE_LOCAL_TRAFFIC=true
+```
+
+For Docker-in-Docker, use `docker0,br-*` instead. The list supplied by `-k` or `AGENTIO_REROUTE_VIRTUAL_INTERFACES` must contain at least one name or prefix. In this mode, a trailing `+` is equivalent to `*`. Patterns are limited to 15 bytes and accept letters, digits, dots, underscores and hyphens with an optional final wildcard. Bare wildcards are rejected. Setting `-k` alone keeps the existing capture behavior.
+
+For TCP arriving on a selected interface, nftables checks whether the destination belongs to the parent network namespace (including its Pod IP) or routes through any selected interface. These connections skip Agentio capture, as do parent connections routed through a selected interface. Normal kernel forwarding, firewall and network isolation rules still apply. Other destinations follow the configured outbound rules.
+
+Proxy-init groups the interface patterns in anonymous nftables sets. The two FIB rules cover the full list, so their counters aggregate matches across interfaces.
+
+**Only select trusted, local-facing interfaces.** This option covers all local TCP listeners and every destination routed through the selected interfaces. A tunnel or uplink can also route remote destinations. In managed environments the injector must restrict which interfaces a workload can select.
+
+In this mode Agentio runs NAT PREROUTING at priority `-101`, before standard destination NAT at `-100`. External connections remain subject to inbound capture while local connections can reach published ports. The configured OUTPUT priority is unchanged.
 
 ## Firewall ordering and verification
 

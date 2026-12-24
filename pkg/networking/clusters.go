@@ -23,8 +23,10 @@ import (
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpointv3 "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
-	dfpclusterv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/clusters/dynamic_forward_proxy/v3"
-	dfpcommonv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/common/dynamic_forward_proxy/v3"
+	injectorv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/credential_injector/v3"
+	codecv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/upstream_codec/v3"
+	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
+	genericv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/http/injected_credentials/generic/v3"
 	internalupstreamv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/internal_upstream/v3"
 	rawbufferv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/raw_buffer/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
@@ -70,56 +72,51 @@ func (b *resourceBuilder) buildClusters(config effectiveConfig) ([]*clusterv3.Cl
 	result := []*clusterv3.Cluster{
 		b.buildInternalCluster(MainInternal),
 		b.buildInternalCluster(MainForward),
-		b.buildPassthroughCluster(),
-		b.buildForwardCluster(TLSConnectOriginate, false, true, tlsSettings),
+		b.buildPassthroughCluster(PassthroughCluster),
+		b.buildHTTPSCluster(TLSConnectOriginate, tlsSettings),
+		b.buildHTTPSCluster(WSSOriginate, tlsSettings),
 		b.buildTLSOriginateCluster(TLSProxyOriginate, originSocket),
 	}
-	if b.legacyGateway {
-		result = append(result, b.buildForwardCluster(HTTPDynamicForwardProxy, true, false, nil))
-	} else {
-		for _, secure := range []bool{false, true} {
-			name := UpstreamProxyHTTP
-			if secure {
-				name = UpstreamProxyHTTPS
-			}
-			cluster := b.buildPassthroughCluster()
-			cluster.Name, cluster.AltStatName = name, delimitedStatsPrefix(name)
-			if timeout := features.GatewayProxyTCPUserTimeout; timeout > 0 {
-				// Use the Linux gateway's socket constants regardless of the control plane OS.
-				cluster.UpstreamBindConfig = &corev3.BindConfig{
-					SocketOptions: []*corev3.SocketOption{{
-						Description: "TCP_USER_TIMEOUT",
-						Level:       6,  // IPPROTO_TCP
-						Name:        18, // TCP_USER_TIMEOUT
-						Value:       &corev3.SocketOption_IntValue{IntValue: timeout.Milliseconds()},
-						State:       corev3.SocketOption_STATE_PREBIND,
-					}},
-				}
-			}
-			cluster.TypedExtensionProtocolOptions = map[string]*anypb.Any{
-				httpProtocolOptionsType: proxyHTTPProtocolOptions,
-			}
-			if secure {
-				cluster.TransportSocket = b.tlsOriginateSocket(tlsSettings, b.proxyTrustBundle)
-			}
-			result = append(result, cluster)
+	for _, secure := range []bool{false, true} {
+		name := UpstreamProxyHTTP
+		if secure {
+			name = UpstreamProxyHTTPS
 		}
-		result = append(result, b.proxyTunnelCluster(originSocket))
+		cluster := b.buildPassthroughCluster(name)
+		if timeout := features.GatewayProxyTCPUserTimeout; timeout > 0 {
+			// Use the Linux gateway's socket constants regardless of the control plane OS.
+			cluster.UpstreamBindConfig = &corev3.BindConfig{
+				SocketOptions: []*corev3.SocketOption{{
+					Description: "TCP_USER_TIMEOUT",
+					Level:       6,  // IPPROTO_TCP
+					Name:        18, // TCP_USER_TIMEOUT
+					Value:       &corev3.SocketOption_IntValue{IntValue: timeout.Milliseconds()},
+					State:       corev3.SocketOption_STATE_PREBIND,
+				}},
+			}
+		}
+		cluster.TypedExtensionProtocolOptions = map[string]*anypb.Any{
+			httpProtocolOptionsType: proxyHTTPProtocolOptions,
+		}
+		if secure {
+			cluster.TransportSocket = b.tlsOriginateSocket(tlsSettings, b.proxyTrustBundle)
+		}
+		result = append(result, cluster)
 	}
+	result = append(result, b.proxyTunnelCluster(originSocket))
 	if len(config.gateway.GetTcpPassthrough()) > 0 {
 		result = append(result, b.buildInternalCluster(TCPPassthrough))
 	}
-	if !b.legacyGateway {
-		passthrough := b.buildForwardCluster(TLSPassthrough, true, false, nil)
-		passthrough.TypedExtensionProtocolOptions = nil
-		result = append(result, passthrough)
-		if len(config.gateway.GetServiceEntries()) > 0 {
-			result = append(result, b.buildTLSOriginateCluster(TLSEndpointOriginate, originSocket))
-		}
-		cluster := b.buildExtProcCluster(&configv1.ExtProcProvider{Service: "127.0.0.1", Port: 9002}, PorterCluster)
-		cluster.ClusterDiscoveryType = &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC}
-		result = append(result, cluster)
+	passthrough := b.buildPassthroughCluster(TLSPassthrough)
+	passthrough.TypedExtensionProtocolOptions = nil
+	result = append(result, passthrough)
+	if len(config.gateway.GetServiceEntries()) > 0 {
+		result = append(result, b.buildTLSOriginateCluster(TLSEndpointOriginate, originSocket))
 	}
+
+	cluster := b.buildExtProcCluster(&configv1.ExtProcProvider{Service: "127.0.0.1", Port: 9002}, PorterCluster)
+	cluster.ClusterDiscoveryType = &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC}
+	result = append(result, cluster)
 	if config.extProc != nil {
 		result = append(result, b.buildExtProcCluster(config.extProc, ExtProcCluster))
 	}
@@ -177,16 +174,16 @@ func (b *resourceBuilder) buildInternalCluster(name string) *clusterv3.Cluster {
 	}
 }
 
-func (b *resourceBuilder) buildPassthroughCluster() *clusterv3.Cluster {
+func (b *resourceBuilder) buildPassthroughCluster(name string) *clusterv3.Cluster {
 	return &clusterv3.Cluster{
-		Name:                 PassthroughCluster,
-		AltStatName:          delimitedStatsPrefix(PassthroughCluster),
+		Name:                 name,
+		AltStatName:          delimitedStatsPrefix(name),
 		ClusterDiscoveryType: &clusterv3.Cluster_Type{Type: clusterv3.Cluster_ORIGINAL_DST},
 		ConnectTimeout:       durationpb.New(features.GatewayConnectTimeout),
 		LbPolicy:             clusterv3.Cluster_CLUSTER_PROVIDED,
 		CircuitBreakers:      defaultCircuitBreakers(),
 		TypedExtensionProtocolOptions: map[string]*anypb.Any{
-			httpProtocolOptionsType: b.downstreamHTTPOptions(!b.legacyGateway),
+			httpProtocolOptionsType: b.downstreamHTTPOptions(true),
 		},
 	}
 }
@@ -197,10 +194,7 @@ func (b *resourceBuilder) buildTLSOriginateCluster(
 	name string,
 	socket *corev3.TransportSocket,
 ) *clusterv3.Cluster {
-	cluster := b.buildPassthroughCluster()
-
-	cluster.Name = name
-	cluster.AltStatName = delimitedStatsPrefix(name)
+	cluster := b.buildPassthroughCluster(name)
 	options := b.pack(&httpupstreamv3.HttpProtocolOptions{
 		CommonHttpProtocolOptions: &corev3.HttpProtocolOptions{IdleTimeout: durationpb.New(upstreamHTTPIdleTimeout)},
 		UpstreamProtocolOptions: &httpupstreamv3.HttpProtocolOptions_AutoConfig{
@@ -239,31 +233,11 @@ func (b *resourceBuilder) tlsOriginateSocket(
 	}
 }
 
-func (b *resourceBuilder) buildForwardCluster(
-	name string,
-	allowInsecure, originateTLS bool,
-	settings *configv1.UpstreamTlsSettings,
-) *clusterv3.Cluster {
-	cluster := b.buildPassthroughCluster()
-	cluster.Name = name
-	cluster.AltStatName = delimitedStatsPrefix(name)
-	if b.legacyGateway {
-		typed := b.pack(&dfpclusterv3.ClusterConfig{
-			ClusterImplementationSpecifier: &dfpclusterv3.ClusterConfig_DnsCacheConfig{
-				DnsCacheConfig: b.dnsCacheConfig(),
-			},
-			AllowInsecureClusterOptions: allowInsecure,
-		})
-		cluster.ClusterDiscoveryType = &clusterv3.Cluster_ClusterType{ClusterType: &clusterv3.Cluster_CustomClusterType{
-			Name:        "envoy.clusters.dynamic_forward_proxy",
-			TypedConfig: typed,
-		}}
-	}
-
-	if !originateTLS {
-		return cluster
-	}
-	opts := b.pack(&httpupstreamv3.HttpProtocolOptions{
+func (b *resourceBuilder) buildHTTPSCluster(name string, settings *configv1.UpstreamTlsSettings) *clusterv3.Cluster {
+	cluster := b.buildPassthroughCluster(name)
+	http1 := &corev3.Http1ProtocolOptions{EnableTrailers: true}
+	alpn := []string{"h2", "http/1.1"}
+	opts := &httpupstreamv3.HttpProtocolOptions{
 		CommonHttpProtocolOptions: &corev3.HttpProtocolOptions{IdleTimeout: durationpb.New(upstreamHTTPIdleTimeout)},
 		UpstreamHttpProtocolOptions: &corev3.UpstreamHttpProtocolOptions{
 			AutoSni:           true,
@@ -271,12 +245,23 @@ func (b *resourceBuilder) buildForwardCluster(
 		},
 		UpstreamProtocolOptions: &httpupstreamv3.HttpProtocolOptions_AutoConfig{
 			AutoConfig: &httpupstreamv3.HttpProtocolOptions_AutoHttpConfig{
-				HttpProtocolOptions:  &corev3.Http1ProtocolOptions{EnableTrailers: !b.legacyGateway},
+				HttpProtocolOptions:  http1,
 				Http2ProtocolOptions: &corev3.Http2ProtocolOptions{},
 			},
 		},
-	})
-	cluster.TypedExtensionProtocolOptions = map[string]*anypb.Any{httpProtocolOptionsType: opts}
+	}
+	// Negotiating h2 does not imply support for WebSocket extended CONNECT.
+	if name == WSSOriginate {
+		alpn = []string{"http/1.1"}
+		opts.UpstreamProtocolOptions = &httpupstreamv3.HttpProtocolOptions_ExplicitHttpConfig_{
+			ExplicitHttpConfig: &httpupstreamv3.HttpProtocolOptions_ExplicitHttpConfig{
+				ProtocolConfig: &httpupstreamv3.HttpProtocolOptions_ExplicitHttpConfig_HttpProtocolOptions{
+					HttpProtocolOptions: http1,
+				},
+			},
+		}
+	}
+	cluster.TypedExtensionProtocolOptions = map[string]*anypb.Any{httpProtocolOptionsType: b.pack(opts)}
 	// Envoy 1.40+ scopes the default upstream session cache by effective SNI.
 	tlsConfig := b.pack(&tlsv3.UpstreamTlsContext{
 		CommonTlsContext: &tlsv3.CommonTlsContext{
@@ -286,7 +271,7 @@ func (b *resourceBuilder) buildForwardCluster(
 					TrustedCa: upstreamTrustedCA(b.upstreamTrustBundle),
 				},
 			},
-			AlpnProtocols: []string{"h2", "http/1.1"},
+			AlpnProtocols: alpn,
 		},
 	})
 	cluster.TransportSocket = &corev3.TransportSocket{
@@ -328,7 +313,10 @@ func (b *resourceBuilder) buildExtProcCluster(provider *configv1.ExtProcProvider
 			httpSettings.GetMaxRequestsPerConnection(),
 		)
 	}
-	protocolAny := b.pack(protocol)
+	secrets, ready := b.extProcTLSSecrets[name]
+	if provider.GetAuthentication() != nil && ready {
+		protocol.HttpFilters = b.extProcAuthFilters(secrets.Token)
+	}
 	cluster := &clusterv3.Cluster{
 		Name:                 name,
 		AltStatName:          delimitedStatsPrefix(name),
@@ -355,7 +343,7 @@ func (b *resourceBuilder) buildExtProcCluster(provider *configv1.ExtProcProvider
 				},
 			},
 		},
-		TypedExtensionProtocolOptions: map[string]*anypb.Any{httpProtocolOptionsType: protocolAny},
+		TypedExtensionProtocolOptions: map[string]*anypb.Any{httpProtocolOptionsType: b.pack(protocol)},
 	}
 	if provider.GetServiceRef() != nil {
 		cluster.ClusterDiscoveryType = &clusterv3.Cluster_Type{Type: clusterv3.Cluster_EDS}
@@ -368,88 +356,97 @@ func (b *resourceBuilder) buildExtProcCluster(provider *configv1.ExtProcProvider
 			},
 		}
 	}
-	settings := provider.GetTls()
-	if settings.GetMode() == configv1.ExtProcTLSSettings_MUTUAL {
-		cert := &tlsv3.SdsSecretConfig{Name: model.GatewayIdentitySecret, SdsConfig: workloadSDSConfigSource()}
-		trust := &tlsv3.SdsSecretConfig{Name: model.GatewayRootSecret, SdsConfig: workloadSDSConfigSource()}
-		peerIDs := settings.GetPeerSpiffeIds()
-		if model.ExtProcUsesCertificateRefs(settings) {
-			secrets, ready := b.extProcTLSSecrets[name]
-			if !ready {
-				// Removing SDS resources alone can leave a cluster using stale credentials.
-				cluster.ClusterDiscoveryType = &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC}
-				cluster.LoadAssignment = &endpointv3.ClusterLoadAssignment{ClusterName: name}
-				cluster.EdsClusterConfig = nil
-				return cluster
-			}
-			cert = &tlsv3.SdsSecretConfig{Name: secrets.Certificate, SdsConfig: adsConfigSource()}
-			trust = &tlsv3.SdsSecretConfig{Name: secrets.ValidationContext, SdsConfig: adsConfigSource()}
-			peerIDs = settings.GetServerSpiffeIds()
-		}
-		var peers []*tlsv3.SubjectAltNameMatcher
-		for _, id := range peerIDs {
-			peers = append(peers, &tlsv3.SubjectAltNameMatcher{
-				SanType: tlsv3.SubjectAltNameMatcher_URI,
-				Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: id}},
-			})
-		}
-		if host := settings.GetServerName(); host != "" {
-			peers = append(peers, &tlsv3.SubjectAltNameMatcher{
-				SanType: tlsv3.SubjectAltNameMatcher_DNS,
-				Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: host}},
-			})
-		}
-		tlsConfig := b.pack(&tlsv3.UpstreamTlsContext{
-			Sni: settings.GetServerName(),
-			// Do not reuse authenticated sessions across trust-bundle rotations.
-			MaxSessionKeys: wrapperspb.UInt32(0),
-			CommonTlsContext: &tlsv3.CommonTlsContext{
-				TlsParams: &tlsv3.TlsParameters{
-					TlsMinimumProtocolVersion: tlsv3.TlsParameters_TLSv1_3,
-					TlsMaximumProtocolVersion: tlsv3.TlsParameters_TLSv1_3,
-				},
-				AlpnProtocols:                  []string{"h2"},
-				TlsCertificateSdsSecretConfigs: []*tlsv3.SdsSecretConfig{cert},
-				ValidationContextType: &tlsv3.CommonTlsContext_CombinedValidationContext{
-					CombinedValidationContext: &tlsv3.CommonTlsContext_CombinedCertificateValidationContext{
-						DefaultValidationContext: &tlsv3.CertificateValidationContext{
-							MatchTypedSubjectAltNames: peers,
-						},
-						ValidationContextSdsSecretConfig: trust,
-					},
-				},
-			},
-		})
-		cluster.TransportSocket = &corev3.TransportSocket{
-			Name:       "envoy.transport_sockets.tls",
-			ConfigType: &corev3.TransportSocket_TypedConfig{TypedConfig: tlsConfig},
-		}
+	if model.ExtProcUsesSecrets(provider) && !ready {
+		// Removing SDS resources alone can leave a cluster using stale credentials.
+		cluster.ClusterDiscoveryType = &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC}
+		cluster.LoadAssignment = &endpointv3.ClusterLoadAssignment{ClusterName: name}
+		cluster.EdsClusterConfig = nil
+		return cluster
+	}
+	if provider.GetTls().GetMode() != configv1.ExtProcTLSSettings_DISABLE {
+		cluster.TransportSocket = b.extProcTLSSocket(provider, secrets)
 	}
 	return cluster
 }
 
-func (b *resourceBuilder) dnsCacheConfig() *dfpcommonv3.DnsCacheConfig {
-	config := &dfpcommonv3.DnsCacheConfig{
-		Name:            DNSCacheName,
-		DnsLookupFamily: clusterv3.Cluster_V4_ONLY,
-		MaxHosts:        wrapperspb.UInt32(16384),
-		DnsCacheCircuitBreaker: &dfpcommonv3.DnsCacheCircuitBreakers{
-			MaxPendingRequests: wrapperspb.UInt32(4096),
-		},
-		HostTtl: durationpb.New(2 * time.Minute),
+// Attach the injector to the processor's upstream cluster only. Sandbox requests
+// to the same host use separate forwarding clusters.
+func (b *resourceBuilder) extProcAuthFilters(token string) []*hcmv3.HttpFilter {
+	return []*hcmv3.HttpFilter{
+		httpFilter("envoy.filters.http.credential_injector", b.pack(&injectorv3.CredentialInjector{
+			Overwrite: true,
+			Credential: &corev3.TypedExtensionConfig{
+				Name: "envoy.http.injected_credentials.generic",
+				TypedConfig: b.pack(&genericv3.Generic{
+					Credential:        &tlsv3.SdsSecretConfig{Name: token, SdsConfig: adsConfigSource()},
+					HeaderValuePrefix: "Bearer ",
+				}),
+			},
+		})),
+		httpFilter("envoy.filters.http.upstream_codec", b.pack(&codecv3.UpstreamCodec{})),
 	}
-	if settings := b.dnsCacheSettings; settings != nil {
-		if settings.MaxHosts != nil {
-			config.MaxHosts = wrapperspb.UInt32(settings.GetMaxHosts())
-		}
-		if settings.MaxPendingRequests != nil {
-			config.DnsCacheCircuitBreaker = &dfpcommonv3.DnsCacheCircuitBreakers{
-				MaxPendingRequests: wrapperspb.UInt32(settings.GetMaxPendingRequests()),
-			}
-		}
-	}
+}
 
-	return config
+func (b *resourceBuilder) extProcTLSSocket(
+	provider *configv1.ExtProcProvider, secrets ExtProcTLSSecrets,
+) *corev3.TransportSocket {
+	settings := provider.GetTls()
+	host := model.ExtProcServerName(provider)
+	peerIDs := settings.GetServerSpiffeIds()
+	common := &tlsv3.CommonTlsContext{
+		TlsParams: &tlsv3.TlsParameters{
+			TlsMinimumProtocolVersion: tlsv3.TlsParameters_TLSv1_3,
+			TlsMaximumProtocolVersion: tlsv3.TlsParameters_TLSv1_3,
+		},
+		AlpnProtocols: []string{"h2"},
+	}
+	var trust *tlsv3.SdsSecretConfig
+	if secrets.ValidationContext != "" {
+		trust = &tlsv3.SdsSecretConfig{Name: secrets.ValidationContext, SdsConfig: adsConfigSource()}
+	}
+	if settings.GetMode() == configv1.ExtProcTLSSettings_MUTUAL {
+		cert := &tlsv3.SdsSecretConfig{Name: secrets.Certificate, SdsConfig: adsConfigSource()}
+		if !model.ExtProcUsesCertificateRefs(settings) {
+			cert = &tlsv3.SdsSecretConfig{Name: model.GatewayIdentitySecret, SdsConfig: workloadSDSConfigSource()}
+			trust = &tlsv3.SdsSecretConfig{Name: model.GatewayRootSecret, SdsConfig: workloadSDSConfigSource()}
+			peerIDs = settings.GetPeerSpiffeIds()
+		}
+		common.TlsCertificateSdsSecretConfigs = []*tlsv3.SdsSecretConfig{cert}
+	}
+	var peers []*tlsv3.SubjectAltNameMatcher
+	for _, id := range peerIDs {
+		peers = append(peers, &tlsv3.SubjectAltNameMatcher{
+			SanType: tlsv3.SubjectAltNameMatcher_URI,
+			Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: id}},
+		})
+	}
+	if host != "" {
+		peers = append(peers, &tlsv3.SubjectAltNameMatcher{
+			SanType: tlsv3.SubjectAltNameMatcher_DNS,
+			Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: host}},
+		})
+	}
+	validation := &tlsv3.CertificateValidationContext{MatchTypedSubjectAltNames: peers}
+	if trust == nil {
+		validation.TrustedCa = upstreamTrustedCA(b.upstreamTrustBundle)
+		common.ValidationContextType = &tlsv3.CommonTlsContext_ValidationContext{ValidationContext: validation}
+	} else {
+		common.ValidationContextType = &tlsv3.CommonTlsContext_CombinedValidationContext{
+			CombinedValidationContext: &tlsv3.CommonTlsContext_CombinedCertificateValidationContext{
+				DefaultValidationContext:         validation,
+				ValidationContextSdsSecretConfig: trust,
+			},
+		}
+	}
+	return &corev3.TransportSocket{
+		Name: "envoy.transport_sockets.tls",
+		ConfigType: &corev3.TransportSocket_TypedConfig{TypedConfig: b.pack(&tlsv3.UpstreamTlsContext{
+			Sni: host,
+			// Do not reuse authenticated sessions across trust-bundle rotations.
+			MaxSessionKeys:   wrapperspb.UInt32(0),
+			CommonTlsContext: common,
+		})},
+	}
 }
 
 func defaultCircuitBreakers() *clusterv3.CircuitBreakers {

@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: Apache-2.0
+# Only the test harness sets these filter-state values.
+static_resources:
+  listeners:
+    - name: reports
+      address:
+        socket_address: {address: LISTEN_ADDRESS, port_value: LISTEN_PORT}
+      filter_chains:
+        - transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              common_tls_context:
+                tls_certificates:
+                  - certificate_chain: {filename: /lab/server.pem}
+                    private_key: {filename: /lab/key.pem}
+          filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: reports
+                normalize_path: true
+                route_config:
+                  name: reports
+                  virtual_hosts:
+                    - name: reports
+                      domains: ["api.example.com"]
+                      routes:
+                        - match: {prefix: "/"}
+                          route: {cluster: origin}
+                http_filters:
+                  - name: envoy.filters.http.set_filter_state
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config
+                      on_request_headers:
+                        - object_key: agentio.workload.uid
+                          factory_key: envoy.string
+                          format_string: {text_format_source: {inline_string: reporter-uid}}
+                        - object_key: agentio.workload.namespace
+                          factory_key: envoy.string
+                          format_string: {text_format_source: {inline_string: demo}}
+                        - object_key: agentio.workload.name
+                          factory_key: envoy.string
+                          format_string: {text_format_source: {inline_string: reporter}}
+                        - object_key: agentio.sandbox.id
+                          factory_key: envoy.string
+                          format_string: {text_format_source: {inline_string: "kruise:weekly"}}
+                        # Base64 of openshell.ai/policy=managed
+                        - object_key: sandbox.labels
+                          factory_key: envoy.string
+                          format_string: {text_format_source: {inline_string: b3BlbnNoZWxsLmFpL3BvbGljeT1tYW5hZ2Vk}}
+                  - name: envoy.filters.http.ext_proc
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+                      grpc_service:
+                        envoy_grpc: {cluster_name: processor}
+                      failure_mode_allow: false
+                      message_timeout: 5s
+                      allow_mode_override: true
+                      processing_mode:
+                        request_header_mode: SEND
+                        response_header_mode: SKIP
+                        request_body_mode: NONE
+                        response_body_mode: NONE
+                        request_trailer_mode: SKIP
+                        response_trailer_mode: SKIP
+                      request_attributes:
+                        - "filter_state['agentio.workload.uid']"
+                        - "filter_state['agentio.workload.name']"
+                        - "filter_state['agentio.workload.namespace']"
+                        - "filter_state['agentio.sandbox.id']"
+                        - "filter_state['sandbox.labels']"
+                        - source.address
+                        - destination.address
+                        - destination.port
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  clusters:
+    - name: processor
+      type: STRICT_DNS
+      dns_lookup_family: V4_ONLY
+      connect_timeout: 2s
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config: {http2_protocol_options: {}}
+      load_assignment:
+        cluster_name: processor
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: {address: HOST_ADDRESS, port_value: PROCESSOR_PORT}
+    - name: origin
+      type: STRICT_DNS
+      dns_lookup_family: V4_ONLY
+      connect_timeout: 2s
+      load_assignment:
+        cluster_name: origin
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: {address: HOST_ADDRESS, port_value: ORIGIN_PORT}
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: api.example.com
+          common_tls_context:
+            validation_context:
+              trusted_ca: {filename: /lab/server.pem}
+              match_typed_subject_alt_names:
+                - san_type: DNS
+                  matcher: {exact: api.example.com}

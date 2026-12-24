@@ -121,11 +121,11 @@ func TestCertificateAttestationBindsSourceAndGatewayMembership(t *testing.T) {
 	}
 	if scope, err := r.PodScopeResolver(r.Workloads).
 		ResolveScope(caller(lookalike), ""); err != nil ||
-		scope.Class == model.ClientEgressGateway {
+		scope.Class == model.ClientAgentioEgress {
 		t.Fatal("non-member acquired gateway scope")
 	}
 	unboundGateway := model.ClientScope{
-		Class:      model.ClientEgressGateway,
+		Class:      model.ClientAgentioEgress,
 		Principal:  gid.Principal,
 		GatewayKey: "agentio-system/egress",
 	}

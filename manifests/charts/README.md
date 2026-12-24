@@ -159,7 +159,9 @@ helm upgrade --install agentio manifests/charts/agentio \
   -f values-prod.yaml --atomic --wait
 ```
 
-`agentiod.gatewayDeployer.enabled` independently enables the Gateway controller:
+Gateway API discovery is off by default. If you previously relied on Gateway API configuration with the deployer disabled, set `agentiod.gatewayAPI.enabled=true` when upgrading. This grants read access to Gateway and GatewayClass and lets agentiod consume Agentio-owned Gateways. AgentioConfig gateways remain available in all modes.
+
+Enabling the Gateway controller automatically enables discovery, even when `agentiod.gatewayAPI.enabled=false`:
 
 ```yaml
 agentiod:

@@ -1,0 +1,21 @@
+apiVersion: agents.kruise.io/v1alpha1
+kind: SecurityProfile
+metadata:
+  name: openshell-rest
+  namespace: demo
+spec:
+  priority: 100
+  selector:
+    matchLabels:
+      openshell.ai/policy: managed
+  rules:
+    - name: check-request
+      match:
+        - domains: ["api.example.com"]
+          schemes: [https]
+      actions:
+        httpCallout:
+          provider:
+            name: openshell-rest
+          request: {}
+          failStrategy: Block

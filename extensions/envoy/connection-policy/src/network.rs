@@ -37,8 +37,9 @@ enum Mode {
 }
 
 struct Config {
-    settings: Settings,
+    mode: Mode,
     dns: Option<Arc<dns::Resolver>>,
+    denied_cidrs: Arc<[Prefix]>,
 }
 
 pub fn new_config<C: EnvoyNetworkFilterConfig, N: EnvoyNetworkFilter>(
@@ -56,7 +57,11 @@ pub fn new_config<C: EnvoyNetworkFilterConfig, N: EnvoyNetworkFilter>(
         } else {
             None
         };
-        Ok(Config { settings, dns })
+        Ok(Config {
+            mode: settings.mode,
+            dns,
+            denied_cidrs: settings.denied_cidrs.into(),
+        })
     })();
     match result {
         Ok(config) => Some(Box::new(config)),
@@ -70,7 +75,7 @@ pub fn new_config<C: EnvoyNetworkFilterConfig, N: EnvoyNetworkFilter>(
 struct Filter {
     mode: Mode,
     dns: Option<Arc<dns::Resolver>>,
-    denied_cidrs: Vec<Prefix>,
+    denied_cidrs: Arc<[Prefix]>,
     policy: Option<store::TcpPolicyView>,
     original: Option<SocketAddr>,
     resolution: Option<dns::PendingResolution>,
@@ -80,9 +85,9 @@ struct Filter {
 impl<N: EnvoyNetworkFilter> NetworkFilterConfig<N> for Config {
     fn new_network_filter(&self, _: &mut N) -> Box<dyn NetworkFilter<N>> {
         Box::new(Filter {
-            mode: self.settings.mode,
+            mode: self.mode,
             dns: self.dns.clone(),
-            denied_cidrs: self.settings.denied_cidrs.clone(),
+            denied_cidrs: self.denied_cidrs.clone(),
             policy: None,
             original: None,
             resolution: None,
@@ -261,16 +266,35 @@ mod tests {
     use super::*;
     use envoy_proxy_dynamic_modules_rust_sdk::{EnvoyBuffer, MockEnvoyNetworkFilter};
 
+    fn prefixes(json: &str) -> Arc<[Prefix]> {
+        serde_json::from_str::<Vec<Prefix>>(json).unwrap().into()
+    }
+
     fn filter() -> Filter {
         Filter {
             mode: Mode::DynamicForward,
             dns: None,
-            denied_cidrs: Vec::new(),
+            denied_cidrs: Arc::default(),
             policy: None,
             original: None,
             resolution: None,
             permitted: false,
         }
+    }
+
+    #[test]
+    fn connections_share_the_configured_denied_cidrs() {
+        let config = Config {
+            mode: Mode::OriginalDst,
+            dns: None,
+            denied_cidrs: prefixes(r#"["10.0.0.0/8"]"#),
+        };
+        let mut envoy = MockEnvoyNetworkFilter::new();
+        let first = config.new_network_filter(&mut envoy);
+        let second = config.new_network_filter(&mut envoy);
+        assert_eq!(Arc::strong_count(&config.denied_cidrs), 3);
+        drop((first, second));
+        assert_eq!(Arc::strong_count(&config.denied_cidrs), 1);
     }
 
     #[test]
@@ -307,7 +331,7 @@ mod tests {
     fn proxy_candidates_use_only_the_gateway_denied_cidrs() {
         let mut filter = filter();
         filter.mode = Mode::ProxyEndpoint;
-        filter.denied_cidrs = serde_json::from_str(r#"["192.0.2.20/32"]"#).unwrap();
+        filter.denied_cidrs = prefixes(r#"["192.0.2.20/32"]"#);
         let mut envoy = MockEnvoyNetworkFilter::new();
         envoy
             .expect_get_filter_state_bytes()
@@ -403,7 +427,7 @@ mod tests {
             let hash = owner.hash().to_string();
             let mut filter = filter();
             filter.dns = Some(dns::Resolver::shared(&dns::Settings::default()).unwrap());
-            filter.denied_cidrs = serde_json::from_str(r#"["10.0.0.0/8"]"#).unwrap();
+            filter.denied_cidrs = prefixes(r#"["10.0.0.0/8"]"#);
             let mut envoy = MockEnvoyNetworkFilter::new();
             envoy
                 .expect_get_filter_state_bytes()
@@ -458,7 +482,7 @@ mod tests {
         let mut filter = filter();
         filter.policy = Some(owner.tcp_view(Some(b"pass")).unwrap());
         filter.original = Some("192.0.2.1:8443".parse().unwrap());
-        filter.denied_cidrs = serde_json::from_str(r#"["203.0.113.0/24"]"#).unwrap();
+        filter.denied_cidrs = prefixes(r#"["203.0.113.0/24"]"#);
         let mut envoy = MockEnvoyNetworkFilter::new();
         envoy.expect_close_with_details().times(1).return_const(());
         assert_eq!(

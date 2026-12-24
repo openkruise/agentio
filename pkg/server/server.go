@@ -277,6 +277,7 @@ func newKubernetesRegistry(
 	})
 	registry, err := kubernetesregistry.New(kubeClient, kubernetesregistry.Options{
 		EnableKruise:          features.SandboxMode,
+		EnableGatewayAPI:      features.EnableGatewayAPI || features.EnableGatewayDeployer,
 		ClusterID:             options.ClusterID,
 		TrustDomain:           options.TrustDomain,
 		RootNamespace:         options.RootNamespace,
@@ -389,7 +390,6 @@ func (p *controlPlane) newResourceCompiler(
 		TelemetryProviderOverrides: sources.TelemetryProviderOverrides,
 		AgentioConfig:              sources.AgentioConfig,
 		Resolve:                    resolver.Resolve,
-		DiscoveryAddress:           features.ServiceName + ":15012",
 		TrustDomain:                options.TrustDomain,
 		GatewayTrustBundle:         gatewayTrustBundle,
 	}, p.krtBuilder)
