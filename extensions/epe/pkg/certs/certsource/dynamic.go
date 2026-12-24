@@ -23,8 +23,8 @@ import (
 
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs"
 	"github.com/openkruise/agentio/pkg/krt"
+	"github.com/openkruise/agentio/pkg/security/certs"
 )
 
 // reloadPollInterval is the backstop for filesystem events that can be missed

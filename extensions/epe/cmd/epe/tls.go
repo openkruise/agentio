@@ -18,8 +18,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs"
 	"github.com/openkruise/agentio/extensions/epe/pkg/certs/certsource"
+	"github.com/openkruise/agentio/pkg/security/certs"
 )
 
 // extProcTLS is the serving material built from the --tls-* flags for the
@@ -30,7 +30,7 @@ type extProcTLS struct {
 	Secure bool
 	// Provider supplies the hot-rotating certificate material.
 	Provider          certs.Provider
-	Workload          *certsource.Workload
+	Workload          *certs.Workload
 	Options           []certs.Option
 	RequireClientCert bool
 }
@@ -41,7 +41,7 @@ type extProcTLSOptions struct {
 	KeyPath                 string
 	CAPath                  string
 	TrustedGatewaySPIFFEIDs string
-	Workload                certsource.WorkloadOptions
+	Workload                certs.WorkloadOptions
 }
 
 // buildExtProcTLS selects one explicit certificate source. CA mode starts
@@ -57,7 +57,7 @@ func buildExtProcTLS(options extProcTLSOptions, stop <-chan struct{}) (*extProcT
 		if options.CertPath != "" || options.KeyPath != "" || options.CAPath != "" {
 			return nil, errors.New("--tls-source=ca cannot use --tls-cert-path, --tls-key-path or --tls-ca-path")
 		}
-		provider, err := certsource.NewWorkload(options.Workload)
+		provider, err := certs.NewWorkload(options.Workload)
 		if err != nil {
 			return nil, err
 		}

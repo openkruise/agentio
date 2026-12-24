@@ -21,8 +21,8 @@ import (
 	"testing"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs/certstest"
 	"github.com/openkruise/agentio/pkg/model"
+	"github.com/openkruise/agentio/pkg/security/certs/certstest"
 )
 
 // chainsFor builds the [][]*x509.Certificate shape crypto/tls hands to

@@ -28,11 +28,11 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/audit/accesslog"
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/extproc"
 	"github.com/openkruise/agentio/extensions/epe/pkg/runnable"
+	"github.com/openkruise/agentio/pkg/security/certs"
 )
 
 // Config carries everything the ext-proc gRPC server needs. It is consumed

@@ -21,7 +21,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs/certstest"
+	"github.com/openkruise/agentio/pkg/security/certs/certstest"
 )
 
 func TestClientCertificateSecretKeys(t *testing.T) {

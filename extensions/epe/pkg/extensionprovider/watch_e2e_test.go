@@ -34,12 +34,12 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs/certstest"
 	"github.com/openkruise/agentio/extensions/epe/pkg/credential/credentialtest"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/httpcallout"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform"
 	"github.com/openkruise/agentio/extensions/epe/pkg/testing/testsupport"
 	"github.com/openkruise/agentio/pkg/kube"
+	"github.com/openkruise/agentio/pkg/security/certs/certstest"
 )
 
 // TestAgentioConfigProviderWatchE2E exercises the production watcher against an explicitly

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 // Package certs provides certificate Providers and a hardened TLS
-// verification pipeline for EPE servers and clients.
+// verification pipeline for Agentio servers and clients.
 //
 // A Provider abstracts where certificate material comes from (self-signed at
 // startup, files on disk with hot reload, ...). ServerTLSConfig and

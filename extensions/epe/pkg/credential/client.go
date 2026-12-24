@@ -31,9 +31,9 @@ import (
 
 	log "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs"
 	"github.com/openkruise/agentio/extensions/epe/pkg/credential/tokencache"
 	"github.com/openkruise/agentio/extensions/epe/pkg/logging"
+	"github.com/openkruise/agentio/pkg/security/certs"
 )
 
 const (

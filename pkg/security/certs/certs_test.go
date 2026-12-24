@@ -23,7 +23,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs/certstest"
+	"github.com/openkruise/agentio/pkg/security/certs/certstest"
 )
 
 // mustErrorContains fails the test when err is nil or does not mention want.

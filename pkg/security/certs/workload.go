@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package certsource
+package certs
 
 import (
 	"bytes"
@@ -27,7 +27,6 @@ import (
 	"fmt"
 	mathrand "math/rand/v2"
 	"net"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -38,19 +37,27 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 	securityapi "istio.io/api/security/v1alpha1"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	agentlog "github.com/openkruise/agentio/pkg/log"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
-// WorkloadOptions selects the CA and the ServiceAccount identity to request.
+var log = agentlog.New("workloadcert")
+
+// WorkloadOptions configures certificate issuance for the authenticated ServiceAccount.
 // TokenPath and RootPath are projected, independently rotating Kubernetes files.
 type WorkloadOptions struct {
-	Address   string
+	// Address is the Agentiod CA host:port. The host must match its TLS certificate.
+	Address string
+	// TokenPath points to a projected ServiceAccount token for the CA audience.
 	TokenPath string
-	RootPath  string
-	SPIFFEID  string
-	Lifetime  time.Duration
+	// RootPath points to a PEM bundle used to verify Agentiod and workload peers.
+	RootPath string
+	// SPIFFEID optionally pins the expected URI SAN on each issued certificate.
+	// Agentiod always derives the identity from the ServiceAccount token.
+	SPIFFEID string
+	// Lifetime defaults to 24 hours. The CA can issue a shorter-lived certificate.
+	Lifetime time.Duration
 }
 
 type workloadCertificate struct {
@@ -75,12 +82,10 @@ func NewWorkload(options WorkloadOptions) (*Workload, error) {
 	if host, port, err := net.SplitHostPort(options.Address); err != nil || host == "" || port == "" {
 		return nil, fmt.Errorf("workload CA address must be host:port")
 	}
-	id, err := url.Parse(options.SPIFFEID)
-	if err != nil {
-		return nil, fmt.Errorf("invalid workload identity: %w", err)
-	}
-	if _, err := model.ParsePrincipal(options.SPIFFEID, id.Host); err != nil {
-		return nil, err
+	if options.SPIFFEID != "" {
+		if err := validateWorkloadID(options.SPIFFEID); err != nil {
+			return nil, err
+		}
 	}
 	if options.TokenPath == "" || options.RootPath == "" {
 		return nil, fmt.Errorf("workload token and trust bundle paths are required")
@@ -94,14 +99,24 @@ func NewWorkload(options WorkloadOptions) (*Workload, error) {
 	return &Workload{options: options}, nil
 }
 
-// Start retries temporary CA failures while keeping the last unexpired identity.
+func validateWorkloadID(raw string) error {
+	id, err := model.ParseSPIFFEID(raw)
+	if err != nil {
+		return err
+	}
+	_, err = model.ParsePrincipal(raw, id.Host)
+	return err
+}
+
+// Start blocks until ctx is canceled. Run it once for the lifetime of the provider.
+// It retries temporary CA failures while keeping the last unexpired identity.
 // Polling also observes trust changes independently of the leaf's renewal time.
 func (w *Workload) Start(ctx context.Context) error {
 	retry := time.Second
 	for {
 		roots, digest, err := w.loadRoots()
 		current := w.current.Load()
-		delay := reloadPollInterval
+		delay := 10 * time.Second
 		if err == nil && (current == nil || time.Now().After(current.renewAt) || current.roots != digest) {
 			err = w.renew(ctx, roots, digest)
 		}
@@ -109,7 +124,7 @@ func (w *Workload) Start(ctx context.Context) error {
 			return nil
 		}
 		if err != nil {
-			log.FromContext(ctx).Error(err, "renewing EPE workload certificate failed")
+			log.Error("renew workload certificate", "error", err)
 			delay = retry + time.Duration(mathrand.Float64()*float64(retry)/5)
 			retry = min(retry*2, 30*time.Second)
 		} else {
@@ -142,11 +157,7 @@ func (w *Workload) renew(ctx context.Context, roots *x509.CertPool, digest [sha2
 	if err != nil {
 		return err
 	}
-	identity, err := url.Parse(w.options.SPIFFEID)
-	if err != nil {
-		return err
-	}
-	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{URIs: []*url.URL{identity}}, key)
+	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
 	if err != nil {
 		return err
 	}
@@ -166,7 +177,7 @@ func (w *Workload) renew(ctx context.Context, roots *x509.CertPool, digest [sha2
 	}
 	defer func() {
 		if err := conn.Close(); err != nil {
-			log.FromContext(ctx).Error(err, "closing workload CA connection")
+			log.Error("close workload CA connection", "error", err)
 		}
 	}()
 	response, err := securityapi.NewIstioCertificateServiceClient(conn).CreateCertificate(
@@ -183,15 +194,28 @@ func (w *Workload) renew(ctx context.Context, roots *x509.CertPool, digest [sha2
 	if err != nil {
 		return err
 	}
-	cert, err := parseKeyPair(
+	cert, err := tls.X509KeyPair(
 		[]byte(strings.Join(response.CertChain, "\n")),
 		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}),
 	)
 	if err != nil {
 		return fmt.Errorf("load issued workload certificate: %w", err)
 	}
+	if cert.Leaf == nil {
+		cert.Leaf, err = x509.ParseCertificate(cert.Certificate[0])
+		if err != nil {
+			return fmt.Errorf("parse issued workload certificate: %w", err)
+		}
+	}
 	leaf := cert.Leaf
-	if len(leaf.URIs) != 1 || leaf.URIs[0].String() != w.options.SPIFFEID {
+	if len(leaf.URIs) != 1 {
+		return fmt.Errorf("issued certificate must contain exactly one SPIFFE URI")
+	}
+	identity := leaf.URIs[0].String()
+	if err := validateWorkloadID(identity); err != nil {
+		return fmt.Errorf("invalid issued workload identity: %w", err)
+	}
+	if w.options.SPIFFEID != "" && identity != w.options.SPIFFEID {
 		return fmt.Errorf("issued certificate does not identify %s", w.options.SPIFFEID)
 	}
 	intermediates := x509.NewCertPool()
@@ -211,9 +235,16 @@ func (w *Workload) renew(ctx context.Context, roots *x509.CertPool, digest [sha2
 	}
 	// Renew with approximately one third of the actual remaining lifetime left.
 	renewAt := time.Now().Add(time.Duration(float64(time.Until(leaf.NotAfter)) * (0.63 + mathrand.Float64()*0.07)))
-	w.current.Store(&workloadCertificate{cert: cert, renewAt: renewAt, roots: digest})
-	log.FromContext(ctx).
-		Info("installed EPE workload certificate", "identity", w.options.SPIFFEID, "expires", leaf.NotAfter, "renewAt", renewAt)
+	w.current.Store(&workloadCertificate{cert: &cert, renewAt: renewAt, roots: digest})
+	log.Info(
+		"installed workload certificate",
+		"identity",
+		identity,
+		"expires",
+		leaf.NotAfter,
+		"renewAt",
+		renewAt,
+	)
 	return nil
 }
 

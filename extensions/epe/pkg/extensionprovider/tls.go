@@ -22,7 +22,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs"
+	"github.com/openkruise/agentio/pkg/security/certs"
 )
 
 type material struct {

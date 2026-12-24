@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package certsource
+package certs
 
 import (
 	"bytes"
@@ -38,9 +38,9 @@ import (
 	"google.golang.org/grpc/status"
 	securityapi "istio.io/api/security/v1alpha1"
 
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs"
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs/certstest"
-	"github.com/openkruise/agentio/extensions/epe/pkg/testing/testsupport"
+	"github.com/stretchr/testify/require"
+
+	"github.com/openkruise/agentio/pkg/security/certs/certstest"
 )
 
 type workloadTestCA struct {
@@ -79,17 +79,26 @@ func (c *workloadTestCA) CreateCertificate(
 	if err := csr.CheckSignature(); err != nil {
 		return nil, err
 	}
+	if len(csr.URIs) != 0 {
+		return nil, status.Error(codes.InvalidArgument, "expected a CSR without an identity")
+	}
 	c.serial++
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(c.serial),
 		NotBefore:    time.Now().Add(-time.Minute),
 		NotAfter:     time.Now().Add(time.Duration(req.ValidityDuration) * time.Second),
-		URIs:         csr.URIs,
+		URIs:         []*url.URL{{Scheme: "spiffe", Host: "cluster.local", Path: "/ns/system/sa/epe"}},
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
 	}
 	publicKey := csr.PublicKey
 	switch c.mode {
+	case "missing identity":
+		template.URIs = nil
+	case "multiple identities":
+		template.URIs = append(template.URIs, template.URIs[0])
+	case "invalid identity":
+		template.URIs[0].Scheme = "https"
 	case "wrong identity":
 		template.URIs = []*url.URL{{Scheme: "spiffe", Host: "cluster.local", Path: "/ns/system/sa/other"}}
 	case "expired":
@@ -172,7 +181,7 @@ func writeWorkloadFile(t *testing.T, path string, value []byte) {
 
 func TestWorkloadAutomaticallyRenewsAndRecovers(t *testing.T) {
 	w, ca := workloadFixture(t, 4*time.Second)
-	if certs.CheckServing(w, true) == nil {
+	if CheckServing(w, true) == nil {
 		t.Fatal("ready before initial issuance")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -184,15 +193,10 @@ func TestWorkloadAutomaticallyRenewsAndRecovers(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	testsupport.Eventually(t, 15*time.Second, func() error { return certs.CheckServing(w, true) })
+	require.Eventually(t, func() bool { return CheckServing(w, true) == nil }, 15*time.Second, 50*time.Millisecond)
 	first := w.current.Load().cert
 	writeWorkloadFile(t, w.options.TokenPath, []byte("token-two"))
-	testsupport.Eventually(t, 15*time.Second, func() error {
-		if w.current.Load().cert == first {
-			return fmt.Errorf("serving certificate has not rotated")
-		}
-		return nil
-	})
+	require.Eventually(t, func() bool { return w.current.Load().cert != first }, 15*time.Second, 50*time.Millisecond)
 	next := w.current.Load().cert
 	if bytes.Equal(first.Leaf.RawSubjectPublicKeyInfo, next.Leaf.RawSubjectPublicKeyInfo) {
 		t.Fatal("renewal reused private key")
@@ -204,19 +208,76 @@ func TestWorkloadAutomaticallyRenewsAndRecovers(t *testing.T) {
 	if token != "Bearer token-two" {
 		t.Fatal("renewal did not reload projected token")
 	}
-	if certs.CheckServing(w, true) != nil {
+	if CheckServing(w, true) != nil {
 		t.Fatal("CA outage invalidated an unexpired identity")
 	}
-	testsupport.Eventually(t, 15*time.Second, func() error {
-		if certs.CheckServing(w, true) == nil {
-			return fmt.Errorf("serving certificate has not expired")
-		}
-		return nil
-	})
+	require.Eventually(t, func() bool { return CheckServing(w, true) != nil }, 15*time.Second, 50*time.Millisecond)
 	ca.mu.Lock()
 	ca.fail = false
 	ca.mu.Unlock()
-	testsupport.Eventually(t, 15*time.Second, func() error { return certs.CheckServing(w, true) })
+	require.Eventually(t, func() bool { return CheckServing(w, true) == nil }, 15*time.Second, 50*time.Millisecond)
+}
+
+func TestWorkloadOptionalSPIFFEID(t *testing.T) {
+	pinned, ca := workloadFixture(t, time.Minute)
+	options := pinned.options
+	options.SPIFFEID = "invalid"
+	_, err := NewWorkload(options)
+	require.Error(t, err)
+
+	options.SPIFFEID = ""
+	w, err := NewWorkload(options)
+	require.NoError(t, err)
+	roots, digest, err := w.loadRoots()
+	require.NoError(t, err)
+	require.NoError(t, w.renew(t.Context(), roots, digest))
+	cert, err := w.GetCertificate(nil)
+	require.NoError(t, err)
+	require.Equal(t, pinned.options.SPIFFEID, cert.Leaf.URIs[0].String())
+
+	for _, mode := range []string{"missing identity", "multiple identities", "invalid identity"} {
+		ca.mu.Lock()
+		ca.mode = mode
+		ca.mu.Unlock()
+		require.Error(t, w.renew(t.Context(), roots, digest), mode)
+		current, err := w.GetCertificate(nil)
+		require.NoError(t, err)
+		require.Same(t, cert, current)
+	}
+}
+
+func TestWorkloadMTLSAcrossRenewal(t *testing.T) {
+	w, ca := workloadFixture(t, time.Minute)
+	const gatewayID = "spiffe://cluster.local/ns/system/sa/gateway"
+	gateway, _ := ca.ca.Issue(t, certstest.LeafSpec{
+		Serial:      330,
+		URIs:        []string{gatewayID},
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	})
+	gateways, err := NewSPIFFEAllowList(gatewayID)
+	require.NoError(t, err)
+	server, err := ServerTLSConfig(w, WithClientAuth(tls.RequireAndVerifyClientCert),
+		WithPeerVerifier(gateways.VerifyPeer))
+	require.NoError(t, err)
+	processors, err := NewSPIFFEAllowList(w.options.SPIFFEID)
+	require.NoError(t, err)
+	client, err := ClientTLSConfig(&staticProvider{cert: &gateway, roots: ca.ca.Pool},
+		WithPeerVerifier(processors.VerifyPeer))
+	require.NoError(t, err)
+
+	roots, digest, err := w.loadRoots()
+	require.NoError(t, err)
+	require.NoError(t, w.renew(t.Context(), roots, digest))
+	first, err := doHandshake(t, server, client)
+	require.NoError(t, err)
+	require.NoError(t, w.renew(t.Context(), roots, digest))
+	next, err := doHandshake(t, server, client)
+	require.NoError(t, err)
+	require.False(t, first.PeerCertificates[0].Equal(next.PeerCertificates[0]))
+
+	require.NoError(t, gateways.Set("spiffe://cluster.local/ns/system/sa/other"))
+	_, err = doHandshake(t, server, client)
+	require.ErrorContains(t, err, "not in allow-list")
 }
 
 func TestWorkloadRejectsInvalidIssuedCertificates(t *testing.T) {
@@ -255,7 +316,7 @@ func TestWorkloadReloadsTrustAndAuthenticatesCA(t *testing.T) {
 	}
 	for _, raw := range [][]byte{nil, []byte("invalid"), append(server.ca.CAPEM(), []byte("invalid trailing content")...)} {
 		writeWorkloadFile(t, w.options.RootPath, raw)
-		if certs.CheckServing(w, true) == nil {
+		if CheckServing(w, true) == nil {
 			t.Fatal("accepted invalid trust bundle")
 		}
 	}
@@ -289,7 +350,7 @@ func TestWorkloadReloadsTrustAndAuthenticatesCA(t *testing.T) {
 	if err := w.renew(t.Context(), roots, digest); err != nil {
 		t.Fatal(err)
 	}
-	if err := certs.CheckServing(w, true); err != nil {
+	if err := CheckServing(w, true); err != nil {
 		t.Fatal(fmt.Errorf("new root did not recover: %w", err))
 	}
 }

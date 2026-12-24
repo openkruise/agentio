@@ -22,9 +22,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs"
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs/certstest"
 	"github.com/openkruise/agentio/extensions/epe/pkg/testing/testsupport"
+	"github.com/openkruise/agentio/pkg/security/certs"
+	"github.com/openkruise/agentio/pkg/security/certs/certstest"
 )
 
 // fakeSource is a Source whose bytes and error can be swapped while a certs.Provider
