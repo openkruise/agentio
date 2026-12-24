@@ -270,7 +270,10 @@ func gatewayHasTrust(t *testing.T, compiled *Compiler, gateway string, wantProxy
 		case networking.UpstreamProxyHTTPS:
 			want = wantProxy
 			proxyCount++
-		case networking.TLSConnectOriginate, networking.TLSProxyOriginate, networking.UpstreamProxyTunnel:
+		case networking.TLSConnectOriginate,
+			networking.WSSOriginate,
+			networking.TLSProxyOriginate,
+			networking.UpstreamProxyTunnel:
 			want = wantOrigin
 			originCount++
 		default:
@@ -304,7 +307,7 @@ func gatewayHasTrust(t *testing.T, compiled *Compiler, gateway string, wantProxy
 		}
 	}
 	// Two ordinary origination clusters, plus the proxy tunnel to the origin.
-	return proxyCount == 1 && originCount == 3
+	return proxyCount == 1 && originCount == 4
 }
 
 func TestGatewayUpstreamTrustMissingSourceUsesPublicCA(t *testing.T) {

@@ -1511,6 +1511,7 @@ func nativeEnvoyFixture(
 				name == networking.PassthroughCluster ||
 				name == networking.TLSPassthrough ||
 				name == networking.TLSConnectOriginate ||
+				name == networking.WSSOriginate ||
 				name == networking.TLSProxyOriginate {
 				clusters = append(clusters, value)
 			}
