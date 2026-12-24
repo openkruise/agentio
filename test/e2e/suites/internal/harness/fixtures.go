@@ -16,8 +16,10 @@ package harness
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
+	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -28,6 +30,8 @@ import (
 	"github.com/openkruise/agentio/test/e2e/components/echo"
 	"github.com/openkruise/agentio/test/e2e/components/echo/check"
 	"github.com/openkruise/agentio/test/e2e/components/namespace"
+	e2econfig "github.com/openkruise/agentio/test/e2e/config"
+	"github.com/openkruise/agentio/test/e2e/kube"
 	"github.com/openkruise/agentio/test/e2e/retry"
 )
 
@@ -39,6 +43,22 @@ const (
 	EPEPodSelector     = "app.kubernetes.io/name=agentio-epe"
 	ZtunnelPodSelector = "app.kubernetes.io/name=ztunnel"
 )
+
+//go:embed testdata/tls-echo.yaml
+var tlsEchoManifest string
+
+// DeployTLSEcho installs a dual-protocol echo origin and publishes its CA to the gateway namespace.
+func DeployTLSEcho(t *testing.T, scope *kube.ResourceScope, namespace, gatewayNamespace, name, ca, cert, key string) {
+	t.Helper()
+	e2econfig.New(scope).Eval(namespace, map[string]string{
+		"Name":             name,
+		"GatewayNamespace": gatewayNamespace,
+		"CA":               ca,
+		"Cert":             cert,
+		"Key":              key,
+		"Image":            echo.DefaultImage,
+	}, tlsEchoManifest).ApplyOrFail(t, kube.CreateOnly)
+}
 
 // DataplaneNamespaceConfig enrolls a namespace in the selected Agentio
 // dataplane. Workloads in the namespace do not need profile-specific metadata.

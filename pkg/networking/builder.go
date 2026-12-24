@@ -46,6 +46,7 @@ const (
 	PassthroughCluster   = "PassthroughCluster"
 	HTTPForwardProxy     = "http_forward_proxy"
 	TLSConnectOriginate  = "tls_connect_originate"
+	WSSOriginate         = "tls_websocket_originate"
 	TLSProxyOriginate    = "tls_proxy_originate"
 	TLSEndpointOriginate = "tls_endpoint_originate"
 	TLSPassthrough       = "tls_passthrough"

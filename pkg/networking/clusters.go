@@ -73,7 +73,8 @@ func (b *resourceBuilder) buildClusters(config effectiveConfig) ([]*clusterv3.Cl
 		b.buildInternalCluster(MainInternal),
 		b.buildInternalCluster(MainForward),
 		b.buildPassthroughCluster(PassthroughCluster),
-		b.buildHTTPSCluster(tlsSettings),
+		b.buildHTTPSCluster(TLSConnectOriginate, tlsSettings),
+		b.buildHTTPSCluster(WSSOriginate, tlsSettings),
 		b.buildTLSOriginateCluster(TLSProxyOriginate, originSocket),
 	}
 	for _, secure := range []bool{false, true} {
@@ -232,9 +233,11 @@ func (b *resourceBuilder) tlsOriginateSocket(
 	}
 }
 
-func (b *resourceBuilder) buildHTTPSCluster(settings *configv1.UpstreamTlsSettings) *clusterv3.Cluster {
-	cluster := b.buildPassthroughCluster(TLSConnectOriginate)
-	opts := b.pack(&httpupstreamv3.HttpProtocolOptions{
+func (b *resourceBuilder) buildHTTPSCluster(name string, settings *configv1.UpstreamTlsSettings) *clusterv3.Cluster {
+	cluster := b.buildPassthroughCluster(name)
+	http1 := &corev3.Http1ProtocolOptions{EnableTrailers: true}
+	alpn := []string{"h2", "http/1.1"}
+	opts := &httpupstreamv3.HttpProtocolOptions{
 		CommonHttpProtocolOptions: &corev3.HttpProtocolOptions{IdleTimeout: durationpb.New(upstreamHTTPIdleTimeout)},
 		UpstreamHttpProtocolOptions: &corev3.UpstreamHttpProtocolOptions{
 			AutoSni:           true,
@@ -242,12 +245,23 @@ func (b *resourceBuilder) buildHTTPSCluster(settings *configv1.UpstreamTlsSettin
 		},
 		UpstreamProtocolOptions: &httpupstreamv3.HttpProtocolOptions_AutoConfig{
 			AutoConfig: &httpupstreamv3.HttpProtocolOptions_AutoHttpConfig{
-				HttpProtocolOptions:  &corev3.Http1ProtocolOptions{EnableTrailers: true},
+				HttpProtocolOptions:  http1,
 				Http2ProtocolOptions: &corev3.Http2ProtocolOptions{},
 			},
 		},
-	})
-	cluster.TypedExtensionProtocolOptions = map[string]*anypb.Any{httpProtocolOptionsType: opts}
+	}
+	// Negotiating h2 does not imply support for WebSocket extended CONNECT.
+	if name == WSSOriginate {
+		alpn = []string{"http/1.1"}
+		opts.UpstreamProtocolOptions = &httpupstreamv3.HttpProtocolOptions_ExplicitHttpConfig_{
+			ExplicitHttpConfig: &httpupstreamv3.HttpProtocolOptions_ExplicitHttpConfig{
+				ProtocolConfig: &httpupstreamv3.HttpProtocolOptions_ExplicitHttpConfig_HttpProtocolOptions{
+					HttpProtocolOptions: http1,
+				},
+			},
+		}
+	}
+	cluster.TypedExtensionProtocolOptions = map[string]*anypb.Any{httpProtocolOptionsType: b.pack(opts)}
 	// Envoy 1.40+ scopes the default upstream session cache by effective SNI.
 	tlsConfig := b.pack(&tlsv3.UpstreamTlsContext{
 		CommonTlsContext: &tlsv3.CommonTlsContext{
@@ -257,7 +271,7 @@ func (b *resourceBuilder) buildHTTPSCluster(settings *configv1.UpstreamTlsSettin
 					TrustedCa: upstreamTrustedCA(b.upstreamTrustBundle),
 				},
 			},
-			AlpnProtocols: []string{"h2", "http/1.1"},
+			AlpnProtocols: alpn,
 		},
 	})
 	cluster.TransportSocket = &corev3.TransportSocket{

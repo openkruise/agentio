@@ -117,7 +117,7 @@ func TestGatewayTLSOriginationUsesSharedPublicTrustBundle(t *testing.T) {
 		model.ClusterType,
 		func() *clusterv3.Cluster { return &clusterv3.Cluster{} },
 	)
-	for _, name := range []string{TLSConnectOriginate, TLSProxyOriginate} {
+	for _, name := range []string{TLSConnectOriginate, WSSOriginate, TLSProxyOriginate} {
 		ctx := &tlsv3.UpstreamTlsContext{}
 		if err := clusters[name].GetTransportSocket().GetTypedConfig().UnmarshalTo(ctx); err != nil {
 			t.Fatal(err)
@@ -138,7 +138,7 @@ func TestGatewayTLSOriginationUsesDefaultSessionCache(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 	clusters := messagesOf(t, resources, model.ClusterType, func() *clusterv3.Cluster { return &clusterv3.Cluster{} })
-	for _, name := range []string{TLSConnectOriginate, TLSProxyOriginate} {
+	for _, name := range []string{TLSConnectOriginate, WSSOriginate, TLSProxyOriginate} {
 		t.Run(name, func(t *testing.T) {
 			cluster := clusters[name]
 			context := &tlsv3.UpstreamTlsContext{}
@@ -155,7 +155,7 @@ func TestGatewayTLSOriginationUsesDefaultSessionCache(t *testing.T) {
 				GetFilename(); got != features.ResolveGatewayRootCAPath() {
 				t.Fatalf("trusted CA = %q, want configured roots", got)
 			}
-			if name == TLSConnectOriginate {
+			if name == TLSConnectOriginate || name == WSSOriginate {
 				options := &httpupstreamv3.HttpProtocolOptions{}
 				if err := cluster.GetTypedExtensionProtocolOptions()[httpProtocolOptionsType].UnmarshalTo(
 					options,
@@ -276,7 +276,7 @@ func TestGatewayUpstreamTLS(t *testing.T) {
 					model.ClusterType,
 					func() *clusterv3.Cluster { return &clusterv3.Cluster{} },
 				)
-				for _, name := range []string{TLSConnectOriginate, TLSProxyOriginate} {
+				for _, name := range []string{TLSConnectOriginate, WSSOriginate, TLSProxyOriginate} {
 					cluster := clusters[name]
 					ctx := &tlsv3.UpstreamTlsContext{}
 					if err := cluster.GetTransportSocket().GetTypedConfig().UnmarshalTo(ctx); err != nil {
@@ -304,7 +304,7 @@ func TestGatewayUpstreamTLS(t *testing.T) {
 							features.ResolveGatewayRootCAPath() {
 						t.Fatalf("cluster %s lost CA validation or default session cache: %v", name, ctx)
 					}
-					if name == TLSConnectOriginate {
+					if name == TLSConnectOriginate || name == WSSOriginate {
 						options := &httpupstreamv3.HttpProtocolOptions{}
 						if err := cluster.GetTypedExtensionProtocolOptions()[httpProtocolOptionsType].UnmarshalTo(
 							options,

@@ -31,12 +31,12 @@ import (
 	"github.com/openkruise/agentio/pkg/model"
 )
 
-// ordinaryRoutes returns the CONNECT and direct forwarding routes.
+// ordinaryRoutes returns the CONNECT and default forwarding routes.
 func ordinaryRoutes(host *routev3.VirtualHost) []*routev3.Route {
 	result := make([]*routev3.Route, 0, len(host.Routes))
 	for _, r := range host.Routes {
 		switch r.GetRoute().GetCluster() {
-		case UpstreamProxyHTTP, UpstreamProxyHTTPS, UpstreamProxyTunnel:
+		case UpstreamProxyHTTP, UpstreamProxyHTTPS, UpstreamProxyTunnel, WSSOriginate:
 			continue
 		}
 		if r.GetName() != "invalid-proxy" {

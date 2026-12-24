@@ -47,6 +47,7 @@ import (
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	matchinginput "github.com/envoyproxy/go-control-plane/envoy/extensions/matching/common_inputs/network/v3"
 	tlsconfig "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
+	"golang.org/x/net/websocket"
 	"google.golang.org/protobuf/encoding/protojson"
 	"istio.io/istio/pkg/test"
 
@@ -103,7 +104,7 @@ func TestEnvoyPostTLSForwarding(t *testing.T) {
 		"tcp", "nested_tls", "bad_certificate", "idle",
 		"passthrough", "passthrough_no_sni", "terminate_no_sni", "passthrough_dns_failure",
 		"passthrough_port_override",
-		"http1", "http2", "fqdn_http1", "fqdn_http2",
+		"http1", "http2", "fqdn_http1", "fqdn_http2", "wss_http2_origin",
 		"loopback_http1", "loopback_http2", "connect_http1", "connect_http2", "connect_pinned_http1", "connect_pinned_http2",
 	} {
 		t.Run(mode, func(t *testing.T) {
@@ -141,6 +142,14 @@ func TestEnvoyPostTLSForwarding(t *testing.T) {
 			completed := make(chan error, 1)
 			if isHTTP {
 				origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if mode == "wss_http2_origin" {
+						websocket.Handler(func(ws *websocket.Conn) {
+							if err := websocket.Message.Send(ws, r.Proto); err != nil {
+								t.Errorf("send upstream protocol: %v", err)
+							}
+						}).ServeHTTP(w, r)
+						return
+					}
 					if r.Method == http.MethodConnect && r.ProtoMajor == 1 {
 						conn, buffer, err := w.(http.Hijacker).Hijack()
 						if err != nil {
@@ -171,6 +180,10 @@ func TestEnvoyPostTLSForwarding(t *testing.T) {
 					t.Fatal(err)
 				}
 				origin.EnableHTTP2 = strings.HasSuffix(mode, "http2")
+				if mode == "wss_http2_origin" {
+					origin.EnableHTTP2 = true
+					upstreamTLS.NextProtos = []string{"h2", "http/1.1"}
+				}
 				origin.TLS = upstreamTLS
 				origin.StartTLS()
 				t.Cleanup(origin.Close)
@@ -285,6 +298,30 @@ func TestEnvoyPostTLSForwarding(t *testing.T) {
 				clientTLS.ServerName = "unresolvable.invalid"
 			} else if mode == "passthrough_port_override" {
 				clientTLS.ServerName = net.JoinHostPort(upstreamHost, upstreamPort)
+			}
+			if mode == "wss_http2_origin" {
+				conn, err := dialTLS(clientTLS)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer closeResource(conn)
+				if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				host := net.JoinHostPort(serverName, upstreamPort)
+				cfg, err := websocket.NewConfig("wss://"+host+"/", "https://"+host)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ws, err := websocket.NewClient(cfg, conn)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var protocol string
+				if err := websocket.Message.Receive(ws, &protocol); err != nil || protocol != "HTTP/1.1" {
+					t.Fatalf("WebSocket upstream protocol = %q, err = %v", protocol, err)
+				}
+				return
 			}
 			if strings.HasPrefix(mode, "connect") && strings.HasSuffix(mode, "http1") {
 				conn, err := dialTLS(clientTLS)
@@ -574,7 +611,8 @@ func startTLSEnvoy(t *testing.T, binary string, certificate pki.IssuedCertificat
 				b.buildInternalCluster(MainInternal),
 				b.buildInternalCluster(MainForward),
 				b.buildTLSOriginateCluster(TLSProxyOriginate, b.tlsOriginateSocket(nil, b.upstreamTrustBundle)),
-				b.buildHTTPSCluster(nil),
+				b.buildHTTPSCluster(TLSConnectOriginate, nil),
+				b.buildHTTPSCluster(WSSOriginate, nil),
 				b.buildPassthroughCluster(TLSPassthrough),
 			},
 		},

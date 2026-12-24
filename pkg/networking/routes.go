@@ -328,7 +328,20 @@ func (b *resourceBuilder) buildForwardRoute(name string, gateway *configv1.Egres
 				"agentio.egress_authorization": b.egressAuthorizationRouteConfig(tcpOriginalDst, defaultPort),
 			}
 		}
-		return append(proxyRoutes(forward.GetRoute(), terminatedTLS), connect, forward)
+		routes := append(proxyRoutes(forward.GetRoute(), terminatedTLS), connect)
+		if terminatedTLS {
+			ws := forwardRoute(WSSOriginate, settings)
+			ws.Name = "websocket"
+			ws.Match.Headers = []*routev3.HeaderMatcher{{
+				Name: "upgrade",
+				HeaderMatchSpecifier: &routev3.HeaderMatcher_StringMatch{StringMatch: &matcherv3.StringMatcher{
+					MatchPattern: &matcherv3.StringMatcher_Exact{Exact: "websocket"},
+					IgnoreCase:   true,
+				}},
+			}}
+			routes = append(routes, ws)
+		}
+		return append(routes, forward)
 	}
 	settings := gateway.GetHttp().GetRouting()
 	defaultSettings := settings.GetFallback()
