@@ -26,7 +26,7 @@ In a local checkout of `openkruise/charts`, the destination charts are `versions
 
 ```bash
 export CHARTS_REPO=/path/to/charts
-helm pull oci://docker.io/openkruise/agentio --version 0.2.0 \
+helm pull oci://docker.io/openkruise/agentio --version 0.5.0 \
   --untar --untardir /tmp/agentio-release
 
 go run ./tools/agentio-chart-sync apply \
@@ -42,6 +42,28 @@ helm lint "$CHARTS_REPO/versions/kruise-agents-sandbox-controller/next"
 `apply` replaces the marked Agentio values and the manager's `templates/agentio/` and `files/agentio/` directories. In the controller, it updates only the `traffic-proxy` entry, its marked values, and an Agentio image helper; other runtime entries are preserved. Image configuration is adapted to the parent charts' registry contract, including when applying an older published bundle. Repeated application of the same bundle is idempotent. Unmarked existing `agentio` values are rejected so they can be reconciled before synchronization.
 
 Applied images use `registry`, `repository`, `tag`, and `digest` fields. Docker Hub defaults inherit the parent chart's `image.registry`; a per-image `registry` takes precedence. The manager also supports `agentio.global.registry` between those two levels. A repository that already includes a registry hostname keeps that host. Each image defaults to the bundle's fixed release version, such as `0.2.0`, with an empty `digest`. `apply` rejects bundles with a missing or moving global tag such as `latest`. Mirrors must contain these version tags. A user-supplied `digest` still takes precedence over `tag`.
+
+## Upgrade from the embedded 0.2.0 chart
+
+Use the updated sync tool with the released bundle. It retains both static
+gateway selector labels so Helm can update the Deployment in place. The tool
+also updates the parent EPE Certificate template and the Agentio entries in
+both chart READMEs. Review those files with the generated templates.
+
+Upgrade with `--reset-values -f values.yaml` and your explicit overrides so
+the chart supplies the new component defaults. Remove legacy
+`agentio.egressGateway.mode` when setting `agentio.egressGateway.enabled`.
+While present, `disabled` and `static` take precedence over the new switch.
+For `gatewayAPI`, export the Gateway before upgrading and arrange for its
+separate management before removing the old mode. The manager no longer
+creates Gateway API objects.
+
+For credential-provider mTLS, legacy `source: files` now watches the previous
+Secret directly, including a custom `secretName`. For new configurations set
+`agentio.epe.credentialProvider.mtls.source: secret` and specify
+`secret.namespace` and `secret.name` under that same `mtls` key. With
+`enableTLS=true` and `tls.epe.enabled=true` use the Agentio namespace so
+cert-manager issues the credential into the Secret watched by EPE.
 
 ## Configure the installation
 

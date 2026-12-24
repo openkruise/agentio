@@ -133,7 +133,7 @@ func adaptImageRegistry(target string, controller bool, tag string) error {
 	if err := writeRegistryValues(valuesPath, content, agentio, begin, end); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(helperDir, "_agentio-registry.tpl"), []byte(warning+registryImageHelper), 0o644)
+	return finishChartSync(target, helperDir, tag, agentio)
 }
 
 // Apply current integration defaults even when importing an older release bundle.
