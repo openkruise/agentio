@@ -404,8 +404,11 @@ data:
 	harness.RetryAssertion(t, 2*time.Minute, 2*time.Second, func() error {
 		body, stderr, err := externalCurl(ctx, "-k", "--http1.1", "--noproxy", "*", "--max-time", "10",
 			"--resolve", host+":443:192.0.2.1", "https://"+host+"/")
-		if err != nil || !strings.Contains(body, "Proto=HTTP/2.0") {
-			return fmt.Errorf("expected HTTP/2 at HTTPS origin, got %q, stderr=%q, err=%v", body, stderr, err)
+		if err != nil {
+			return fmt.Errorf("HTTPS control request: %w, stderr=%q", err, stderr)
+		}
+		if !strings.Contains(body, "Proto=HTTP/2.0") {
+			return fmt.Errorf("expected HTTP/2 at HTTPS origin, got %q", body)
 		}
 		return nil
 	})
