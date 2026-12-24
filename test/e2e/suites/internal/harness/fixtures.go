@@ -51,8 +51,12 @@ var tlsEchoManifest string
 func DeployTLSEcho(t *testing.T, scope *kube.ResourceScope, namespace, gatewayNamespace, name, ca, cert, key string) {
 	t.Helper()
 	e2econfig.New(scope).Eval(namespace, map[string]string{
-		"Name": name, "GatewayNamespace": gatewayNamespace, "CA": ca,
-		"Cert": cert, "Key": key, "Image": echo.DefaultImage,
+		"Name":             name,
+		"GatewayNamespace": gatewayNamespace,
+		"CA":               ca,
+		"Cert":             cert,
+		"Key":              key,
+		"Image":            echo.DefaultImage,
 	}, tlsEchoManifest).ApplyOrFail(t, kube.CreateOnly)
 }
 
