@@ -17,7 +17,7 @@ The sources are applied in this order:
 
 Agentiod and EPE watch both ConfigMaps. Agentiod distributes gateway and routing updates, and EPE applies extension provider updates. If a layer cannot be parsed or validated, the affected component logs a warning and retains its last successfully applied configuration.
 
-Unknown fields are ignored with a warning listing their full paths, so an older controller can read configuration that contains fields from a newer version. Known fields still undergo type and semantic validation; invalid enum names, duplicate YAML keys, and conflicting oneof members reject the update. Before any valid configuration has been loaded, rejection uses the startup defaults; retained configuration does not survive a process restart.
+Unknown fields are ignored with a warning listing their full paths, except inside ext_proc `authentication`, where unknown fields reject the update. Known fields still undergo type and semantic validation. Invalid enum names, duplicate YAML keys, and conflicting oneof members reject the update. Before any valid configuration has been loaded, rejection uses the startup defaults. Retained configuration does not survive a process restart.
 
 ## Merge behavior
 
@@ -261,7 +261,8 @@ An `ExtProcProvider` can be set globally at `sandboxExtProc`, in `additionalExtP
 | `response.attributes` | `string[]` | Empty | Envoy attributes included with response processing messages. |
 | `failureModeAllow` | Boolean | `false` | Continue traffic when the processor is unavailable or returns an error. When `false`, processor failures fail closed. |
 | `messageTimeout` | String | `200ms` | Timeout for each processing message, expressed as a Go duration string. |
-| `tls.mode` | Enum | `DISABLE` | `DISABLE` uses plaintext. `MUTUAL` uses Kubernetes certificate references when configured and the gateway workload identity and trust bundle otherwise. |
+| `tls.mode` | Enum | `DISABLE` | `DISABLE` uses plaintext. `SIMPLE` verifies the processor without a client certificate. `MUTUAL` uses Kubernetes certificate references when configured and the gateway workload identity and trust bundle otherwise. |
+| `authentication.bearerToken.secretRef` | Secret key reference | Unset | Required `name` and `key` select a token in Agentiod's root namespace. Supported with all TLS modes. |
 | `clusterSettings.http.maxConcurrentStreams` | Integer | `1024` (Envoy default) | Maximum concurrent HTTP/2 streams per upstream connection. Agentio leaves the field unset when configured as `0`. |
 | `clusterSettings.http.maxRequestsPerConnection` | Integer | `0` | Maximum requests before closing an upstream connection. `0` means unlimited. |
 
@@ -316,6 +317,64 @@ additionalExtProcs:
 When gateways need separate identities, set `tls.gatewayClientCertificateSecretRefs`. Each key is the gateway's verified `namespace/ServiceAccount` and each value accepts a `name` and optional `namespace`, for example `demo/egress: {name: demo-egress-client, namespace: security-system}`. Matching entries take precedence over `clientCertificate.secretRef`. Omit the default reference to require an explicit identity for every gateway using this processor.
 
 Agentiod watches the referenced objects and sends updates through SDS to the matching Envoy gateways. New handshakes use the updated material. If the selected client Secret or CA bundle is missing or invalid, the processor becomes unavailable on the affected gateway and `failureModeAllow` controls request handling. Configure these references in the central AgentioConfig, including for gateways created through the Gateway API.
+
+### Authenticate the Envoy gateway with a bearer token
+
+The [Go processor example](../development/additional-ext-proc-server.md) shows how to verify the token, read the Sandbox ID and inspect HTTP request and response headers.
+
+> **Warning** — Omitting `tls` or setting `tls.mode: DISABLE` sends the token in plaintext
+> over HTTP/2. Anyone who captures it can reuse it. Use `SIMPLE` or `MUTUAL`
+> to protect the token in transit.
+
+Create an Opaque Secret named `scanner-credentials` in Agentiod's root namespace.
+Store only the raw token under `token`. Omit the `Bearer` prefix, the space
+after it and any trailing newline. Give the processor the same token through
+your secret management system.
+
+Configure the provider in the central AgentioConfig. This example assumes an
+active primary processor and a ConfigMap named `scanner-ca` containing the
+server CA in `ca.crt` in Agentiod's root namespace.
+
+```yaml
+additionalExtProcs:
+  - name: scanner
+    service: scanner.example.com
+    port: 443
+    failureModeAllow: false
+    tls:
+      mode: SIMPLE
+      serverName: scanner.example.com
+      trustBundle:
+        configMapRef:
+          name: scanner-ca
+    authentication:
+      bearerToken:
+        secretRef:
+          name: scanner-credentials
+          key: token
+```
+
+For a DNS endpoint trusted by the gateway's upstream CA bundle, `tls: {mode: SIMPLE}`
+uses `service` for SNI, gRPC authority and exact DNS SAN verification. For
+`serviceRef` or an IP endpoint, specify `serverName` explicitly. SPIFFE
+verification requires `serverSpiffeIDs` and an explicit trust bundle.
+With `SIMPLE` or `MUTUAL`, the processor must support TLS 1.3 and HTTP/2.
+
+The same authentication settings apply to `sandboxExtProc` and
+`egressGateways[].extProc`. Gateway API `parametersRef` cannot select a Secret.
+Upgrade Agentiod and Envoy gateways before enabling authentication. Older
+controllers may ignore the authentication field.
+
+Agentiod reads the Secret and distributes the token through SDS. The Envoy
+credential injector sets `authorization: Bearer <token>` on new gRPC streams
+to this processor only. Validate the incoming gRPC metadata before processing
+messages and reject missing or invalid tokens with `UNAUTHENTICATED`.
+Headers inside `ProcessingRequest` belong to the original business request.
+
+To rotate, let the processor accept both tokens, update the Secret, verify
+new calls, then retire the old token. Existing streams retain their initial
+metadata. A missing Secret, missing key or malformed token makes the processor
+unavailable. Keep `failureModeAllow: false` when failed checks must block traffic.
 
 ## Additional external processors
 

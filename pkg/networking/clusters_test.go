@@ -345,6 +345,56 @@ func TestGatewayBuildRejectsInvalidUpstreamTLS(t *testing.T) {
 	}
 }
 
+func TestExtProcBearerTokenIsolation(t *testing.T) {
+	const host = "scanner.example.com"
+	processor := &configv1.ExtProcProvider{
+		Name:    "scanner",
+		Service: host,
+		Port:    443,
+		Tls:     &configv1.ExtProcTLSSettings{Mode: configv1.ExtProcTLSSettings_SIMPLE},
+		Authentication: &configv1.ExtProcAuthentication{BearerToken: &configv1.ExtProcBearerToken{
+			SecretRef: &configv1.ExtProcSecretKeyRef{Name: "scanner-credentials", Key: "token"},
+		}},
+	}
+	name := AdditionalExtProcName(processor)
+	resources, err := Build(Inputs{
+		Gateway:             testGateway(nil),
+		TrustDomain:         "cluster.local",
+		GlobalExtProc:       &configv1.ExtProcProvider{Service: host, Port: 443, Tls: processor.Tls},
+		AdditionalExtProcs:  []*configv1.ExtProcProvider{processor},
+		ExtProcTLSSecrets:   map[string]ExtProcTLSSecrets{name: {Token: "ext-proc/" + name + "/token"}},
+		UpstreamTrustBundle: "test roots",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clusters := messagesOf(t, resources, model.ClusterType, func() *clusterv3.Cluster { return new(clusterv3.Cluster) })
+	for clusterName, cluster := range clusters {
+		config := cluster.GetTypedExtensionProtocolOptions()[httpProtocolOptionsType]
+		if config == nil {
+			continue
+		}
+		options := new(httpupstreamv3.HttpProtocolOptions)
+		if err := config.UnmarshalTo(options); err != nil {
+			t.Fatal(err)
+		}
+		for _, filter := range options.GetHttpFilters() {
+			if filter.Name == "envoy.filters.http.credential_injector" && clusterName != name {
+				t.Fatalf("credential injector leaked to %s", clusterName)
+			}
+		}
+	}
+	context := new(tlsv3.UpstreamTlsContext)
+	if err := clusters[name].GetTransportSocket().GetTypedConfig().UnmarshalTo(context); err != nil {
+		t.Fatal(err)
+	}
+	validation := context.GetCommonTlsContext().GetValidationContext()
+	if context.GetSni() != host || validation.GetTrustedCa().GetInlineString() != "test roots" ||
+		validation.GetMatchTypedSubjectAltNames()[0].GetMatcher().GetExact() != host {
+		t.Fatal("SIMPLE did not verify the processor's DNS name with upstream trust")
+	}
+}
+
 func TestExtProcWorkloadMTLS(t *testing.T) {
 	const id = "spiffe://cluster.local/ns/system/sa/epe"
 	provider := &configv1.ExtProcProvider{

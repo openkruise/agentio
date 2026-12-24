@@ -83,6 +83,7 @@ type Inputs struct {
 type ExtProcTLSSecrets struct {
 	Certificate       string
 	ValidationContext string
+	Token             string
 }
 
 type effectiveConfig struct {
@@ -245,7 +246,7 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 		if i > 0 {
 			name = AdditionalExtProcName(provider)
 		}
-		if model.ExtProcUsesCertificateRefs(provider.GetTls()) {
+		if model.ExtProcUsesSecrets(provider) {
 			if _, ready := inputs.ExtProcTLSSecrets[name]; !ready {
 				continue
 			}
@@ -330,7 +331,7 @@ func resolveConfig(gateway model.Gateway, globalExtProc *configv1.ExtProcProvide
 	if err := model.ValidateExtProcServiceRef(result.extProc); err != nil {
 		return effectiveConfig{}, err
 	}
-	if err := model.ValidateExtProcTLS(result.extProc.GetTls()); err != nil {
+	if err := model.ValidateExtProcSecurity(result.extProc); err != nil {
 		return effectiveConfig{}, err
 	}
 	return result, nil

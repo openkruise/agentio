@@ -97,7 +97,7 @@ func validateAgentioConfig(value *configv1.AgentioConfig) error {
 	if err := model.ValidateExtProcServiceRef(value.GetSandboxExtProc()); err != nil {
 		return fmt.Errorf("sandboxExtProc: %w", err)
 	}
-	if err := model.ValidateExtProcTLS(value.GetSandboxExtProc().GetTls()); err != nil {
+	if err := model.ValidateExtProcSecurity(value.GetSandboxExtProc()); err != nil {
 		return err
 	}
 	if err := normalizeEgressServiceEntries(value.GetEgressGateways()); err != nil {
@@ -110,7 +110,7 @@ func validateAgentioConfig(value *configv1.AgentioConfig) error {
 		if err := model.ValidateExtProcServiceRef(gateway.GetExtProc()); err != nil {
 			return fmt.Errorf("egressGateways[%d].extProc: %w", i, err)
 		}
-		if err := model.ValidateExtProcTLS(gateway.GetExtProc().GetTls()); err != nil {
+		if err := model.ValidateExtProcSecurity(gateway.GetExtProc()); err != nil {
 			return fmt.Errorf("egressGateways[%d].%w", i, err)
 		}
 		if err := model.ValidateUpstreamTLS(gateway.GetTls().GetOrigination()); err != nil {
