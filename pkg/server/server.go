@@ -90,7 +90,11 @@ func Run(shutdownCtx context.Context, options Options, opts ...Option) error {
 	krtOptions := []krt.CollectionOption{krt.WithStop(ctx.Done())}
 	resolver, err := resolverdns.New(
 		ctx,
-		resolverdns.Options{},
+		resolverdns.Options{
+			ZeroTTL:  features.DNSZeroTTL,
+			MinTTL:   features.DNSMinTTL,
+			StaleTTL: features.DNSStaleTTL,
+		},
 		nil,
 		append(krtOptions, krt.WithName("dns-results"))...)
 	if err != nil {

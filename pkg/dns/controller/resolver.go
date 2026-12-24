@@ -38,10 +38,13 @@ func refreshDelay(host string, ttl, fallback time.Duration) time.Duration {
 	}
 	base := ttl - 5*time.Second
 	if ttl < 10*time.Second {
-		// Refresh short-lived records before expiry too; a fixed five-second
-		// minimum would otherwise create a gap in valid policy addresses.
-		base = max(time.Nanosecond, ttl*4/5)
+		// Leave at least 20% of a short TTL for the lookup even after jitter.
+		base = ttl - ttl/3
 	}
+	return jitterDelay(host, base)
+}
+
+func jitterDelay(host string, base time.Duration) time.Duration {
 	jitterLimit := min(base/5, 3*time.Second)
 	if jitterLimit <= 0 {
 		return base
@@ -56,6 +59,9 @@ func refreshDelay(host string, ttl, fallback time.Duration) time.Duration {
 
 type Options struct {
 	RefreshInterval time.Duration
+	ZeroTTL         time.Duration // Lifetime for positive answers with TTL 0. Zero discards them.
+	MinTTL          time.Duration // Optional floor for nonzero positive TTLs.
+	StaleTTL        time.Duration // Grace after expiry for an existing positive answer.
 	LookupTimeout   time.Duration
 	MaxConcurrent   int
 	DNSServers      []string
@@ -87,11 +93,13 @@ func (r Result) Equals(other Result) bool {
 }
 
 type familyCache struct {
+	hadTTL    bool
 	next      time.Time
 	resolving bool
 	queried   bool
 	addresses []netip.Addr
 	expires   time.Time
+	retry     time.Duration
 	err       string
 	nameError bool
 }
@@ -260,24 +268,54 @@ func (r *Resolver) applyAnswer(item *entry, family int, result dns.LookupResult,
 	cached := &item.families[family]
 	cached.resolving = false
 	cached.queried = true
-	delay := refreshDelay(item.hostname, time.Minute, r.options.RefreshInterval)
+	var delay time.Duration
 	if err != nil {
 		// A failed refresh never extends the previous answer's expiration.
 		cached.err = err.Error()
+		cached.retry = min(30*time.Second, max(time.Second, 2*cached.retry))
+		delay = cached.retry
+		// Only accelerate the first retry. Repeated failures must still back off.
+		if cached.retry == time.Second && len(cached.addresses) > 0 {
+			remaining := cached.expires.Sub(received)
+			if remaining > r.options.StaleTTL {
+				remaining -= r.options.StaleTTL
+			}
+			if remaining > 0 {
+				delay = min(delay, remaining/2)
+			}
+		}
+		delay = jitterDelay(item.hostname, delay)
 		dnsLog.Warn("DNS address family refresh failed", "hostname", item.hostname,
 			"type", mdns.TypeToString[queryTypes[family]], "error", err)
 	} else {
 		cached.addresses = normalizeAddresses(result.Addresses)
 		cached.err = ""
+		cached.retry = 0
 		cached.nameError = result.NameError
 		ttl := result.TTL
-		// Empty answers without an SOA use the configured negative-cache fallback.
-		// Positive zero-TTL answers must not become persistent policy permissions.
-		if ttl <= 0 && len(cached.addresses) == 0 {
-			ttl = r.options.RefreshInterval
+		switch {
+		case len(cached.addresses) == 0:
+			// NXDOMAIN and NODATA replace the old answer immediately.
+			if ttl <= 0 {
+				ttl = r.options.RefreshInterval
+			}
+		case ttl == 0:
+			ttl = r.options.ZeroTTL
+		default:
+			ttl = max(ttl, r.options.MinTTL)
 		}
+		// Only withdrawal includes grace. Refresh ahead of the effective TTL.
 		cached.expires = received.Add(ttl)
+		if ttl > 0 && len(cached.addresses) > 0 {
+			cached.expires = cached.expires.Add(r.options.StaleTTL)
+		}
 		delay = refreshDelay(item.hostname, ttl, r.options.RefreshInterval)
+		// A recursive cache can return zero in its last fractional second.
+		// Probe once after rollover without polling permanently zero records.
+		if cached.hadTTL && len(cached.addresses) > 0 && result.TTL == 0 && ttl > 0 {
+			delay = min(delay, jitterDelay(item.hostname, time.Second))
+		}
+		cached.hadTTL = len(cached.addresses) > 0 && result.TTL > 0
 	}
 	cached.next = received.Add(delay)
 	if item.refs == 0 && item.families[0].err != "" && item.families[1].err != "" {
@@ -301,6 +339,7 @@ func (r *Resolver) expireLocked(item *entry, now time.Time) bool {
 			continue
 		}
 		cached.addresses = nil
+		cached.hadTTL = false
 		cached.expires = time.Time{}
 		cached.nameError = false
 		if cached.err == "" {

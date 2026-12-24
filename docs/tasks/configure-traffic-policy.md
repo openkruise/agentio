@@ -99,7 +99,7 @@ $ kubectl get trafficpolicy agentio-sample-egress \
 
 The resource status is not a reliable indication that the data plane has applied the policy. Verify the policy with real traffic instead.
 
-FQDN rules resolve hostnames at the control plane. If an address family has no valid cached answer, it is not used by `allow` or `reject` rules; use explicit CIDR rules when that gap is unacceptable. See [FQDN resolution and DNS cache behavior](../design/fqdn-resolution-and-cache.md).
+Use FQDN rules for destinations with stable IPs. The control plane resolves hostnames separately from the workload, so rules can lag behind rapidly rotating addresses or fast DNS failover. If an address family has no valid cached answer, `allow` and `reject` rules omit it. Use explicit CIDR rules when that gap is unacceptable. See [FQDN resolution and DNS cache behavior](../design/fqdn-resolution-and-cache.md).
 
 ## Verify the policy
 

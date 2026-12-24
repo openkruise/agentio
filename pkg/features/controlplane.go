@@ -56,6 +56,22 @@ var (
 		160,
 		"Client-side Kubernetes API request burst. Must be positive.",
 	).Get()
+	// DNSZeroTTL sets the lifetime of positive policy answers with a zero TTL.
+	DNSZeroTTL, dnsZeroTTLErr = time.ParseDuration(env.Register(
+		"AGENTIO_DNS_ZERO_TTL",
+		"30s",
+		"Lifetime for positive zero-TTL DNS answers used by matchHosts and TrafficPolicy FQDN peers. Set to 0s to discard them or at least 1s to retain them.",
+	).Get())
+	// DNSMinTTL sets the minimum lifetime of nonzero positive policy answers.
+	DNSMinTTL, dnsMinTTLErr = time.ParseDuration(env.Register(
+		"AGENTIO_DNS_MIN_TTL", "30s",
+		"Minimum lifetime for positive DNS answers with nonzero TTL. Set to 0s to honor their TTL.",
+	).Get())
+	// DNSStaleTTL allows cached policy addresses to survive a delayed refresh.
+	DNSStaleTTL, dnsStaleTTLErr = time.ParseDuration(env.Register(
+		"AGENTIO_DNS_STALE_TTL", "10s",
+		"Extra time to retain positive DNS answers after their effective TTL expires. Set to 0s to disable grace.",
+	).Get())
 	TokenAudience = env.Register(
 		"AGENTIO_TOKEN_AUDIENCE",
 		"agentio-ca",
@@ -116,6 +132,24 @@ func validateControlPlane() error {
 	}
 	if KubernetesWorkloadAuthMode != "tokenreview" && KubernetesWorkloadAuthMode != "local" {
 		return fmt.Errorf("unsupported Kubernetes workload authentication mode %q", KubernetesWorkloadAuthMode)
+	}
+	if dnsZeroTTLErr != nil {
+		return fmt.Errorf("parse AGENTIO_DNS_ZERO_TTL: %w", dnsZeroTTLErr)
+	}
+	if DNSZeroTTL != 0 && DNSZeroTTL < time.Second {
+		return fmt.Errorf("AGENTIO_DNS_ZERO_TTL must be 0s or at least 1s")
+	}
+	if dnsMinTTLErr != nil {
+		return fmt.Errorf("parse AGENTIO_DNS_MIN_TTL: %w", dnsMinTTLErr)
+	}
+	if DNSMinTTL < 0 {
+		return fmt.Errorf("AGENTIO_DNS_MIN_TTL must be non-negative")
+	}
+	if dnsStaleTTLErr != nil {
+		return fmt.Errorf("parse AGENTIO_DNS_STALE_TTL: %w", dnsStaleTTLErr)
+	}
+	if DNSStaleTTL < 0 {
+		return fmt.Errorf("AGENTIO_DNS_STALE_TTL must be non-negative")
 	}
 	if kubernetesJWKSCacheTTLErr != nil {
 		return fmt.Errorf("parse AGENTIO_KUBERNETES_JWKS_CACHE_TTL: %w", kubernetesJWKSCacheTTLErr)
