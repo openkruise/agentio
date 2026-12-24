@@ -59,6 +59,7 @@ type Scope struct {
 // pointer and value roots.
 func (s Scope) Request() Request { return s.request }
 
+// Gateway returns the identity of the Envoy instance processing the request.
 func (s Scope) Gateway() httpreq.Gateway { return s.request.gateway }
 
 // Pod preserves the workload accessor used by existing templates.
