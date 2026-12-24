@@ -98,11 +98,22 @@ func (w *fakeGatewayCRDWatcher) install(resource schema.GroupVersionResource, st
 	}
 }
 
+func TestRegistryGatewayAPIDisabled(t *testing.T) {
+	watcher := newFakeGatewayCRDWatcher()
+	newGatewayTestRegistry(t, t.Context(), false, watcher)
+	watcher.mu.Lock()
+	defer watcher.mu.Unlock()
+	if len(watcher.callbacks[gatewayResource]) != 0 || len(watcher.callbacks[gatewayClassResource]) != 0 {
+		t.Fatal("disabled Gateway API registered delayed informers")
+	}
+}
+
 func TestRegistryWithoutGatewayAPICRDsHasAnEmptySyncedSource(t *testing.T) {
 	ctx := t.Context()
 	registry := newGatewayTestRegistry(
 		t,
 		ctx,
+		true,
 		newFakeGatewayCRDWatcher(),
 	)
 	if gateways := registry.Gateways.List(); len(gateways) != 0 {
@@ -115,6 +126,7 @@ func TestRegistryStartsGatewayAPIInformersForExistingCRDs(t *testing.T) {
 	registry := newGatewayTestRegistry(
 		t,
 		ctx,
+		true,
 		newFakeGatewayCRDWatcher(gatewayResource, gatewayClassResource),
 		ownedGatewayClass(),
 		ownedGateway(),
@@ -130,6 +142,7 @@ func TestRegistryStartsGatewayAPIInformersAfterCRDsAreInstalled(t *testing.T) {
 	registry := newGatewayTestRegistry(
 		t,
 		ctx,
+		true,
 		watcher,
 		ownedGatewayClass(),
 		ownedGateway(),
@@ -145,6 +158,7 @@ func TestRegistryStartsGatewayAPIInformersAfterCRDsAreInstalled(t *testing.T) {
 func newGatewayTestRegistry(
 	t *testing.T,
 	ctx context.Context,
+	enabled bool,
 	watcher *fakeGatewayCRDWatcher,
 	objects ...runtime.Object,
 ) *Registry {
@@ -154,9 +168,10 @@ func newGatewayTestRegistry(
 		watcher: watcher,
 	}
 	registry, err := New(client, Options{
-		ClusterID:     "test",
-		TrustDomain:   "cluster.local",
-		RootNamespace: "agentio-system",
+		EnableGatewayAPI: enabled,
+		ClusterID:        "test",
+		TrustDomain:      "cluster.local",
+		RootNamespace:    "agentio-system",
 	}, ctx.Done())
 	if err != nil {
 		t.Fatalf("new registry: %v", err)

@@ -138,6 +138,16 @@ func requireNotContains(t *testing.T, manifest string, values ...string) {
 	}
 }
 
+func TestGatewayAPIDiscovery(t *testing.T) {
+	const watch = `resources: ["gateways", "gatewayclasses"]`
+	const enabled = "name: AGENTIO_ENABLE_GATEWAY_API\n              value: \"true\""
+	requireNotContains(t, renderAgentio(t), watch, enabled)
+	discovery := renderAgentio(t, "--set", "agentiod.gatewayAPI.enabled=true")
+	requireContains(t, discovery, watch, enabled)
+	requireNotContains(t, discovery, `"gateways/status"`)
+	requireContains(t, renderAgentio(t, "--set", "agentiod.gatewayDeployer.enabled=true"), watch, enabled, `"gateways/status"`)
+}
+
 func TestAgentioOwnsOnlyAgentioPolicyCRDs(t *testing.T) {
 	manifest := renderAgentio(t)
 	got := objectNamesByKind(t, manifest, "CustomResourceDefinition")

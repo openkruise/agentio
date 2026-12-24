@@ -155,6 +155,8 @@ spec:
               value: {{ printf "%s-validator-%s" (include "agentiod.fullname" .) .Release.Namespace | quote }}
             - name: AGENTIO_NATIVE_SIDECARS
               value: {{ .Values.agentiod.injector.nativeSidecars | quote }}
+            - name: AGENTIO_ENABLE_GATEWAY_API
+              value: {{ (or .Values.agentiod.gatewayAPI.enabled .Values.agentiod.gatewayDeployer.enabled) | quote }}
             - name: AGENTIO_ENABLE_GATEWAY_DEPLOYER
               value: {{ (and (ne (.Values.agentiod.controlPlanePool | default "proxy") "policy") .Values.agentiod.gatewayDeployer.enabled) | quote }}
             - name: AGENTIO_GATEWAY_LEASE_NAME

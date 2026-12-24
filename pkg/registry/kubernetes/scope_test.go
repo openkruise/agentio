@@ -198,7 +198,7 @@ func TestResolveScopeAuthorizesEnrolledGatewayAPIPod(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "agentio-system", Name: "agentio-config"},
 		Data:       map[string]string{"config": "{}"},
 	}
-	r := newGatewayTestRegistry(t, ctx, watcher, ownedGatewayClass(), ownedGateway(), pod, config)
+	r := newGatewayTestRegistry(t, ctx, true, watcher, ownedGatewayClass(), ownedGateway(), pod, config)
 	watcher.install(gatewayResource, ctx.Done())
 	watcher.install(gatewayClassResource, ctx.Done())
 	testutil.Eventually(t, func() bool { return r.Gateways.GetKey("demo/egress") != nil }, "Gateway API registration")

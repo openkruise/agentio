@@ -277,6 +277,7 @@ func newKubernetesRegistry(
 	})
 	registry, err := kubernetesregistry.New(kubeClient, kubernetesregistry.Options{
 		EnableKruise:          features.SandboxMode,
+		EnableGatewayAPI:      features.EnableGatewayAPI || features.EnableGatewayDeployer,
 		ClusterID:             options.ClusterID,
 		TrustDomain:           options.TrustDomain,
 		RootNamespace:         options.RootNamespace,
