@@ -177,7 +177,12 @@ func sameMap(a, b any) bool {
 // passes it while breaking the memoisation contract. This fails instead.
 func TestBuildBagKeySetIsExact(t *testing.T) {
 	want := map[string]bool{
-		"request": true, "pod": true, "gateway": true, "profile": true, "rule": true, "inputs": true,
+		"request": true,
+		"pod":     true,
+		"gateway": true,
+		"profile": true,
+		"rule":    true,
+		"inputs":  true,
 	}
 	const rule = "the memoised base bag holds only variables fixed when the unit is bound, " +
 		"because Activation caches it for the Scope's lifetime. A variable whose value can " +
