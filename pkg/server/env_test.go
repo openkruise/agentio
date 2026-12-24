@@ -245,6 +245,9 @@ func TestPrintEnvironmentListsRegisteredVariables(t *testing.T) {
 	for _, variable := range []string{
 		"AGENTIO_SANDBOX_MODE",
 		"AGENTIO_TOKEN_AUDIENCE",
+		"AGENTIO_DNS_ZERO_TTL",
+		"AGENTIO_DNS_MIN_TTL",
+		"AGENTIO_DNS_STALE_TTL",
 		"AGENTIO_ENABLE_POLICY_STATUS",
 		"AGENTIO_KUBERNETES_WORKLOAD_AUTH_MODE",
 		"AGENTIO_KUBERNETES_JWKS_CACHE_TTL",
@@ -345,5 +348,57 @@ func TestPolicyStatusFeatureFlag(t *testing.T) {
 		if output, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("flag %q failed: %v\n%s", value, err, output)
 		}
+	}
+}
+
+func TestPolicyDNSEnvironment(t *testing.T) {
+	const helper = "AGENTIO_TEST_DNS_EXPECT"
+	if want := os.Getenv(helper); want != "" {
+		err := features.Validate()
+		if strings.HasPrefix(want, "AGENTIO_") {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("Validate() = %v, want error for %s", err, want)
+			}
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(
+			[]string{features.DNSZeroTTL.String(), features.DNSMinTTL.String(), features.DNSStaleTTL.String()},
+			"/",
+		)
+		if got != want {
+			t.Fatalf("DNS settings = %s, want %s", got, want)
+		}
+		return
+	}
+	for _, tc := range []struct {
+		name string
+		want string
+		env  []string
+	}{
+		{"defaults", "30s/30s/10s", nil},
+		{"strict", "0s/0s/0s", []string{"AGENTIO_DNS_ZERO_TTL=0s", "AGENTIO_DNS_MIN_TTL=0s", "AGENTIO_DNS_STALE_TTL=0s"}},
+		{"override", "10s/5s/1m0s", []string{"AGENTIO_DNS_ZERO_TTL=10s", "AGENTIO_DNS_MIN_TTL=5s", "AGENTIO_DNS_STALE_TTL=60s"}},
+		{"too fast", "AGENTIO_DNS_ZERO_TTL", []string{"AGENTIO_DNS_ZERO_TTL=1ms"}},
+		{"malformed", "AGENTIO_DNS_MIN_TTL", []string{"AGENTIO_DNS_MIN_TTL=bad"}},
+		{"negative", "AGENTIO_DNS_STALE_TTL", []string{"AGENTIO_DNS_STALE_TTL=-1s"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			command := exec.Command(os.Args[0], "-test.run=^TestPolicyDNSEnvironment$")
+			command.Env = environmentWithout(
+				os.Environ(),
+				helper,
+				"AGENTIO_DNS_ZERO_TTL",
+				"AGENTIO_DNS_MIN_TTL",
+				"AGENTIO_DNS_STALE_TTL",
+			)
+			command.Env = append(command.Env, tc.env...)
+			command.Env = append(command.Env, helper+"="+tc.want)
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("environment test: %v\n%s", err, output)
+			}
+		})
 	}
 }

@@ -82,6 +82,9 @@ $ agentiod -print-env -print-env-format=markdown
 | <code>AGENTIO_CLIENT_QUEUE_SIZE</code> | Integer | <code>100</code> | Maximum incoming requests buffered per xDS stream before reads apply backpressure. |
 | <code>AGENTIO_CLIENT_TRUST_PACKAGE_PATH</code> | String | <code>/usr/local/share/agentio/trust-package/cert-manager-package-debian.json</code> | Path to the versioned public CA trust package JSON shared by gateway TLS origination and client trust distribution. Must be non-empty; an unreadable or invalid package prevents startup. |
 | <code>AGENTIO_CONFIGMAP_NAME</code> | String | <code>agentio-config</code> | ConfigMap name of Agentio configuration. |
+| <code>AGENTIO_DNS_MIN_TTL</code> | String | <code>30s</code> | Minimum lifetime for positive DNS answers with nonzero TTL. Set to 0s to honor their TTL. |
+| <code>AGENTIO_DNS_STALE_TTL</code> | String | <code>10s</code> | Extra time to retain positive DNS answers after their effective TTL expires. Set to 0s to disable grace. |
+| <code>AGENTIO_DNS_ZERO_TTL</code> | String | <code>30s</code> | Lifetime for positive zero-TTL DNS answers used by matchHosts and TrafficPolicy FQDN peers. Set to 0s to discard them or at least 1s to retain them. |
 | <code>AGENTIO_ENABLE_CLIENT_TRUST_DISTRIBUTOR</code> | Boolean | <code>false</code> | Enable client CA distribution and injection through Pod admission. |
 | <code>AGENTIO_ENABLE_DEBUG_ON_HTTP</code> | Boolean | <code>true</code> | Enable authenticated debug handlers on the monitoring HTTP listener. |
 | <code>AGENTIO_ENABLE_GATEWAY_API</code> | Boolean | <code>false</code> | Watch Gateway and GatewayClass for egress configuration. The gateway deployer always enables this. |

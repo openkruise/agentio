@@ -201,7 +201,7 @@ Agentio evaluates `egressPolicies` in document order. Put specific rules first a
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `namespaces` | `string[]` | Empty | Source workload namespaces. Empty matches every namespace. |
-| `matchHosts` | `string[]` | Empty | Destination hostnames. The control plane resolves them, refreshes results according to DNS TTL, and adds the addresses to the CIDR match. |
+| `matchHosts` | `string[]` | Empty | Destination hostnames with relatively stable IPs. The control plane adds resolved addresses to the CIDR match. The [policy DNS settings](../design/fqdn-resolution-and-cache.md) default to a 30s minimum lifetime and 10s of grace. |
 | `matchCidrs` | `string[]` | Empty | Destination CIDRs. Empty matches every destination address. |
 | `matchPorts` | `string[]` | Empty | Decimal destination ports such as `"443"`. Empty matches every port. CIDR/host and port conditions must both match when both are set. |
 | `policy` | Enum | `PASSTHROUGH` | `PASSTHROUGH` connects directly and `GATEWAY` forwards to `gateway`. Legacy `DENY` is not supported by native Sandbox routing; migrate rejection rules to TrafficPolicy. |
