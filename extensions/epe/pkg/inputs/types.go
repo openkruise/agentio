@@ -45,6 +45,7 @@ func (p Workload) Label(key string) string {
 
 // Request exposes the matched HTTP request to templates and CEL.
 type Request struct {
+	gateway httpreq.Gateway
 	Host    string
 	Port    int32
 	Path    string
@@ -58,6 +59,7 @@ type Request struct {
 // and CEL. Each header is exposed as its last value, keyed by lowercase name.
 func RequestFrom(r httpreq.HTTPRequest) Request {
 	return Request{
+		gateway: r.Gateway,
 		Host:    r.Host,
 		Port:    r.Port,
 		Path:    r.Path,

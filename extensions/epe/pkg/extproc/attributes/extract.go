@@ -128,6 +128,14 @@ func Extract(
 	}
 
 	req := parseHTTPRequest(ctx, ExtractHeaders(headers))
+	fields := getExtProcStruct(attrs).GetFields()
+	req.Gateway = httpreq.Gateway{
+		Name:      fields[model.AttributeGatewayName].GetStringValue(),
+		Namespace: fields[model.AttributeGatewayNamespace].GetStringValue(),
+		IP:        fields[model.AttributeGatewayIP].GetStringValue(),
+		NodeName:  fields[model.AttributeGatewayNodeName].GetStringValue(),
+		ClusterID: fields[model.AttributeGatewayClusterID].GetStringValue(),
+	}
 	isConnect := strings.EqualFold(req.Method, "CONNECT")
 
 	// For ordinary requests, prefer the real TCP destination port observed by

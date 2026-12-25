@@ -1548,6 +1548,11 @@
                         "requestAttributes": [
                           "request.id",
                           "filter_state['agentio.sandbox.id']",
+                          "xds.node.metadata['POD_NAME']",
+                          "xds.node.metadata['POD_NAMESPACE']",
+                          "xds.node.metadata['INSTANCE_IP']",
+                          "xds.node.metadata['NODE_NAME']",
+                          "xds.node.metadata['CLUSTER_ID']",
                           "filter_state['agentio.workload.name']",
                           "filter_state['agentio.workload.namespace']",
                           "filter_state['agentio.workload.uid']",
@@ -1979,6 +1984,11 @@
                         "requestAttributes": [
                           "request.id",
                           "filter_state['agentio.sandbox.id']",
+                          "xds.node.metadata['POD_NAME']",
+                          "xds.node.metadata['POD_NAMESPACE']",
+                          "xds.node.metadata['INSTANCE_IP']",
+                          "xds.node.metadata['NODE_NAME']",
+                          "xds.node.metadata['CLUSTER_ID']",
                           "filter_state['agentio.workload.name']",
                           "filter_state['agentio.workload.namespace']",
                           "filter_state['agentio.workload.uid']",

@@ -670,8 +670,16 @@ func (b *resourceBuilder) extProcFilter(
 		statPrefix = name
 	}
 	attributes := append([]string(nil), provider.GetRequest().GetAttributes()...)
-	if name == "envoy.filters.http.ext_proc" && !slices.Contains(attributes, model.AttributeSandboxID) {
-		attributes = append(attributes, model.AttributeSandboxID)
+	if name == model.ExtProcAttributesKey {
+		for _, attribute := range []string{
+			model.AttributeSandboxID,
+			model.AttributeGatewayName, model.AttributeGatewayNamespace, model.AttributeGatewayIP,
+			model.AttributeGatewayNodeName, model.AttributeGatewayClusterID,
+		} {
+			if !slices.Contains(attributes, attribute) {
+				attributes = append(attributes, attribute)
+			}
+		}
 	}
 	for _, attribute := range []string{
 		model.AttributeWorkloadName, model.AttributeWorkloadNamespace, model.AttributeWorkloadUID,
