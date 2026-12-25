@@ -122,6 +122,7 @@ jobs:
           go run ./tools/agentio-chart-sync verify \
             --bundle "$bundle"
 
+          cp -R "$GITHUB_WORKSPACE/openkruise-charts/$SANDBOX_MANAGER_CHART" "$RUNNER_TEMP/manager-before"
           go run ./tools/agentio-chart-sync apply \
             --bundle "$bundle" \
             --manager-chart "$GITHUB_WORKSPACE/openkruise-charts/$SANDBOX_MANAGER_CHART" \
@@ -216,6 +217,17 @@ jobs:
           ' "$traffic_proxy_json" >/dev/null
 
           git diff --check
+
+      - name: Test sandbox-manager upgrade on kind
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          go install sigs.k8s.io/kind@v0.27.0
+          export KUBECONFIG="$RUNNER_TEMP/upgrade.kubeconfig"
+          kind create cluster --name agentio-chart-upgrade --wait 90s
+          trap 'kind delete cluster --name agentio-chart-upgrade' EXIT
+          bash agentio/tools/agentio-chart-sync/upgrade-test.sh \
+            "$RUNNER_TEMP/manager-before" "openkruise-charts/$SANDBOX_MANAGER_CHART" "$VERSION"
 
       - name: Publish sync branch and pull request
         working-directory: openkruise-charts

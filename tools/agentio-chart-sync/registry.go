@@ -151,6 +151,28 @@ func adaptIntegrationNamespace(target string, agentio *yamlv3.Node, controller b
 	}
 	setIntegrationGatewayModes(agentio)
 	templates := filepath.Join(target, "templates", "agentio")
+	if yamlMappingValue(yamlMappingValue(agentio, "egressGateway"), "enabled") != nil {
+		// The embedded 0.2.0 Deployment selector is immutable. Reject old
+		// mode values before the default gateway can silently enable routing.
+		path := filepath.Join(templates, "_helpers.tpl")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		const selector = `{{- define "agentio.gateway.selectorLabels" -}}`
+		const validate = `{{- define "agentio.validate" -}}`
+		helpers := strings.NewReplacer(
+			selector, selector+`
+networking.agents.kruise.io/sandbox-egress: "true"`,
+			validate, validate+`
+{{- if hasKey .Values.agentio.egressGateway "mode" -}}
+{{- fail "agentio.egressGateway.mode was removed. Use agentio.egressGateway.enabled and manage Gateway API objects separately." -}}
+{{- end -}}`,
+		).Replace(string(data))
+		if err := os.WriteFile(path, []byte(helpers), 0o644); err != nil {
+			return err
+		}
+	}
 	if err := addIntegrationEgressDefault(templates); err != nil {
 		return err
 	}

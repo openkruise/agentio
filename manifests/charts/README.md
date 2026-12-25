@@ -314,7 +314,7 @@ The chart maps these values to `AGENTIO_LOG_LEVEL` and `AGENTIO_LOG_FORMAT`. Sta
 
 ## Upgrades and profile changes
 
-Static gateway selectors now use only `gateway.networking.k8s.io/gateway-name`; the obsolete `networking.agents.kruise.io/sandbox-egress` label is no longer emitted. When upgrading an existing static gateway whose Deployment selector includes that label, recreate the gateway Deployment during a maintenance window because Kubernetes does not allow changing its selector. This also applies to the sandbox-manager integration and interrupts gateway traffic while the replacement starts.
+Standalone static gateway selectors now use only `gateway.networking.k8s.io/gateway-name`. When upgrading a standalone gateway whose Deployment selector includes `networking.agents.kruise.io/sandbox-egress`, recreate the Deployment during a maintenance window because Kubernetes does not allow changing its selector. This interrupts gateway traffic while the replacement starts. For sandbox-manager, the [OpenKruise sync tool](OPENKRUISE.md#upgrade-from-the-embedded-020-chart) retains the previous selector for in-place upgrades.
 
 To keep an existing ambient installation in ambient mode when upgrading, set `profile: ambient` in your release values. The chart now defaults to `sidecar`.
 
