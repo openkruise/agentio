@@ -291,6 +291,39 @@ tcpRules:
 
 The first rule allows either database address on port 5432 and any registry address in the subnet on port 443 or 8443. For example, `[2001:db8::10]:5432` and `192.0.2.65:8443` are allowed. The empty match clause in the last rule covers all IPv4 and IPv6 destinations on every port, so `[2001:db8::10]:443` and `192.0.2.65:5432` are denied. Keep this catch-all last.
 
+### Match Services, Pods and DNS addresses
+
+Each `tcpRules[].match[]` entry in a `SecurityProfile` or `GlobalSecurityProfile` can combine four address lists. The destination must match an address from any of the lists and a port in the same entry. Omitting all address conditions matches any address.
+
+- `cidrs` matches IP addresses and networks.
+- `fqdns` matches IPs from [cached DNS answers](../design/fqdn-resolution-and-cache.md) for exact names. Other names sharing an IP can match too. Use application rules for HTTP domain or TLS SNI matching.
+- `services` includes each Service's primary ClusterIP and EndpointSlice IP addresses. The namespace defaults to the profile namespace or, for a global profile, the root namespace. Use `name: "*"` for all Services in that namespace. Ports match the checked destination directly, without Service port translation.
+- `workloads` selects Pod IPs by namespace and labels.
+
+Install the updated CRDs and upgrade agentiod before using dynamic destinations. For HTTP enforcement, set `epe.securityProfileSource: xds` first. The Kubernetes profile source and Sandbox annotations support only `cidrs` and `ports` in TCP matches.
+
+```yaml
+tcpRules:
+- name: allow-databases
+  match:
+  - cidrs: ["192.0.2.10"]
+    services:
+    - name: database
+    workloads:
+    - namespace: data
+      selector:
+        app: postgres
+    ports: [5432]
+  - fqdns: [db.example.com]
+    ports: [443]
+  action: Allow
+- name: deny-rest
+  match: [{}]
+  action: Deny
+```
+
+If the Service and Pod selectors return no addresses, the first entry still allows `192.0.2.10:5432`. If DNS has no valid answer, the second entry matches nothing and evaluation continues to `deny-rest`. Unresolved destinations contribute no addresses for both Allow and Deny rules. Keep the final Deny when migrating an allowlist because the complete SecurityProfile chain defaults to allow.
+
 ### Check the destination after an HTTP header change
 
 For this example, keep the selector from the first manifest and use the following `rules` and `tcpRules` under `spec`.

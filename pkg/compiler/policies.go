@@ -41,7 +41,7 @@ type policyCollections struct {
 	policyBindings krt.Collection[policy.Bindings]
 }
 
-// newTrafficPolicyInputs shares peer-resolution indexes across Sandbox and shared-policy compilation.
+// newTrafficPolicyInputs shares peer-resolution indexes across TrafficPolicies and SecurityProfiles.
 func newTrafficPolicyInputs(inputs Inputs) policy.TrafficPolicyInputs {
 	podsByNamespace := krt.NewIndex(inputs.Pods, "trafficPolicyPodsByNamespace",
 		func(pod *corev1.Pod) []string { return []string{pod.Namespace} })
@@ -101,7 +101,7 @@ func newPolicyCollections(
 
 	securityProfiles := krt.NewCollection(inputs.SecurityProfiles,
 		func(ctx krt.HandlerContext, profile model.SecurityProfile) *policy.CompiledSecurityProfile {
-			compiled, err := policy.CompileSecurityProfile(profile)
+			compiled, err := policy.CompileSecurityProfile(ctx, profile, trafficPolicyInputs)
 			if err != nil {
 				failures.recordIf("SecurityProfile", profile.ResourceName(), err, func() bool {
 					current := inputs.SecurityProfiles.GetKey(profile.ResourceName())

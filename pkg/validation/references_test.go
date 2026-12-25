@@ -26,6 +26,29 @@ import (
 	"github.com/openkruise/agentio/pkg/model"
 )
 
+func TestSecurityProfileServiceExistence(t *testing.T) {
+	stop := krt.WithStop(t.Context().Done())
+	services := krt.NewMutableCollection[*corev1.Service](nil, nil, stop)
+	checker := ReferenceChecker{
+		sources:        ReferenceSources{Services: services.AsCollection(), RootNamespace: "root"},
+		servicesSynced: krt.NewStatic(new(true), true, stop).AsCollection(),
+	}
+	src := model.SecurityProfile{Global: true}
+	src.Spec.TCPRules = []agents.TCPRule{{Match: []agents.TCPMatch{{Services: []agents.TrafficPolicyServiceRef{
+		{Name: "*"},
+		{Name: "db"},
+	}}}}}
+	issues := checker.SecurityProfile(nil, src)
+	if len(issues) != 1 || issues[0].Field != "spec.tcpRules[0].match[0].services[1].name" ||
+		issues[0].Reason != "ServiceNotFound" {
+		t.Fatalf("missing Service warning: %v", issues)
+	}
+	services.UpdateObject(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "root", Name: "db"}})
+	if issues := checker.SecurityProfile(nil, src); len(issues) > 0 {
+		t.Fatalf("global service reference: %v", issues)
+	}
+}
+
 func TestTrafficPolicyServiceExistence(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stop := t.Context().Done()
