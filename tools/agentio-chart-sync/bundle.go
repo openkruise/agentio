@@ -248,10 +248,9 @@ type sandboxControllerSourceValues struct {
 		} `json:"ca"`
 		Injector struct {
 			Ztunnel struct {
-				Image               string `json:"image"`
-				ImageName           string `json:"imageName"`
-				EnableFirewallRules bool   `json:"enableFirewallRules"`
-				FirewallBackend     string `json:"firewallBackend"`
+				Image           string `json:"image"`
+				ImageName       string `json:"imageName"`
+				FirewallBackend string `json:"firewallBackend"`
 			} `json:"ztunnel"`
 			ProxyInit struct {
 				NativeNftables    bool   `json:"nativeNftables"`
@@ -418,7 +417,7 @@ func generatedSandboxControllerValuesBlock(content []byte) ([]byte, error) {
 				"xdsAddress":              "",
 				"clusterDomain":           values.Global.ClusterDomain,
 				"tokenAudience":           values.Agentiod.TokenAudience,
-				"enableFirewallRules":     values.Agentiod.Injector.Ztunnel.EnableFirewallRules,
+				"enableFirewallRules":     false,
 				"firewallBackend":         values.Agentiod.Injector.Ztunnel.FirewallBackend,
 				"caAddress":               "",
 				"caCertConfigMap":         values.Agentiod.CA.TrustBundleConfigMapName,

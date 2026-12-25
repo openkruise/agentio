@@ -187,7 +187,6 @@ func TestControllerUsesMasterBootstrapOverrides(t *testing.T) {
 	proxyInit["nativeNftables"] = true
 	proxyInit["natOutputPriority"] = "-101"
 	proxyInit["rejectNonTCP"] = true
-	injector["ztunnel"].(map[string]any)["enableFirewallRules"] = false
 	injector["ztunnel"].(map[string]any)["firewallBackend"] = "nftables"
 	encoded, err := yaml.Marshal(values)
 	if err != nil {

@@ -93,6 +93,11 @@ across the two releases: they are separate Helm releases, so a manager upgrade
 cannot update the controller's values. Recreate existing Sandbox Pods to pick up
 changed injection settings.
 
+The controller defaults `agentio.trafficProxy.enableFirewallRules` to `false`.
+The traffic-proxy sidecar runs as UID 1337 without `NET_ADMIN`. Set this value
+to `true` for UDP and ICMP firewall enforcement. This runs the sidecar as root
+with `NET_ADMIN`.
+
 | sandbox-manager value | sandbox-controller value |
 | --- | --- |
 | `agentio.sandbox.enabled` | `agentio.sandbox.enabled` |
