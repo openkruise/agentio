@@ -96,7 +96,8 @@ fn construct(args: Args, read_env: impl Fn(&str) -> Result<Option<String>>) -> R
             .context("invalid TOKIO_WORKER_THREADS: expected a positive integer")?,
         None => std::thread::available_parallelism()
             .context("determine available worker threads")?
-            .get(),
+            .get()
+            .min(8),
     };
     if worker_threads == 0 {
         bail!("TOKIO_WORKER_THREADS must be positive");
@@ -171,7 +172,6 @@ mod tests {
             ("POD_NAME", "gateway"),
             ("POD_NAMESPACE", "agentio"),
             ("POD_IP", "10.0.0.1"),
-            ("TOKIO_WORKER_THREADS", "2"),
         ]);
         environment.extend(overrides.iter().copied());
         construct(args, |name| {
@@ -189,8 +189,15 @@ mod tests {
         assert_eq!(config.gateway, Gateway::AgentioEgress);
         assert_eq!(config.cache.idle_ttl, Duration::from_secs(600));
         assert_eq!(config.cache.max_entries, 0);
-        assert_eq!(config.worker_threads, 2);
         assert_eq!(config.grpc_address.to_string(), "127.0.0.1:9002");
+    }
+
+    #[test]
+    fn caps_default_workers_but_honors_explicit_counts() {
+        let available = std::thread::available_parallelism().unwrap().get();
+        assert_eq!(config(&[], &[]).unwrap().worker_threads, available.min(8));
+        let explicit = config(&[], &[("TOKIO_WORKER_THREADS", "16")]).unwrap();
+        assert_eq!(explicit.worker_threads, 16);
     }
 
     #[test]

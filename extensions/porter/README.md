@@ -171,7 +171,9 @@ cargo clippy --locked --manifest-path extensions/porter/Cargo.toml --all-targets
 docker build -f extensions/porter/docker/Dockerfile -t agentio-porter:dev .
 ```
 
-`TOKIO_WORKER_THREADS`, when set, selects the worker count; otherwise Porter uses the available parallelism. ext_proc binds to localhost:9002, gRPC health to :9003, metrics to :9004. `AGENTIO_LOG_LEVEL` and `AGENTIO_LOG_FORMAT` configure text/JSON tracing. ADS trust roots and the projected token are reread when opening a new connection. The TLS server must present a leaf certificate; using a CA certificate as a server leaf is rejected.
+Porter defaults to the available parallelism capped at 8 workers. Set `TOKIO_WORKER_THREADS` to override this count, including values above 8. ext_proc binds to localhost:9002, gRPC health to :9003, metrics to :9004. `AGENTIO_LOG_LEVEL` and `AGENTIO_LOG_FORMAT` configure text/JSON tracing. ADS trust roots and the projected token are reread when opening a new connection. The TLS server must present a leaf certificate; using a CA certificate as a server leaf is rejected.
+
+Linux binaries use jemalloc. The Porter image sets `_RJEM_MALLOC_CONF=narenas:4,dirty_decay_ms:1000,muzzy_decay_ms:1000,background_thread:true` to reclaim unused memory after ADS cache resets. Override this variable in the container to tune reclamation. Other platforms use the system allocator. Size the container memory limit for the active cache and peak request load.
 
 The Dockerfile builds for its target platform with the Rust image's toolchain. Multi-platform builds require the normal Docker buildx target-platform builder/emulation; there is no cross-linker configured by this crate.
 
@@ -195,7 +197,7 @@ Extension type URLs use `agentio.extensions` without a version suffix. Agentiod,
 
 The corpus covers 27 wire contract cases, including non-Kubernetes identity, certificate wrappers, malformed claims, IP/principal fallback, host-network rejection, Sandbox binding, empty policy and ignored claimed metadata. Unit tests cover generations, cancellation, incremental aliases, atomic rejection, expiration, pinned eviction, reconnect and bounded pending ACKs. Real TLS ADS tests verify the wire handshake, token authentication/reload, not-found, expiry-driven unsubscribe, responses above 4 MiB, and unknown-type NACKs followed by normal ACKs without reconnecting or dropping cached resources. A delayed reconnect handshake verifies that failed RPCs preserve the grace cache, initial requests contain only pending demands, and successful establishment clears historical values. Paused-clock tests cover the fixed 5-second deadline, cleanup without traffic, terminal deletion, and CONNECT dependency revalidation without extending its 4-second budget. The ADS receive limit matches Go xdsclient (2 GiB minus one byte), since a large batch of pending demands can return in one response.
 
-Metrics are served at `:9004/metrics` (`--metrics-port`). CONNECT duration measures handler completion, excluding response transmission, first-message wait and tunnel lifetime. Use external-client latency for implementation comparisons. Linux binaries use jemalloc with its default settings; other platforms use the system allocator. Cached policies retain typed rules and expand them into dynamic metadata only when producing a response.
+Metrics are served at `:9004/metrics` (`--metrics-port`). CONNECT duration measures handler completion, excluding response transmission, first-message wait and tunnel lifetime. Use external-client latency for implementation comparisons. Cached policies retain typed rules and expand them into dynamic metadata only when producing a response.
 
 | Metric | Labels | Meaning |
 | --- | --- | --- |
