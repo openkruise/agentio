@@ -610,7 +610,8 @@ func TestSandboxControllerPrivateCgroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	values := readTestFile(t, target, "values.yaml")
-	writeTestFile(t, target, "values.yaml", strings.Replace(values, "privateCgroup: false", "privateCgroup: true", 1))
+	values = strings.Replace(values, "privateCgroup: false", "privateCgroup: true", 1)
+	writeTestFile(t, target, "values.yaml", strings.Replace(values, "enableFirewallRules: true", "enableFirewallRules: false", 1))
 	cm := renderSandboxInjectionConfig(t, target)
 	var spec corev1.PodSpec
 	if err := json.Unmarshal([]byte(cm.Data["traffic-proxy"]), &spec); err != nil {
@@ -624,7 +625,7 @@ func TestSandboxControllerPrivateCgroup(t *testing.T) {
 		!slices.Equal(proxy.Command, []string{"/usr/local/bin/sidecar-entrypoint.sh"}) ||
 		proxy.Args[0] != "proxy-init" || slices.Contains(proxy.Args, "-u") ||
 		envValue(proxy.Env, "AGENTIO_REDIRECT_DNS") != "true" ||
-		envValue(proxy.Env, "ENABLE_FIREWALL_RULES") != "true" {
+		envValue(proxy.Env, "ENABLE_FIREWALL_RULES") != "false" {
 		t.Fatalf("unexpected traffic proxy: %+v", proxy)
 	}
 }

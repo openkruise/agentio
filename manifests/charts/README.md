@@ -101,29 +101,15 @@ In this chart, `sidecar` means the existing Agentio per-Pod ztunnel injection pa
 
 ### Private cgroup v2 sidecars
 
-For runtimes that give each container its own cgroup v2 namespace, enable
-`agentiod.injector.ztunnel.privateCgroup=true` and set
-`agentiod.injector.nativeSidecars=true`. The exported OpenKruise controller
-uses `agentio.trafficProxy.privateCgroup=true`. The option defaults to false.
-Recreate workload Pods after changing it. Use an image with both the new
-entrypoint and the matching firewall implementation.
+Set `agentiod.injector.nativeSidecars=true`, `agentiod.injector.ztunnel.privateCgroup=true`
+and `agentiod.injector.ztunnel.enableFirewallRules=false`. For OpenKruise use
+`agentio.trafficProxy.privateCgroup=true` and `agentio.trafficProxy.enableFirewallRules=false`.
+Recreate Pods with the combined image. The sidecar runs proxy-init and drops
+privileges before starting ztunnel. Set `agentiod.injector.proxyInit.rejectNonTCP=true`
+to reject non-DNS UDP without the firewall.
 
-The native sidecar runs proxy-init before ztunnel on every start. Both use
-`AGENTIO_EXCLUDE_OUTBOUND_CGROUPS=path:/`. Only the proxy's subtree is
-exempt from interception and the dedicated firewall. DNS capture is enabled
-in the standalone combined template. The OpenKruise template follows its
-`dnsCapture` setting. The startup probe waits for ztunnel readiness, including
-the first successful firewall installation when enabled. On restart the old
-firewall stays in the Pod network namespace until the replacement applies
-its rules. With firewall management disabled the entrypoint switches to
-UID 1337 and drops network administration privileges before executing ztunnel.
-
-Use REDIRECT mode without CNI capture. Keep the proxy cgroup private for
-the whole Pod lifetime, including after restarts. Do not grant application
-containers access to it or NET_ADMIN in the Pod network namespace. A read-only
-cgroup mount is sufficient. A shared Pod cgroup root is unsafe even if it has
-no children when the sidecar starts. Check the [kernel requirements and packet
-test](../../pkg/proxyinit/README.md#experimental-sidecar-cgroup-root) before rollout.
+Use REDIRECT without CNI capture. The runtime must keep the [proxy cgroup](../../pkg/proxyinit/README.md#experimental-sidecar-cgroup-root)
+private for the Pod lifetime. Never share it or NET_ADMIN with application containers.
 
 ## Separate policy control plane
 

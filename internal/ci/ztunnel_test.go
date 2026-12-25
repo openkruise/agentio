@@ -120,7 +120,7 @@ func TestZtunnelPresubmitCachesOnlyTheExactSourceBinary(t *testing.T) {
 		t.Fatal("binary cache must be enabled explicitly by the caller")
 	}
 	settings := mapValue(t, cache, "with")
-	for _, input := range []string{"runner.os", "matrix.arch", "steps.source.outputs.repository", "steps.source.outputs.sha", "hashFiles('.github/workflows/agentio-ztunnel.yml')", "hashFiles('docker/ztunnel-private-cgroup.patch')"} {
+	for _, input := range []string{"runner.os", "matrix.arch", "steps.source.outputs.repository", "steps.source.outputs.sha", "hashFiles('.github/workflows/agentio-ztunnel.yml')"} {
 		if !strings.Contains(stringValue(t, settings, "key"), input) {
 			t.Errorf("binary cache key is missing build input %s", input)
 		}

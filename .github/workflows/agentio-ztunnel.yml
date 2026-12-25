@@ -64,7 +64,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ztunnel-context/${{ matrix.arch }}/ztunnel
-          key: agentio-ztunnel-${{ runner.os }}-${{ matrix.arch }}-${{ steps.source.outputs.repository }}-${{ steps.source.outputs.sha }}-${{ hashFiles('.github/workflows/agentio-ztunnel.yml') }}-${{ hashFiles('docker/ztunnel-private-cgroup.patch') }}
+          key: agentio-ztunnel-${{ runner.os }}-${{ matrix.arch }}-${{ steps.source.outputs.repository }}-${{ steps.source.outputs.sha }}-${{ hashFiles('.github/workflows/agentio-ztunnel.yml') }}
       - name: Checkout pinned ztunnel
         if: steps.binary-cache.outputs.cache-hit != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,8 +81,6 @@ jobs:
           FIPS_DIRECTORY: ${{ matrix.arch == 'arm64' && 'linux_arm64' || 'linux_x86_64' }}
           VERSION: ${{ steps.source.outputs.sha }}
         run: |
-          # Remove this patch once agentio.deps pins the upstream firewall change.
-          git apply ../docker/ztunnel-private-cgroup.patch
           sudo apt-get update
           sudo apt-get install -y protobuf-compiler libprotobuf-dev
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update

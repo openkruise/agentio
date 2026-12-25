@@ -9,6 +9,9 @@
   "initContainers": [
     {
       {{- if .Values.agentio.trafficProxy.privateCgroup }}
+      {{- if .Values.agentio.trafficProxy.enableFirewallRules }}
+      {{- fail "privateCgroup requires agentio.trafficProxy.enableFirewallRules=false" }}
+      {{- end }}
       "command": ["/usr/local/bin/sidecar-entrypoint.sh"],
       "startupProbe": {
         "httpGet": {"path": "/healthz/ready", "port": 15021},
@@ -225,7 +228,7 @@
         "capabilities": {
           {{- if or .Values.agentio.trafficProxy.privateCgroup .Values.agentio.trafficProxy.enableFirewallRules }}
           "add": [
-            "NET_ADMIN"{{ if not .Values.agentio.trafficProxy.enableFirewallRules }}, "SETUID"{{ end }}
+            "NET_ADMIN"{{ if .Values.agentio.trafficProxy.privateCgroup }}, "SETUID"{{ end }}
           ],
           {{- end }}
           "drop": [

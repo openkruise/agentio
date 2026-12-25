@@ -230,7 +230,7 @@ spec:
 {{- if or $combined .Values.global.proxyZtunnel.enableFirewallRules }}
         add:
         - NET_ADMIN
-{{- if not .Values.global.proxyZtunnel.enableFirewallRules }}
+{{- if $combined }}
         - SETUID
 {{- end }}
 {{- end }}
