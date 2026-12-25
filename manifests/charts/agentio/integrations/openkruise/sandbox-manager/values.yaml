@@ -1,10 +1,6 @@
 # BEGIN GENERATED AGENTIO VALUES - DO NOT EDIT
 agentio:
   enabled: false
-  sandbox:
-    # Enable Kruise Sandbox discovery and the sidecar Sandbox Manager together.
-    # Requires the Kruise Sandbox CRD; not supported with profile=ambient.
-    enabled: true
   global:
     hub: docker.io/openkruise
     tag: latest
@@ -27,8 +23,6 @@ agentio:
     # Existing Secret with a password key. Leave empty to generate and retain one.
     passwordSecret: ""
   agentiod:
-    nameOverride: agentiod
-    fullnameOverride: ""
     replicaCount: 1
     # Optional agentiod instances dedicated to gateway, Porter and managed EPE.
     # Creates a separate <agentiod-name>-policy Deployment and Service.
@@ -38,7 +32,7 @@ agentio:
     # the injector, client trust distributor or gateway deployment controller.
     policyPool:
       # Switches gateway/Porter/EPE default ADS and CA endpoints to the policy Service.
-      # The original agentiod Deployment/Service and ztunnel addresses stay unchanged.
+      # The original agentiod Deployment, Service and proxy addresses stay unchanged.
       # No automatic fallback to agentiod; migrate clients back before disabling.
       enabled: false
       # Independent of agentiod.replicaCount and the original Deployment's HPA.
@@ -106,11 +100,7 @@ agentio:
     meshInternalTrafficPolicy: PEER_AWARE
     enableSNITrafficPolicy: false
     ca:
-      secretName: agentio-ca-secret
-      configMapName: ""
-      leaseName: agentiod-ca-leader
       trustBundleConfigMapName: agentio-ca-root-cert
-      trustBundleLeaseName: agentiod-trust-bundle-leader
     mitm:
       secretName: agentio-mitm-ca
       secretNamespace: ""
@@ -120,22 +110,18 @@ agentio:
       # Client-reachable HTTP origin for signed CRLs advertised in new certificates.
       crlOrigin: ""
     config:
-      name: agentio-config
-      primaryName: agentio-config-primary
       # Shared AgentioConfig fields, including EPE's extensionProviders and defaultProviders.
       values: {}
-      sourcesName: agentio-config-sources
       sources: ""
     # Watch Gateway and GatewayClass. Automatically enabled by gatewayDeployer.
     gatewayAPI:
       enabled: false
     gatewayDeployer:
-      leaseName: agentiod-gateway-deployer-leader
       # Gateway objects and per-Gateway deployment patches are user-managed.
       enabled: false
     networkPolicy:
       enabled: false
-    # Sandbox mode is managed by sandbox.enabled, not env overrides.
+    # The chart manages Sandbox mode. Do not override it through env.
     env: {}
   egressGateway:
     # Only controls the Helm-managed Deployment; common defaults below also apply to Gateway API.
@@ -155,14 +141,11 @@ agentio:
       resources:
         requests: {cpu: 50m, memory: 64Mi}
         limits: {memory: 256Mi}
-    nameOverride: agentio-egress
-    fullnameOverride: ""
     image:
       repository: ""
       name: agentio-gateway
       tag: ""
       digest: ""
-    tokenAudience: agentio-ca
     replicaCount: 2
     serviceAccount:
       create: true
@@ -214,8 +197,6 @@ agentio:
     # system watches the EPE namespace; cluster watches all namespaces and grants global Secret list/watch.
     secretWatchScope: system
     mode: managed
-    nameOverride: agentio-epe
-    fullnameOverride: ""
     image:
       repository: ""
       name: agentio-epe
