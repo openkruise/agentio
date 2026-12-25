@@ -318,6 +318,8 @@ When gateways need separate identities, set `tls.gatewayClientCertificateSecretR
 
 Agentiod watches the referenced objects and sends updates through SDS to the matching Envoy gateways. New handshakes use the updated material. If the selected client Secret or CA bundle is missing or invalid, the processor becomes unavailable on the affected gateway and `failureModeAllow` controls request handling. Configure these references in the central AgentioConfig, including for gateways created through the Gateway API.
 
+For a Go processor that shares the gateway's workload CA, follow the [automatic certificate renewal and mTLS example](../development/additional-ext-proc-server.md#workload-mtls-with-automatic-certificate-renewal) to request a ServiceAccount certificate from Agentiod and verify the gateway's SPIFFE ID.
+
 ### Authenticate the Envoy gateway with a bearer token
 
 The [Go processor example](../development/additional-ext-proc-server.md) shows how to verify the token, read the Sandbox ID and inspect HTTP request and response headers.

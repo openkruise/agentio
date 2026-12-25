@@ -47,7 +47,6 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/audit"
 	"github.com/openkruise/agentio/extensions/epe/pkg/audit/accesslog"
 	"github.com/openkruise/agentio/extensions/epe/pkg/audit/sinks/webhook"
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs/certsource"
 	"github.com/openkruise/agentio/extensions/epe/pkg/extensionprovider"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/egressauthz"
 	_ "github.com/openkruise/agentio/extensions/epe/pkg/filters/httpcallout" // Register environment settings.
@@ -69,6 +68,7 @@ import (
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/kube"
 	"github.com/openkruise/agentio/pkg/kube/kclient"
+	"github.com/openkruise/agentio/pkg/security/certs"
 )
 
 var (
@@ -263,7 +263,7 @@ func run() error {
 		CertPath:                *tlsCertPath,
 		KeyPath:                 *tlsKeyPath,
 		CAPath:                  *tlsCAPath,
-		Workload: certsource.WorkloadOptions{
+		Workload: certs.WorkloadOptions{
 			Address:   *caAddress,
 			TokenPath: *caTokenPath,
 			RootPath:  *caRootPath,

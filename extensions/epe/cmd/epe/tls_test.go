@@ -21,9 +21,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs"
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs/certsource"
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs/certstest"
+	"github.com/openkruise/agentio/pkg/security/certs"
+	"github.com/openkruise/agentio/pkg/security/certs/certstest"
 )
 
 // writeSelfSignedPEM writes a throwaway self-signed cert/key (and the cert
@@ -183,7 +182,7 @@ func TestBuildExtProcTLS(t *testing.T) {
 					CertPath:                tc.certPath,
 					KeyPath:                 tc.keyPath,
 					CAPath:                  tc.caPath,
-					Workload: certsource.WorkloadOptions{
+					Workload: certs.WorkloadOptions{
 						Address:   "agentiod.agentio-system.svc:15012",
 						TokenPath: filepath.Join(t.TempDir(), "token"),
 						RootPath:  caPath,

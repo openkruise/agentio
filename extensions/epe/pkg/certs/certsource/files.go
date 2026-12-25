@@ -19,8 +19,9 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/openkruise/agentio/pkg/security/certs"
 
 	"istio.io/istio/pkg/filewatcher"
 )

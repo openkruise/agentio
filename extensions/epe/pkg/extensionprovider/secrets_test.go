@@ -31,9 +31,9 @@ import (
 	ktesting "k8s.io/client-go/testing"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs/certstest"
 	"github.com/openkruise/agentio/extensions/epe/pkg/testing/testsupport"
 	"github.com/openkruise/agentio/pkg/kube"
+	"github.com/openkruise/agentio/pkg/security/certs/certstest"
 )
 
 func TestWatchWithoutSecretReferences(t *testing.T) {

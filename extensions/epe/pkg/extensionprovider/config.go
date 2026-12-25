@@ -22,8 +22,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs"
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpclient"
+	"github.com/openkruise/agentio/pkg/security/certs"
 )
 
 // Validate checks structure only; dependency availability is a runtime failure.

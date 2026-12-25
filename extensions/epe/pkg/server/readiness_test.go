@@ -31,7 +31,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs"
+	"github.com/openkruise/agentio/pkg/security/certs"
 )
 
 func TestServingReadinessOnExistingConnection(t *testing.T) {

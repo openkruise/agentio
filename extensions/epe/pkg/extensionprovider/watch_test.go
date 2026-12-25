@@ -32,7 +32,6 @@ import (
 	ktesting "k8s.io/client-go/testing"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
-	"github.com/openkruise/agentio/extensions/epe/pkg/certs/certstest"
 	"github.com/openkruise/agentio/extensions/epe/pkg/credential/credentialtest"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/tokentransform"
 	"github.com/openkruise/agentio/extensions/epe/pkg/testing/testsupport"
@@ -40,6 +39,7 @@ import (
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/kube"
 	"github.com/openkruise/agentio/pkg/kube/kclient"
+	"github.com/openkruise/agentio/pkg/security/certs/certstest"
 )
 
 // watch mirrors main.go: build the collection, register the registry, run the

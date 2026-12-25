@@ -329,7 +329,7 @@ Managed mode derives the expected EPE identity from the configured trust domain,
 | --- | --- |
 | `--tls-source` | `none` (default), `ca`, or `file`. CA and file settings cannot be mixed. |
 | `--ca-address` | CA `host:port`; defaults to `agentiod.agentio-system.svc:15012`. Helm uses `certificateSource.ca.address`, defaulting to the chart's `agentiod` address. |
-| `--tls-spiffe-id` | Required expected ServiceAccount SPIFFE identity in CA mode. `agentiod` derives the actual identity from the authenticated token. |
+| `--tls-spiffe-id` | Optional expected ServiceAccount SPIFFE ID in CA mode. The chart sets it so EPE checks each certificate against the expected identity. Agentiod derives the identity from the authenticated token. |
 | `--tls-trusted-gateway-spiffe-ids` | Comma-separated list of trusted gateway SPIFFE IDs. Required for `--tls-source=ca` and for file mode with `--tls-ca-path`. Invalid IDs and use without mTLS fail startup. Changing the list requires restarting EPE. |
 | `--ca-token-path`, `--ca-root-path` | Projected token and trust bundle paths. Defaults: `/var/run/secrets/tokens/agentio-token` and `/var/run/secrets/agentio/root-cert.pem`. |
 | `--tls-cert-lifetime` | Requested lifetime, default `24h`, capped by `agentiod`. Renewal follows the returned certificate's actual expiry. |

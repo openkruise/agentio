@@ -14,11 +14,7 @@
 
 // Package certstest builds throwaway certificate material for tests.
 //
-// These are regular (non _test.go) declarations on purpose: pkg/certs,
-// pkg/certs/certsource, pkg/credential and pkg/wiring all need them, and
-// _test.go symbols are not visible across packages. Keeping one generator here
-// also keeps one set of certificate-template decisions, so a future tightening
-// in crypto/x509 has a single place to be fixed rather than four.
+// The shared certificate package and EPE tests use the same certificate templates.
 package certstest
 
 import (
