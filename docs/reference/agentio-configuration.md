@@ -188,7 +188,7 @@ trustedEPEIdentities:
   - spiffe://cluster.local/ns/custom-system/sa/custom-ext-proc
 ```
 
-The trust domain must match the client's verified workload principal. `agentiod` validates a Pod-bound ServiceAccount token using the configured Kubernetes workload authenticator (`local` by default) and checks its active Pod binding before matching the workload principal exactly against this list. The client must also present the EPE node type. Node metadata cannot declare a trusted identity, and wildcards are not supported. Authorized EPE clients can discover Workloads and TrafficPolicies, not gateway configuration or secrets.
+The trust domain must match the client's verified workload principal. `agentiod` validates a Pod-bound ServiceAccount token using the configured Kubernetes workload authenticator (`local` by default) and checks its active Pod binding before matching the workload principal exactly against this list. The client must also present the EPE node type. Node metadata cannot declare a trusted identity, and wildcards are not supported. Authorized EPE clients can discover Workloads, SecurityProfiles, Sandboxes, and TrafficPolicies. Gateway configuration and secrets remain inaccessible.
 
 Helm adds the managed EPE's identity using `global.trustDomain`, the release namespace, and `epe.serviceAccount.name`. For external EPE deployments, configure `agentiod.config.values.trustedEPEIdentities` explicitly. A supplied list replaces the generated list, so include every EPE identity that should retain access. Set `trustedEPEIdentities: []` to disable access.
 

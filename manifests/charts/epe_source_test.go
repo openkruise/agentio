@@ -20,16 +20,30 @@ import (
 )
 
 func TestEPEProfileSource(t *testing.T) {
-	for _, source := range []string{"kubernetes", "xds"} {
-		args := []string{"--set", "epe.mode=managed"}
-		if source == "xds" {
-			args = append(args, "--set", "epe.securityProfileSource=xds")
-		}
-		output := renderAgentio(t, args...)
-		if !strings.Contains(output, "--security-profile-source="+source) ||
-			!strings.Contains(output, "--profile-deletion-grace-period=60s") {
-			t.Fatalf("%s source or legacy grace flag missing", source)
-		}
+	for _, tc := range []struct {
+		values       string
+		source       string
+		sandboxWatch bool
+	}{
+		{"sandbox.enabled=true", "xds", false},
+		{"epe.securityProfileSource=xds", "xds", false},
+		{"epe.securityProfileSource=kubernetes", "kubernetes", false},
+		{"epe.securityProfileSource=kubernetes,sandbox.enabled=true", "kubernetes", true},
+	} {
+		t.Run(tc.values, func(t *testing.T) {
+			output := renderAgentio(t, "--set", "epe.mode=managed,"+tc.values,
+				"--show-only", "templates/epe/deployment.yaml", "--show-only", "templates/epe/rbac.yaml")
+			requireContains(t, output, "--security-profile-source="+tc.source, "--profile-deletion-grace-period=60s",
+				`resources: ["configmaps"]`)
+			for _, resource := range []string{"securityprofiles", "globalsecurityprofiles", "customresourcedefinitions"} {
+				if strings.Contains(output, `"`+resource+`"`) != (tc.source == "kubernetes") {
+					t.Errorf("unexpected EPE access to %s for %s", resource, tc.source)
+				}
+			}
+			if strings.Contains(output, `resources: ["sandboxes"]`) != tc.sandboxWatch {
+				t.Errorf("EPE Sandbox watch permission should be %t", tc.sandboxWatch)
+			}
+		})
 	}
 	if _, err := helmTemplate(
 		t,

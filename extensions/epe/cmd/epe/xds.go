@@ -33,8 +33,8 @@ import (
 var (
 	securityProfileSource = flag.String(
 		"security-profile-source",
-		"kubernetes",
-		"SecurityProfile and Sandbox policy source: kubernetes (informer cache) or xds (control plane)",
+		"xds",
+		"SecurityProfile and Sandbox policy source: xds (control plane) or kubernetes (informer cache)",
 	)
 	xdsCacheIdleTTL = flag.Duration(
 		"xds-cache-idle-ttl",
