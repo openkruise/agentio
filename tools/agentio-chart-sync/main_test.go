@@ -443,7 +443,7 @@ func TestExportOmitsAmbientAndSidecarInjectionFromSandboxManager(t *testing.T) {
 			t.Errorf("generated agentiod template retained sidecar injector setting %q", unwanted)
 		}
 	}
-	if !strings.Contains(agentiod, "name: AGENTIO_ENABLE_SIDECAR_INJECTOR\n              value: {{ false | quote }}") {
+	if !strings.Contains(agentiod, `(list "AGENTIO_ENABLE_SIDECAR_INJECTOR" false)`) {
 		t.Fatalf("generated agentiod template does not disable its injector:\n%s", agentiod)
 	}
 	clusterRole := readTestFile(t, target, "templates/agentio/agentiod/rbac.yaml")

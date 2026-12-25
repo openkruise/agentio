@@ -89,74 +89,38 @@ spec:
             {{- toYaml .Values.agentio.agentiod.containerSecurityContext | nindent 12 }}
           env:
             {{- $cpuBudget := coalesce (dig "limits" "cpu" "" .Values.agentio.agentiod.resources) (dig "requests" "cpu" "" .Values.agentio.agentiod.resources) }}
-            {{- if and $cpuBudget (not (hasKey .Values.agentio.agentiod.env "AGENTIO_XDS_CPU_BUDGET")) }}
-            - name: AGENTIO_XDS_CPU_BUDGET
-              value: {{ $cpuBudget | quote }}
-            {{- end }}
-            - name: AGENTIO_SANDBOX_MODE
-              value: {{ .Values.agentio.sandbox.enabled | quote }}
-            - name: AGENTIO_LOG_LEVEL
-              value: {{ .Values.agentio.agentiod.logging.level | quote }}
-            - name: AGENTIO_LOG_FORMAT
-              value: {{ .Values.agentio.agentiod.logging.format | quote }}
-            - name: AGENTIO_KEEPALIVE_MAX_SERVER_CONNECTION_AGE
-              value: {{ .Values.agentio.agentiod.keepalive.maxServerConnectionAge | quote }}
-            - name: AGENTIO_SERVICE_NAME
-              value: {{ include "agentio.agentiod.fullname" . | quote }}
-            - name: AGENTIO_TOKEN_AUDIENCE
-              value: {{ .Values.agentio.agentiod.tokenAudience | quote }}
-            - name: AGENTIO_KUBERNETES_WORKLOAD_AUTH_MODE
-              value: {{ .Values.agentio.agentiod.kubernetesWorkloadAuthMode | quote }}
-            - name: AGENTIO_CONFIGMAP_NAME
-              value: {{ .Values.agentio.agentiod.config.name | quote }}
-            - name: AGENTIO_PRIMARY_CONFIGMAP_NAME
-              value: {{ .Values.agentio.agentiod.config.primaryName | quote }}
-            - name: AGENTIO_ENABLE_DEBUG_ON_HTTP
-              value: {{ .Values.agentio.agentiod.enableDebugOnHTTP | quote }}
-            - name: AGENTIO_CA_SECRET_NAME
-              value: {{ .Values.agentio.agentiod.ca.secretName | quote }}
-            - name: AGENTIO_CA_CONFIGMAP_NAME
-              value: {{ include "agentio.agentiod.caConfigMapName" . | quote }}
-            - name: AGENTIO_CA_LEASE_NAME
-              value: {{ .Values.agentio.agentiod.ca.leaseName | quote }}
-            - name: AGENTIO_TRUST_BUNDLE_CONFIGMAP_NAME
-              value: {{ .Values.agentio.agentiod.ca.trustBundleConfigMapName | quote }}
-            - name: AGENTIO_TRUST_BUNDLE_LEASE_NAME
-              value: {{ .Values.agentio.agentiod.ca.trustBundleLeaseName | quote }}
-            - name: AGENTIO_MITM_CA_SECRET_NAME
-              value: {{ .Values.agentio.agentiod.mitm.secretName | quote }}
-            - name: AGENTIO_MITM_CA_SECRET_NAMESPACE
-              value: {{ .Values.agentio.agentiod.mitm.secretNamespace | quote }}
-            - name: AGENTIO_MITM_SIGN_MODE
-              value: {{ .Values.agentio.agentiod.mitm.signMode | quote }}
-            {{- if .Values.agentio.agentiod.mitm.subCAEnabled }}
-            - name: AGENTIO_MITM_SUB_CA_ENABLED
-              value: "true"
-            {{- end }}
-            {{- with .Values.agentio.agentiod.mitm.crlOrigin }}
-            - name: AGENTIO_MITM_CRL_ORIGIN
-              value: {{ . | quote }}
-            {{- end }}
-            - name: AGENTIO_MESH_INTERNAL_TRAFFIC_POLICY
-              value: {{ .Values.agentio.agentiod.meshInternalTrafficPolicy | quote }}
-            - name: AGENTIO_ENABLE_SNI_TRAFFIC_POLICY
-              value: {{ .Values.agentio.agentiod.enableSNITrafficPolicy | quote }}
-            - name: AGENTIO_ENABLE_CLIENT_TRUST_DISTRIBUTOR
-              value: {{ false | quote }}
-            - name: AGENTIO_ENABLE_SIDECAR_INJECTOR
-              value: {{ false | quote }}
-            - name: AGENTIO_VALIDATION_WEBHOOK_CONFIG_NAME
-              value: {{ printf "%s-validator-%s" (include "agentio.agentiod.fullname" .) (include "agentio.namespace" .) | quote }}
-            - name: AGENTIO_ENABLE_GATEWAY_API
-              value: {{ (or .Values.agentio.agentiod.gatewayAPI.enabled .Values.agentio.agentiod.gatewayDeployer.enabled) | quote }}
-            - name: AGENTIO_ENABLE_GATEWAY_DEPLOYER
-              value: {{ (and (ne (.Values.agentio.agentiod.controlPlanePool | default "proxy") "policy") .Values.agentio.agentiod.gatewayDeployer.enabled) | quote }}
-            - name: AGENTIO_GATEWAY_LEASE_NAME
-              value: {{ .Values.agentio.agentiod.gatewayDeployer.leaseName | quote }}
-            {{- range $name, $value := .Values.agentio.agentiod.env }}
-            - name: {{ $name }}
-              value: {{ $value | quote }}
-            {{- end }}
+            {{- $defaults := list
+              (list "AGENTIO_XDS_CPU_BUDGET" $cpuBudget)
+              (list "AGENTIO_SANDBOX_MODE" .Values.agentio.sandbox.enabled)
+              (list "AGENTIO_LOG_LEVEL" .Values.agentio.agentiod.logging.level)
+              (list "AGENTIO_LOG_FORMAT" .Values.agentio.agentiod.logging.format)
+              (list "AGENTIO_KEEPALIVE_MAX_SERVER_CONNECTION_AGE" .Values.agentio.agentiod.keepalive.maxServerConnectionAge)
+              (list "AGENTIO_SERVICE_NAME" (include "agentio.agentiod.fullname" .))
+              (list "AGENTIO_TOKEN_AUDIENCE" .Values.agentio.agentiod.tokenAudience)
+              (list "AGENTIO_KUBERNETES_WORKLOAD_AUTH_MODE" .Values.agentio.agentiod.kubernetesWorkloadAuthMode)
+              (list "AGENTIO_CONFIGMAP_NAME" .Values.agentio.agentiod.config.name)
+              (list "AGENTIO_PRIMARY_CONFIGMAP_NAME" .Values.agentio.agentiod.config.primaryName)
+              (list "AGENTIO_ENABLE_DEBUG_ON_HTTP" .Values.agentio.agentiod.enableDebugOnHTTP)
+              (list "AGENTIO_CA_SECRET_NAME" .Values.agentio.agentiod.ca.secretName)
+              (list "AGENTIO_CA_CONFIGMAP_NAME" (include "agentio.agentiod.caConfigMapName" .))
+              (list "AGENTIO_CA_LEASE_NAME" .Values.agentio.agentiod.ca.leaseName)
+              (list "AGENTIO_TRUST_BUNDLE_CONFIGMAP_NAME" .Values.agentio.agentiod.ca.trustBundleConfigMapName)
+              (list "AGENTIO_TRUST_BUNDLE_LEASE_NAME" .Values.agentio.agentiod.ca.trustBundleLeaseName)
+              (list "AGENTIO_MITM_CA_SECRET_NAME" .Values.agentio.agentiod.mitm.secretName)
+              (list "AGENTIO_MITM_CA_SECRET_NAMESPACE" .Values.agentio.agentiod.mitm.secretNamespace)
+              (list "AGENTIO_MITM_SIGN_MODE" .Values.agentio.agentiod.mitm.signMode)
+              (list "AGENTIO_MITM_SUB_CA_ENABLED" (ternary "true" nil (.Values.agentio.agentiod.mitm.subCAEnabled)))
+              (list "AGENTIO_MITM_CRL_ORIGIN" (.Values.agentio.agentiod.mitm.crlOrigin | default nil))
+              (list "AGENTIO_MESH_INTERNAL_TRAFFIC_POLICY" .Values.agentio.agentiod.meshInternalTrafficPolicy)
+              (list "AGENTIO_ENABLE_SNI_TRAFFIC_POLICY" .Values.agentio.agentiod.enableSNITrafficPolicy)
+              (list "AGENTIO_ENABLE_CLIENT_TRUST_DISTRIBUTOR" false)
+              (list "AGENTIO_ENABLE_SIDECAR_INJECTOR" false)
+              (list "AGENTIO_VALIDATION_WEBHOOK_CONFIG_NAME" (printf "%s-validator-%s" (include "agentio.agentiod.fullname" .) (include "agentio.namespace" .)))
+              (list "AGENTIO_ENABLE_GATEWAY_API" (or .Values.agentio.agentiod.gatewayAPI.enabled .Values.agentio.agentiod.gatewayDeployer.enabled))
+              (list "AGENTIO_ENABLE_GATEWAY_DEPLOYER" (and (ne (.Values.agentio.agentiod.controlPlanePool | default "proxy") "policy") .Values.agentio.agentiod.gatewayDeployer.enabled))
+              (list "AGENTIO_GATEWAY_LEASE_NAME" .Values.agentio.agentiod.gatewayDeployer.leaseName)
+            }}
+            {{- include "agentio.env" (dict "defaults" $defaults "overrides" .Values.agentio.agentiod.env) | trim | nindent 12 }}
           resources:
             {{- toYaml .Values.agentio.agentiod.resources | nindent 12 }}
       {{- with .Values.agentio.agentiod.nodeSelector }}

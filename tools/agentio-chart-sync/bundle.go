@@ -805,7 +805,7 @@ func prepareSandboxManagerTemplate(rel string, content []byte) ([]byte, error) {
 		}
 		content = append([]byte("{{- define \"agentiod.deployment\" -}}\n"), content[start:]...)
 		for _, name := range []string{"AGENTIO_TRUSTED_NODE_ACCOUNTS", "AGENTIO_INJECTOR_CONFIGMAP_NAME", "AGENTIO_INJECTION_WEBHOOK_CONFIG_NAME", "AGENTIO_NATIVE_SIDECARS"} {
-			content = regexp.MustCompile(`(?m)^            - name: `+name+`\n              value: [^\n]*\n`).ReplaceAll(content, nil)
+			content = regexp.MustCompile(`(?m)^[ \t]*\(list "`+name+`" [^\n]*\n`).ReplaceAll(content, nil)
 		}
 		content = bytes.ReplaceAll(content, []byte("$clientTrustEnabled"), []byte("false"))
 	case "agentiod/policy.yaml":
@@ -815,7 +815,7 @@ func prepareSandboxManagerTemplate(rel string, content []byte) ([]byte, error) {
 			[]byte(`dict "Values" (dict "agentio" $values)`),
 		)
 	case "_helpers.tpl":
-		for _, prefix := range []string{"agentio-cni.", "ztunnel.", "agentiod.webhookName", "agentiod.componentImage", "agentio.sidecarEnabled"} {
+		for _, prefix := range []string{"agentio-cni.", "ztunnel.", "agentiod.webhookName", "agentiod.componentImage"} {
 			for {
 				pattern := regexp.MustCompile(`\{\{- define "` + regexp.QuoteMeta(prefix) + `[^"\n]*"[^\n]*`)
 				loc := pattern.FindIndex(content)

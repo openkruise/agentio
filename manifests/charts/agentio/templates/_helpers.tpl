@@ -2,16 +2,28 @@
 {{- printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" -}}
 {{- end -}}
 
-{{- define "agentio.sidecarEnabled" -}}
-{{- eq .Values.profile "sidecar" -}}
-{{- end -}}
-
-{{- define "agentio.gatewayDeployerEnabled" -}}
-{{- .Values.agentiod.gatewayDeployer.enabled -}}
-{{- end -}}
-
-{{- define "agentio.epeEnabled" -}}
-{{- ne .Values.epe.mode "disabled" -}}
+{{/* Replace defaults in place so later $(VAR) references see the overridden value. */}}
+{{- define "agentio.env" -}}
+{{- $extra := deepCopy .overrides -}}
+{{- range .defaults }}
+{{- $name := first . }}
+{{- $value := last . }}
+{{- if hasKey $extra $name }}
+- name: {{ $name }}
+  value: {{ get $extra $name | quote }}
+{{- $_ := unset $extra $name }}
+{{- else if kindIs "map" $value }}
+- name: {{ $name }}
+  valueFrom: {fieldRef: {fieldPath: {{ $value.fieldPath }}}}
+{{- else if ne $value nil }}
+- name: {{ $name }}
+  value: {{ $value | quote }}
+{{- end }}
+{{- end }}
+{{- range $name, $value := $extra }}
+- name: {{ $name }}
+  value: {{ $value | quote }}
+{{- end }}
 {{- end -}}
 
 {{- define "agentio.epeService" -}}
@@ -183,10 +195,6 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 
 {{- define "agentiod.caConfigMapName" -}}
 {{- default .Values.global.caCertConfigMap .Values.agentiod.ca.configMapName -}}
-{{- end -}}
-
-{{- define "agentiod.caAddress" -}}
-{{- printf "%s.%s.svc.%s:15012" (include "agentiod.fullname" .) .Release.Namespace .Values.global.clusterDomain -}}
 {{- end -}}
 
 {{- define "agentio-cni.name" -}}{{ default "agentio-cni" .Values.cni.nameOverride | trunc 63 | trimSuffix "-" }}{{- end -}}
