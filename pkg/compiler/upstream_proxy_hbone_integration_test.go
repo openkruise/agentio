@@ -73,24 +73,32 @@ func TestHostnameConnectServerFirst(t *testing.T) {
 	port := uint32(origin.Addr().(*net.TCPAddr).Port)
 	directory := t.TempDir()
 	porterPort, _, _ := nativeLivePorter(t, projector, directory, &securityv1.SecurityProfile{
-		Name: "profile", Namespace: "ns", Uid: "profile", TcpPolicy: &securityv1.TCPPolicy{},
+		Name:      "profile",
+		Namespace: "ns",
+		Uid:       "profile",
+		TcpPolicy: &securityv1.TCPPolicy{},
 	})
 	ca := nativeCertificate(t, "a.test")
 	resources, err := networking.Build(networking.Inputs{
 		Gateway: model.Gateway{
-			Namespace: "ns", Name: "egress",
+			Namespace: "ns",
+			Name:      "egress",
 			Config: &configv1.EgressGateway{
 				TcpPassthrough: []*configv1.TcpPassthroughMatch{{
-					Cidrs: []string{"0.0.0.0/0"}, Ports: []uint32{port},
+					Cidrs: []string{"0.0.0.0/0"},
+					Ports: []uint32{port},
 				}},
 				ConnectRateLimit: &configv1.LocalRateLimitSettings{
 					Descriptors: []*configv1.RateLimitDescriptor{{
 						Entries: []*configv1.RateLimitEntry{{
-							Key: "port", Value: "origin",
-							Cel: fmt.Sprintf(`filter_state["envoy.filters.listener.original_dst.local_ip"].port == %d ? "origin" : "other"`, port),
+							Key:   "port",
+							Value: "origin",
+							Cel:   fmt.Sprintf(`filter_state["envoy.filters.listener.original_dst.local_ip"].port == %d ? "origin" : "other"`, port),
 						}},
 						TokenBucket: &configv1.TokenBucket{
-							MaxTokens: 2, TokensPerFill: 2, FillInterval: durationpb.New(time.Minute),
+							MaxTokens:     2,
+							TokensPerFill: 2,
+							FillInterval:  durationpb.New(time.Minute),
 						},
 					}},
 				},
@@ -105,8 +113,10 @@ func TestHostnameConnectServerFirst(t *testing.T) {
 	edge := nativeHBONECertificates(t)
 	address := nativeEnvoyFixture(t, binary, directory, resources, ca, porterPort, edge)
 	config := &tls.Config{
-		RootCAs: edge.roots, Certificates: []tls.Certificate{edge.client},
-		ServerName: "gateway.test", NextProtos: []string{"h2"},
+		RootCAs:      edge.roots,
+		Certificates: []tls.Certificate{edge.client},
+		ServerName:   "gateway.test",
+		NextProtos:   []string{"h2"},
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -125,8 +135,11 @@ func TestHostnameConnectServerFirst(t *testing.T) {
 		rd, wr := io.Pipe()
 		t.Cleanup(func() { discardTestErr(wr.Close()) })
 		resp, err := client.RoundTrip((&http.Request{
-			Method: http.MethodConnect, URL: &url.URL{Scheme: "https", Host: target},
-			Host: target, Body: rd, ContentLength: -1,
+			Method:        http.MethodConnect,
+			URL:           &url.URL{Scheme: "https", Host: target},
+			Host:          target,
+			Body:          rd,
+			ContentLength: -1,
 		}).WithContext(ctx))
 		if err != nil {
 			t.Fatal(err)
