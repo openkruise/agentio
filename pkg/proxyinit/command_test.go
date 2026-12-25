@@ -265,9 +265,12 @@ func TestDryRunMatchesUpstreamBackends(t *testing.T) {
 
 func TestCgroupProxyOwners(t *testing.T) {
 	for _, tc := range []struct {
-		name, uid, gid string
-		args           []string
-		envUID, envGID string
+		name   string
+		uid    string
+		gid    string
+		args   []string
+		envUID string
+		envGID string
 	}{
 		{name: "include only", args: []string{"--include-outbound-cgroups", "classid:1"}},
 		{name: "exclude only", args: []string{"--exclude-outbound-cgroups", "path:system"}},
