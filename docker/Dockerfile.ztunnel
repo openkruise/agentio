@@ -21,5 +21,6 @@ WORKDIR /
 ARG TARGETARCH
 ARG ZTUNNEL_VERSION
 COPY --chmod=0755 ${TARGETARCH}/ztunnel /usr/local/bin/ztunnel
+COPY --chmod=0755 ${TARGETARCH}/proxy-init ${TARGETARCH}/sidecar-entrypoint.sh /usr/local/bin/
 ENV ISTIO_META_ISTIO_VERSION=${ZTUNNEL_VERSION}
 ENTRYPOINT ["/usr/local/bin/ztunnel"]

@@ -37,7 +37,11 @@ func (cfg *NftablesConfigurator) applyCgroupFilter(filter config.CgroupFilter, r
 			var args []string
 			if s != nil {
 				if s.Path != "" {
-					args = []string{fmt.Sprintf("socket cgroupv2 level %d %q", strings.Count(s.Path, "/")+1, s.Path)}
+					level := strings.Count(s.Path, "/") + 1
+					if s.Path == "/" {
+						level = 0
+					}
+					args = []string{fmt.Sprintf("socket cgroupv2 level %d %q", level, s.Path)}
 				} else {
 					args = []string{fmt.Sprintf("meta cgroup %d", s.ClassID)}
 				}

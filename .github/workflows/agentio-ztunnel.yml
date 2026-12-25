@@ -92,6 +92,15 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
         run: install -D -m 0755 ztunnel-src/out/rust/release/ztunnel "ztunnel-context/${ARCH}/ztunnel"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Stage sidecar network initializer
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -ldflags="-s -w" -o "ztunnel-context/$ARCH/proxy-init" ./cmd/proxy-init
+          install -m 0755 docker/sidecar-entrypoint.sh "ztunnel-context/$ARCH/"
       - name: Verify native binary and runtime
         env:
           ARCH: ${{ matrix.arch }}
@@ -109,6 +118,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ztunnel-${{ matrix.arch }}
-          path: ztunnel-context/${{ matrix.arch }}/ztunnel
+          path: ztunnel-context/${{ matrix.arch }}/
           if-no-files-found: error
           retention-days: 1

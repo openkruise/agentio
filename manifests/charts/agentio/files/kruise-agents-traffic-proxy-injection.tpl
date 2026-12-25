@@ -8,14 +8,27 @@
   },
   "initContainers": [
     {
+      {{- if .Values.agentio.trafficProxy.privateCgroup }}
+      {{- if .Values.agentio.trafficProxy.enableFirewallRules }}
+      {{- fail "privateCgroup requires agentio.trafficProxy.enableFirewallRules=false" }}
+      {{- end }}
+      "command": ["/usr/local/bin/sidecar-entrypoint.sh"],
+      "startupProbe": {
+        "httpGet": {"path": "/healthz/ready", "port": 15021},
+        "periodSeconds": 1,
+        "failureThreshold": 120
+      },
+      {{- end }}
       "args": [
         "proxy-init",
         "-p",
         "15001",
         "-z",
         "15006",
+        {{- if not .Values.agentio.trafficProxy.privateCgroup }}
         "-u",
         "1337",
+        {{- end }}
         "-m",
         "REDIRECT",
         "-i",
@@ -45,6 +58,7 @@
         { "name": "AGENTIO_NATIVE_NFTABLES", "value": {{ .Values.agentio.trafficProxy.nativeNftables | toString | quote }} },
         { "name": "AGENTIO_NATIVE_NFTABLES_OUTPUT_PRIORITY", "value": {{ .Values.agentio.trafficProxy.natOutputPriority | quote }} },
         { "name": "AGENTIO_REJECT_NON_TCP", "value": {{ .Values.agentio.trafficProxy.rejectNonTCP | toString | quote }} }
+      {{- if not .Values.agentio.trafficProxy.privateCgroup }}
       ],
       "image": {{ .Values.agentio.trafficProxy.initImage | quote }},
       "imagePullPolicy": {{ .Values.agentio.trafficProxy.imagePullPolicy | quote }},
@@ -73,6 +87,8 @@
         "ztunnel"
       ],
       "env": [
+      {{- else }},
+      {{- end }}
         {
           "name": "ENABLE_SANDBOX_MANAGER",
           "value": {{ .Values.agentio.sandbox.enabled | toString | quote }}
@@ -210,9 +226,9 @@
       "securityContext": {
         "allowPrivilegeEscalation": false,
         "capabilities": {
-          {{- if .Values.agentio.trafficProxy.enableFirewallRules }}
+          {{- if or .Values.agentio.trafficProxy.privateCgroup .Values.agentio.trafficProxy.enableFirewallRules }}
           "add": [
-            "NET_ADMIN"
+            "NET_ADMIN"{{ if .Values.agentio.trafficProxy.privateCgroup }}, "SETUID"{{ end }}
           ],
           {{- end }}
           "drop": [
@@ -222,8 +238,8 @@
         "privileged": false,
         "readOnlyRootFilesystem": true,
         "runAsGroup": 1337,
-        "runAsNonRoot": {{ not .Values.agentio.trafficProxy.enableFirewallRules }},
-        "runAsUser": {{ if .Values.agentio.trafficProxy.enableFirewallRules }}0{{ else }}1337{{ end }}
+        "runAsNonRoot": {{ not (or .Values.agentio.trafficProxy.privateCgroup .Values.agentio.trafficProxy.enableFirewallRules) }},
+        "runAsUser": {{ if or .Values.agentio.trafficProxy.privateCgroup .Values.agentio.trafficProxy.enableFirewallRules }}0{{ else }}1337{{ end }}
       },
       "volumeMounts": [
         {
