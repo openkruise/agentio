@@ -181,6 +181,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- default (printf "%s-sidecar-injector-%s" (include "agentiod.fullname" .) .Release.Namespace) .Values.agentiod.injector.webhookName -}}
 {{- end -}}
 
+{{- define "agentiod.configName" -}}
+{{- default "agentio-config" .Values.agentiod.config.name -}}
+{{- end -}}
+
+{{- define "agentiod.primaryConfigName" -}}
+{{- default "agentio-config-primary" .Values.agentiod.config.primaryName -}}
+{{- end -}}
+
 {{- define "agentiod.caConfigMapName" -}}
 {{- default .Values.global.caCertConfigMap .Values.agentiod.ca.configMapName -}}
 {{- end -}}

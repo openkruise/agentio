@@ -721,8 +721,7 @@ func prepareSandboxManagerValues(content []byte) ([]byte, error) {
 	}
 	root := document.Content[0]
 	setIntegrationGatewayModes(root)
-	setIntegrationSandboxEnabled(root)
-	removeYAMLMappingKeys(root, "profile", "cni", "ztunnel")
+	removeYAMLMappingKeys(root, "profile", "sandbox", "cni", "ztunnel")
 	removeYAMLMappingKeys(yamlMappingValue(root, "egressGateway"), "agentgateway")
 	if global := yamlMappingValue(root, "global"); global != nil {
 		global.Content = append(global.Content,
@@ -730,8 +729,7 @@ func prepareSandboxManagerValues(content []byte) ([]byte, error) {
 			&yamlv3.Node{Kind: yamlv3.ScalarNode, Value: "createNamespace"}, &yamlv3.Node{Kind: yamlv3.ScalarNode, Tag: "!!bool", Value: "true"})
 	}
 	if agentiod := yamlMappingValue(root, "agentiod"); agentiod != nil {
-		removeYAMLMappingKeys(agentiod, "trustedNodeServiceAccount", "trustPackage", "clientTrustBundle")
-		removeYAMLMappingKeys(agentiod, "injector")
+		removeYAMLMappingKeys(agentiod, "trustedNodeServiceAccount", "trustPackage", "clientTrustBundle", "injector")
 	}
 
 	var out bytes.Buffer
@@ -798,6 +796,17 @@ func prepareSandboxManagerTemplate(rel string, content []byte) ([]byte, error) {
 		}
 	}
 	switch rel {
+	case "agentiod/rbac.yaml", "epe/rbac.yaml":
+		// Keep the Sandbox rules unconditionally inside their component guards.
+		const guard = `{{- if .Values.sandbox.enabled }}`
+		if start := bytes.Index(content, []byte(guard)); start >= 0 {
+			end, err := matchingDefinitionEnd(content, start)
+			if err != nil {
+				return nil, err
+			}
+			closeStart := bytes.LastIndex(content[:end], []byte("{{"))
+			content = bytes.Join([][]byte{content[:start], content[start+len(guard) : closeStart], content[end:]}, nil)
+		}
 	case "agentiod/deployment.yaml":
 		start := bytes.Index(content, []byte("apiVersion:"))
 		if start < 0 {
@@ -809,12 +818,17 @@ func prepareSandboxManagerTemplate(rel string, content []byte) ([]byte, error) {
 		}
 		content = bytes.ReplaceAll(content, []byte("$clientTrustEnabled"), []byte("false"))
 	case "agentiod/policy.yaml":
+		// Preserve parent registry and pull secrets when rendering the policy pool.
 		content = bytes.ReplaceAll(
 			content,
 			[]byte(`dict "Values" $values`),
-			[]byte(`dict "Values" (dict "agentio" $values)`),
+			[]byte(`dict "Values" (set (omit (get . "Values") "agentio") "agentio" $values)`),
 		)
+		content = bytes.ReplaceAll(content, []byte(`{{- $_ := set $values "profile" "ambient" }}`), nil)
 	case "_helpers.tpl":
+		removeBlock(`{{- if and (eq .Values.profile "ambient") .Values.sandbox.enabled -}}`)
+		removeBlock(`{{- if eq .Values.profile "ambient" }}`)
+		content = bytes.ReplaceAll(content, []byte("managed by sandbox.enabled"), []byte("managed by sandbox-manager"))
 		for _, prefix := range []string{"agentio-cni.", "ztunnel.", "agentiod.webhookName", "agentiod.componentImage", "agentio.sidecarEnabled"} {
 			for {
 				pattern := regexp.MustCompile(`\{\{- define "` + regexp.QuoteMeta(prefix) + `[^"\n]*"[^\n]*`)
@@ -829,7 +843,6 @@ func prepareSandboxManagerTemplate(rel string, content []byte) ([]byte, error) {
 			}
 		}
 	}
-	content = bytes.ReplaceAll(content, []byte(`{{- $_ := set $values "profile" "ambient" }}`), nil)
 	removeBlock(`{{- if or (eq .Values.profile "sidecar") .Values.agentiod.injector.clientTrust.enabled }}`)
 	content = bytes.ReplaceAll(
 		content,
@@ -837,16 +850,7 @@ func prepareSandboxManagerTemplate(rel string, content []byte) ([]byte, error) {
 			`(or (eq .Values.profile "sidecar") .Values.agentiod.injector.clientTrust.enabled))`),
 		[]byte("false"),
 	)
-	removeBlock(`{{- if eq .Values.profile "sidecar" }}`)
-	removeBlock(`{{- if eq .Values.profile "ambient" }}`)
-	content = bytes.ReplaceAll(
-		content,
-		[]byte(`or (eq .Values.profile "sidecar") .Values.agentiod.gatewayDeployer.enabled`),
-		[]byte(`.Values.agentiod.gatewayDeployer.enabled`),
-	)
-	content = bytes.ReplaceAll(content, []byte(`(eq .Values.profile "sidecar")`), []byte("false"))
-	content = bytes.ReplaceAll(content, []byte(`eq .Values.profile "sidecar"`), []byte("false"))
-	content = bytes.ReplaceAll(content, []byte(`eq .Values.profile "ambient"`), []byte("false"))
+	content = bytes.ReplaceAll(content, []byte(".Values.sandbox.enabled"), []byte("true"))
 	if err != nil {
 		return nil, err
 	}
@@ -1291,7 +1295,13 @@ func rewriteContextReferences(action []byte) []byte {
 			i += len(namespace)
 			continue
 		}
-		if strings.HasPrefix(string(action[i:]), token) && valueTokenBoundary(action, i, len(token)) {
+		const secrets = ".Values.global.imagePullSecrets"
+		if bytes.HasPrefix(action[i:], []byte(secrets)) && valueTokenBoundary(action, i, len(secrets)) {
+			out.WriteString(`(.Values.agentio.global.imagePullSecrets | default (and (eq (include "agentio.namespace" .) .Release.Namespace) .Values.imagePullSecrets))`)
+			i += len(secrets)
+			continue
+		}
+		if bytes.HasPrefix(action[i:], []byte(token)) && valueTokenBoundary(action, i, len(token)) {
 			out.WriteString(token)
 			if !hasAgentioSegment(action[i+len(token):]) {
 				out.WriteString(".agentio")

@@ -416,7 +416,7 @@ func TestExportOmitsAmbientAndSidecarInjectionFromSandboxManager(t *testing.T) {
 	if !ok {
 		t.Fatalf("generated values do not contain an agentio map: %#v", values["agentio"])
 	}
-	for _, key := range []string{"profile", "cni", "ztunnel"} {
+	for _, key := range []string{"profile", "cni", "ztunnel", "sandbox"} {
 		if _, found := agentio[key]; found {
 			t.Errorf("sandbox-manager values still expose unsupported agentio.%s", key)
 		}
@@ -430,13 +430,18 @@ func TestExportOmitsAmbientAndSidecarInjectionFromSandboxManager(t *testing.T) {
 			t.Errorf("sandbox-manager values still expose unsupported agentio.global.%s", key)
 		}
 	}
-	if sandbox, ok := agentio["sandbox"].(map[string]any); !ok || sandbox["enabled"] != true {
-		t.Errorf("sandbox-manager values must default agentio.sandbox.enabled to true: %#v", agentio["sandbox"])
-	}
 
 	agentiod := readTestFile(t, target, "templates/agentio/agentiod/deployment.yaml")
 	if strings.Contains(agentiod, ".Values.agentio.ambient") || strings.Contains(agentiod, ".Values.agentio.sidecarInjector") {
 		t.Fatalf("generated agentiod template still depends on removed values:\n%s", agentiod)
+	}
+	for _, name := range []string{"_helpers.tpl", "agentiod/rbac.yaml", "epe/rbac.yaml"} {
+		content := readTestFile(t, target, "templates/agentio/"+name)
+		for _, stale := range []string{"sandbox.enabled", "profile=ambient", "if true"} {
+			if strings.Contains(content, stale) {
+				t.Errorf("%s retains %q", name, stale)
+			}
+		}
 	}
 	for _, unwanted := range []string{"AGENTIO_INJECTION_WEBHOOK_CONFIG_NAME"} {
 		if strings.Contains(agentiod, unwanted) {
@@ -451,7 +456,7 @@ func TestExportOmitsAmbientAndSidecarInjectionFromSandboxManager(t *testing.T) {
 		t.Fatal("generated Agentio ClusterRole retains sidecar injector webhook permissions")
 	}
 	generatedValues := readTestFile(t, target, "values.yaml")
-	for _, stale := range []string{"sidecar injector", "ztunnel DaemonSet", "MutatingWebhookConfiguration"} {
+	for _, stale := range []string{"sidecar injector", "ztunnel DaemonSet", "MutatingWebhookConfiguration", "profile=ambient", "sandbox.enabled"} {
 		if strings.Contains(generatedValues, stale) {
 			t.Errorf("generated sandbox-manager values retain stale capability comment %q", stale)
 		}

@@ -314,6 +314,18 @@ The chart maps these values to `AGENTIO_LOG_LEVEL` and `AGENTIO_LOG_FORMAT`. Sta
 
 ## Upgrades and profile changes
 
+The gateway inherits `agentiod.tokenAudience`. An explicit `egressGateway.tokenAudience`
+still takes precedence. If you copied a previous values file, remove that gateway
+entry to follow future changes to the Agentiod audience.
+
+Existing resource names and Lease defaults are unchanged. The following optional
+overrides remain supported even though the default values file omits them.
+
+- `nameOverride` and `fullnameOverride` under `agentiod`, `egressGateway`, and `epe`
+- `agentiod.config.name`, `agentiod.config.primaryName`, and `agentiod.config.sourcesName`
+- `agentiod.ca.secretName`, `agentiod.ca.configMapName`, `agentiod.ca.leaseName`,
+  `agentiod.ca.trustBundleLeaseName`, and `agentiod.gatewayDeployer.leaseName`
+
 Standalone static gateway selectors now use only `gateway.networking.k8s.io/gateway-name`. When upgrading a standalone gateway whose Deployment selector includes `networking.agents.kruise.io/sandbox-egress`, recreate the Deployment during a maintenance window because Kubernetes does not allow changing its selector. This interrupts gateway traffic while the replacement starts. For sandbox-manager, the [OpenKruise sync tool](OPENKRUISE.md#upgrade-from-the-embedded-020-chart) retains the previous selector for in-place upgrades.
 
 To keep an existing ambient installation in ambient mode when upgrading, set `profile: ambient` in your release values. The chart now defaults to `sidecar`.

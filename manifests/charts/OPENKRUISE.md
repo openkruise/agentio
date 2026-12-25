@@ -41,7 +41,9 @@ helm lint "$CHARTS_REPO/versions/kruise-agents-sandbox-controller/next"
 
 `apply` replaces the marked Agentio values and the manager's `templates/agentio/` and `files/agentio/` directories. In the controller, it updates only the `traffic-proxy` entry, its marked values, and an Agentio image helper; other runtime entries are preserved. Image configuration is adapted to the parent charts' registry contract, including when applying an older published bundle. Repeated application of the same bundle is idempotent. Unmarked existing `agentio` values are rejected so they can be reconciled before synchronization.
 
-Applied images use `registry`, `repository`, `tag`, and `digest` fields. Docker Hub defaults inherit the parent chart's `image.registry`; a per-image `registry` takes precedence. The manager also supports `agentio.global.registry` between those two levels. A repository that already includes a registry hostname keeps that host. Each image defaults to the bundle's fixed release version, such as `0.2.0`, with an empty `digest`. `apply` rejects bundles with a missing or moving global tag such as `latest`. Mirrors must contain these version tags. A user-supplied `digest` still takes precedence over `tag`.
+Applied images use `registry`, `repository`, `tag`, and `digest` fields. Docker Hub defaults inherit the parent chart's `image.registry`; a per-image `registry` takes precedence. The manager also supports `agentio.global.registry` between those two levels. A repository that already includes a registry hostname keeps that host. Manager images inherit the fixed release version from `agentio.global.tag` unless a component sets its own `tag`. Controller images carry their own release tags. `apply` rejects bundles with a missing or moving global tag such as `latest`. Mirrors must contain these version tags. A user-supplied `digest` still takes precedence over `tag`.
+
+Manager workloads inherit the parent chart's `imagePullSecrets` only when the Agentio namespace matches the Helm release namespace. A nonempty `agentio.global.imagePullSecrets` list takes precedence in any namespace. Create those Secrets in the Agentio namespace.
 
 ## Upgrade from the embedded 0.2.0 chart
 
@@ -69,7 +71,7 @@ agentio:
       url: https://credentials.example.com
 ```
 
-When Agentio is enabled, the Helm-managed gateway is enabled by default and EPE defaults to `managed`. Sandbox discovery (`agentio.sandbox.enabled`) also defaults to true in both integration charts, because Sandboxes are their only workload source; the standalone chart defaults it to false. A catch-all egress policy routes outbound traffic to the integrated gateway. Explicit `agentio.agentiod.config.values.egressPolicies` replace that default (including an empty list); custom gateway names, namespaces, and cluster domains are reflected in the generated Service address. Setting `agentio.egressGateway.enabled: false` suppresses the generated gateway route. Existing `agentio-config-primary` routing overrides still take precedence. The Agentio namespace defaults to `sandbox-system`, independently of the manager's Helm release namespace. The chart creates and retains that namespace unless `agentio.global.createNamespace` is false or it is already the release namespace. The four policy CRDs always render, even when `agentio.enabled` is false, and carry `helm.sh/resource-policy: keep` to preserve policies on uninstall.
+When Agentio is enabled, the Helm-managed gateway is enabled by default and EPE defaults to `managed`. A catch-all egress policy routes outbound traffic to the integrated gateway. Explicit `agentio.agentiod.config.values.egressPolicies` replace that default (including an empty list); custom gateway names, namespaces, and cluster domains are reflected in the generated Service address. Setting `agentio.egressGateway.enabled: false` suppresses the generated gateway route. Existing `agentio-config-primary` routing overrides still take precedence. The Agentio namespace defaults to `sandbox-system`, independently of the manager's Helm release namespace. The chart creates and retains that namespace unless `agentio.global.createNamespace` is false or it is already the release namespace. The four policy CRDs always render, even when `agentio.enabled` is false, and carry `helm.sh/resource-policy: keep` to preserve policies on uninstall.
 
 The manager bundle omits the standalone `profile`, CNI, node ztunnel, admission webhook, and application client-trust injection settings. Sandbox injection is owned by sandbox-controller. The manager does not provide an injector ConfigMap, injector values, or gateway injection template files. Admission injection, application client-trust injection, and the gateway deployer are disabled by default. The Kruise integration does not include agentgateway templates or settings. Keep manager deployment and routing settings in its values file under `agentio.*`; use the manager release for upgrades. The standalone tasks' `helm upgrade agentio -n agentio-system` commands target a different installation.
 
@@ -85,17 +87,15 @@ kubectl -n sandbox-system get secret sandbox-manager-admin-password -o jsonpath=
 
 Configure the sandbox-controller release separately when changing bootstrap settings in the manager:
 
-`agentio.sandbox.enabled` defaults to `true` in both bundles, because Sandboxes
-are the integration's only workload source. The manager enables Kruise Sandbox
-discovery and managed EPE's Sandbox rules; the controller enables the traffic
-proxy's Sandbox Manager and registration volume. Keep the switch consistent
-across the two releases: they are separate Helm releases, so a manager upgrade
-cannot update the controller's values. Recreate existing Sandbox Pods to pick up
-changed injection settings.
+The manager always enables Sandbox discovery when `agentio.enabled` is true.
+Remove any old manager `agentio.sandbox.enabled` overrides, including `false`,
+which the manager now ignores. The controller still defaults this switch to
+`true` to enable the traffic proxy's Sandbox Manager and registration volume.
+Upgrade the controller separately and recreate existing Sandbox Pods to pick
+up changed injection settings. The standalone chart defaults to `sandbox.enabled: false`.
 
 | sandbox-manager value | sandbox-controller value |
 | --- | --- |
-| `agentio.sandbox.enabled` | `agentio.sandbox.enabled` |
 | `agentio.global.namespace` | `agentio.trafficProxy.controlPlaneNamespace` |
 | `agentio.agentiod.fullnameOverride` | `agentio.trafficProxy.controlPlaneService` |
 | `agentio.global.clusterDomain` | `agentio.trafficProxy.clusterDomain` |

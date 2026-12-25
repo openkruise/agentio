@@ -80,9 +80,9 @@ spec:
             - -audit-webhook-insecure-skip-verify={{ .Values.epe.auditWebhook.insecureSkipVerify }}
           env:
             - name: AGENTIO_CONFIGMAP_NAME
-              value: {{ .Values.agentiod.config.name | quote }}
+              value: {{ include "agentiod.configName" . | quote }}
             - name: AGENTIO_PRIMARY_CONFIGMAP_NAME
-              value: {{ .Values.agentiod.config.primaryName | quote }}
+              value: {{ include "agentiod.primaryConfigName" . | quote }}
             - name: AGENTIO_ENABLE_SNI_TRAFFIC_POLICY
               value: {{ .Values.agentiod.enableSNITrafficPolicy | quote }}
             - name: AGENTIO_SANDBOX_MODE

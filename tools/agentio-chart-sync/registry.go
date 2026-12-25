@@ -85,6 +85,9 @@ func adaptImageRegistry(target string, controller bool, tag string) error {
 		components = []string{"trafficProxy"}
 		begin, end = controllerValuesBegin, controllerValuesEnd
 		helperDir = filepath.Join(target, "templates")
+	} else {
+		// The manager resolves empty component tags from agentio.global.tag.
+		tag = ""
 	}
 	adapted := false
 	for _, component := range components {
