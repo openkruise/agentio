@@ -49,13 +49,27 @@ Return `{"action":"continue"}` to let the exchange proceed without changes from 
 
 | Field | Type | Description | Required |
 | --- | --- | --- | --- |
-| `action` | string | `continue` applies any mutations and proceeds. `respond` returns a local response in either phase. | Yes |
-| `request` | object | Request mutations for `continue` in the request phase. | No |
-| `response` | object | Upstream response mutations for `continue` in the response phase, or a local response for `respond` in either phase. | With `respond` |
+| `action` | string | `continue` applies mutations and proceeds. `bypass` applies mutations and skips later processing as described below. `respond` returns a local response in either phase. | Yes |
+| `request` | object | Request mutations for `continue` or `bypass` in the request phase. | No |
+| `response` | object | Upstream response mutations for `continue` or `bypass` in the response phase, or a local response for `respond` in either phase. | With `respond` |
 | `reason` | string | Audit note for `respond`. Up to 256 UTF-8 bytes, excluding ASCII control characters. | No |
 | `request.headers`, `response.headers` | array of objects | Header operations. EPE applies them in the order given. | No |
 | `request.bodyBase64`, `response.bodyBase64` | string | Replacement body in standard Base64. Send an empty string to clear the body. EPE sets the new `Content-Length` when it replaces the body. | No |
-| `response.statusCode` | integer | HTTP status from 200 through 599. With `continue`, omit it to keep the upstream status. | With `respond` |
+| `response.statusCode` | integer | HTTP status from 200 through 599. With `continue` or `bypass`, omit it to keep the upstream status. | With `respond` |
+
+### Bypass timing
+
+Return `{"action":"bypass"}` or use `httpcallout.Bypass(phase).Build()` in Go. The same mutation rules apply as for `continue`. Only `respond` accepts a `reason`.
+
+| When the webhook runs | Effect of `bypass` |
+| --- | --- |
+| Request headers (request body collection disabled) | Skip the remaining actions in this rule, later rules and pending TCP checks. Earlier actions that asked for the request body still run and can deny the request. Final destination authorization still applies. |
+| Request body (request body collection enabled) | Skip later request-body callbacks. EPE has already run the request-header actions and authorized the destination. Their mutations and route selection stand, even for an empty body. |
+| Response headers or body | Apply the response changes and skip the remaining response actions. |
+
+A request bypass also limits response processing to earlier actions and the bypassing callout itself. For example, if a later rule blocks `/admin`, a header-only callout can skip that rule. With request body collection enabled, the block runs first and EPE never sends the body to the webhook.
+
+Upgrade EPE before returning `bypass` from a webhook. Older versions treat it as an invalid decision and apply the callout's `failStrategy`.
 
 ### Header operations
 
