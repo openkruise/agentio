@@ -369,6 +369,31 @@ func TestInjectPreservesLegacyProxyContainerOverride(t *testing.T) {
 	}
 }
 
+func TestPrivateCgroupSidecar(t *testing.T) {
+	webhook := newTestWebhook(t, NativeSidecarModeEnabled)
+	values := webhook.valuesConfig.Map()["global"].(map[string]any)["proxyZtunnel"].(map[string]any)
+	values["privateCgroup"] = true
+	for _, firewall := range []bool{true, false} {
+		values["enableFirewallRules"] = firewall
+		pod := injectTestPod(t, webhook, testPod())
+		if len(pod.Spec.InitContainers) != 1 {
+			t.Fatalf("unexpected init containers: %v", containerNames(pod.Spec.InitContainers))
+		}
+		proxy := pod.Spec.InitContainers[0]
+		if proxy.Name != "agentio-proxy" || proxy.StartupProbe == nil ||
+			!slices.Equal(proxy.Command, []string{"/usr/local/bin/sidecar-entrypoint.sh"}) ||
+			proxy.Args[0] != "proxy-init" || slices.Contains(proxy.Args, "-u") ||
+			slices.Contains(proxy.SecurityContext.Capabilities.Add, "SETUID") == firewall {
+			t.Fatalf("unexpected combined sidecar: %+v", proxy)
+		}
+	}
+	pod := testPod()
+	pod.Annotations = map[string]string{"sidecar.agentio.kruise.io/native-sidecar": "false"}
+	if resp, _ := admitTestPod(t, webhook, pod); resp.Allowed {
+		t.Fatal("private cgroup accepted a non-native sidecar")
+	}
+}
+
 func TestInjectNativeSidecar(t *testing.T) {
 	webhook := newTestWebhook(t, NativeSidecarModeEnabled)
 	patched := injectTestPod(t, webhook, testPod())

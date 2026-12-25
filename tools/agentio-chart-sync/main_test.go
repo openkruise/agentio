@@ -603,6 +603,32 @@ func TestSandboxManagerCreatesAndRetainsAgentioNamespace(t *testing.T) {
 	}
 }
 
+func TestSandboxControllerPrivateCgroup(t *testing.T) {
+	source := filepath.Join(repositoryAgentioChart(t), "integrations", "openkruise", "sandbox-controller")
+	target := newSandboxControllerChart(t)
+	if err := ExportSandboxController(source, target); err != nil {
+		t.Fatal(err)
+	}
+	values := readTestFile(t, target, "values.yaml")
+	writeTestFile(t, target, "values.yaml", strings.Replace(values, "privateCgroup: false", "privateCgroup: true", 1))
+	cm := renderSandboxInjectionConfig(t, target)
+	var spec corev1.PodSpec
+	if err := json.Unmarshal([]byte(cm.Data["traffic-proxy"]), &spec); err != nil {
+		t.Fatal(err)
+	}
+	if len(spec.InitContainers) != 1 {
+		t.Fatalf("expected a single combined sidecar, got %d", len(spec.InitContainers))
+	}
+	proxy := spec.InitContainers[0]
+	if proxy.Name != "traffic-proxy" || proxy.StartupProbe == nil ||
+		!slices.Equal(proxy.Command, []string{"/usr/local/bin/sidecar-entrypoint.sh"}) ||
+		proxy.Args[0] != "proxy-init" || slices.Contains(proxy.Args, "-u") ||
+		envValue(proxy.Env, "AGENTIO_REDIRECT_DNS") != "true" ||
+		envValue(proxy.Env, "ENABLE_FIREWALL_RULES") != "true" {
+		t.Fatalf("unexpected traffic proxy: %+v", proxy)
+	}
+}
+
 func TestPreparedSandboxControllerBundleCreatesConsumableTrafficProxyConfig(t *testing.T) {
 	source := filepath.Join(repositoryAgentioChart(t), "integrations", "openkruise", "sandbox-controller")
 	target := newSandboxControllerChart(t)

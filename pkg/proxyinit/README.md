@@ -204,6 +204,55 @@ Proxy-init groups the interface patterns in anonymous nftables sets. The two FIB
 
 In this mode Agentio runs NAT PREROUTING at priority `-101`, before standard destination NAT at `-100`. External connections remain subject to inbound capture while local connections can reach published ports. The configured OUTPUT priority is unchanged.
 
+## Experimental sidecar cgroup root
+
+Use `AGENTIO_EXCLUDE_OUTBOUND_CGROUPS=path:/` alone only in a private
+cgroup v2 namespace reserved for the proxy container. Run proxy-init with
+`AGENTIO_RECONCILE=true` before starting the proxy in that same cgroup.
+The iptables matcher resolves `--path /` at installation. Native nftables
+uses `socket cgroupv2 level 0 "/"` and requires namespace-relative levels.
+The [sidecar chart option](../../manifests/charts/README.md#private-cgroup-v2-sidecars)
+selects this mode explicitly. The default remains disabled.
+
+Both match the entire subtree. The installer rejects a non-root membership,
+a host hierarchy root and visible child groups. A membership of `0::/`
+alone cannot prove isolation. The runtime must keep all user processes out
+of this subtree for its entire lifetime, including future children. A shared
+root with an application descendant matched the exemption in the packet
+test before the child check was added. Never infer this mode from the
+membership string alone.
+
+For this selector, iptables leaves an OUTPUT drop rule tagged
+`agentio-sidecar-install` in place if restore fails. Retry the same installation
+to release it after success. Native nftables updates the tables in a transaction.
+Readiness alone cannot stop an existing application during a sidecar restart.
+
+### Packet test
+
+On a Linux cgroup v2 test host with Python 3, iproute2, util-linux, nftables
+and both iptables frontends, build the Linux binary and run from the repo root.
+The binary and test script must be accessible to UID 1337.
+
+```sh
+go build -o /tmp/proxy-init ./cmd/proxy-init
+for backend in nft ipt legacy; do
+  sudo unshare -mn python3 tools/sidecar-cgroup-poc.py /tmp/proxy-init "$backend" || exit 1
+done
+for backend in ipt legacy; do
+  sudo env TEST_RESTORE_FAILURE=1 unshare -mn python3 tools/sidecar-cgroup-poc.py /tmp/proxy-init "$backend" || exit 1
+done
+```
+
+The test uses an isolated IPv4 link and a read-only cgroup mount. It runs
+the real proxy-init and a socket responder in the proxy group. A sibling
+group tests UID/GID 0 and 1337 independently. TCP 8080 and TCP/UDP 53 must
+reach local listeners, UDP 8081 must be blocked, and only the two proxy
+generations may reach the peer. Peer counters check for escaped packets
+even if no response arrives. The failure test makes one iptables restore
+fail during reinstallation and checks the guard and subsequent recovery.
+All three backends passed on Linux 6.8.0-149-generic. This test does not
+exercise ztunnel's separate firewall, Kubernetes startup probes or IPv6.
+
 ## Firewall ordering and verification
 
 The pinned ztunnel firewall can install an OUTPUT filter at priority `-150`. An attached policy that rejects UDP DNS there can run before NAT at `-101`. Allow application UDP port 53 in that earlier policy. Changing NAT priority alone is insufficient: NAT lookup priorities do not necessarily move the surrounding NAT hook ahead of an independently registered filter on every supported kernel. The Linux 5.15 packet test confirms that an earlier rejecting filter still wins. OUTPUT may also carry the original interface before rerouting, so an `oif lo` exception is insufficient. Proxy-init matches the translated loopback address plus DNAT state. Check the actual ztunnel policy; proxy-init cannot override another chain's reject. The preserved ICMPv6 types also require permission in other firewalls. Guest DHCP renewal is not exempted by `AGENTIO_REJECT_NON_TCP`.

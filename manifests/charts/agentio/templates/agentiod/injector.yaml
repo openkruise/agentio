@@ -87,6 +87,7 @@ data:
         natOutputPriority: {{ .Values.agentiod.injector.proxyInit.natOutputPriority | quote }}
         rejectNonTCP: {{ .Values.agentiod.injector.proxyInit.rejectNonTCP }}
       proxyZtunnel:
+        privateCgroup: {{ .Values.agentiod.injector.ztunnel.privateCgroup }}
         image: {{ $ztunnelImage | quote }}
         sandboxMode: {{ .Values.sandbox.enabled | quote }}
         enableFirewallRules: {{ .Values.agentiod.injector.ztunnel.enableFirewallRules }}

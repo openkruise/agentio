@@ -16,6 +16,7 @@ package config
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -84,6 +85,9 @@ func (c *Config) OutboundCgroups() (CgroupFilter, error) {
 	if err != nil {
 		return CgroupFilter{}, err
 	}
+	if c.OutboundCgroupsExclude == "path:/" && len(include) == 0 {
+		return CgroupFilter{Exclude: []CgroupSelector{{Path: "/"}}}, nil
+	}
 	exclude, err := parseCgroups(c.OutboundCgroupsExclude)
 	if err != nil {
 		return CgroupFilter{}, err
@@ -92,6 +96,33 @@ func (c *Config) OutboundCgroups() (CgroupFilter, error) {
 		return CgroupFilter{}, fmt.Errorf("include and exclude outbound cgroups must use the same type")
 	}
 	return CgroupFilter{Include: include, Exclude: exclude}, nil
+}
+
+// The namespace root must be a non-host cgroup containing the installer.
+// The runtime must additionally guarantee a private namespace per container.
+func ValidateCgroupRoot() error {
+	membership, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(membership)) != "0::/" {
+		return fmt.Errorf("path:/ requires the installer at the root of a unified cgroup namespace")
+	}
+	// The real hierarchy root does not expose cgroup.type.
+	if _, err := os.Stat("/sys/fs/cgroup/cgroup.type"); err != nil {
+		return fmt.Errorf("path:/ requires a non-host cgroup v2 root: %w", err)
+	}
+	// Both backends match the entire subtree. Reject a visibly shared root.
+	entries, err := os.ReadDir("/sys/fs/cgroup")
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			return fmt.Errorf("path:/ would exempt child cgroup %q", entry.Name())
+		}
+	}
+	return nil
 }
 
 func (f CgroupFilter) Enabled() bool {

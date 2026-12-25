@@ -40,6 +40,10 @@
 {{- end }}
 {{ $nativeSidecar := ne (index .ObjectMeta.Annotations `sidecar.agentio.kruise.io/native-sidecar` | default (printf "%t" .NativeSidecars)) "false" }}
 {{- $proxyContainerName := proxyContainerName .Spec }}
+{{- $combined := .Values.global.proxyZtunnel.privateCgroup | default false }}
+{{- if and $combined (or (not $nativeSidecar) .Values.pilot.cni.enabled (ne $interception "REDIRECT")) }}
+{{- fail "privateCgroup requires a native REDIRECT sidecar without CNI" }}
+{{- end }}
 {{- $containers := list }}
 {{- range $index, $container := .Spec.Containers }}{{ if not (isProxyContainerName $container.Name) }}{{ $containers = append $containers $container.Name }}{{end}}{{- end}}
 metadata:
@@ -85,6 +89,10 @@ spec:
   {{ else -}}
   initContainers:
   {{ if ne $interception `NONE` }}
+  {{ if $combined }}
+  - name: {{ $proxyContainerName }}
+    command: ["/usr/local/bin/sidecar-entrypoint.sh"]
+  {{ else }}
   {{ if .Values.pilot.cni.enabled -}}
   - name: agentio-validation
   {{ else -}}
@@ -95,14 +103,17 @@ spec:
   {{- else }}
     image: "{{ .ProxyImage }}"
   {{- end }}
+  {{- end }}
     args:
     - proxy-init
     - "-p"
     - {{ .MeshConfig.ProxyListenPort | default "15001" | quote }}
     - "-z"
     - {{ .MeshConfig.ProxyInboundListenPort | default "15006" | quote }}
+    {{ if not $combined -}}
     - "-u"
     - {{ .ProxyUID | default "1337" | quote }}
+    {{ end -}}
     - "-m"
     - "{{ $interception }}"
     - "-i"
@@ -149,6 +160,7 @@ spec:
     {{ else if .Values.global.proxyInit.forceApplyIptables -}}
     - "--force-apply"
     {{ end -}}
+  {{ if not $combined }}
     {{with .Values.global.imagePullPolicy }}imagePullPolicy: "{{.}}"{{end}}
   {{- if .ProxyConfig.ProxyMetadata }}
     env:
@@ -184,13 +196,16 @@ spec:
     {{- end }}
   {{ end -}}
   {{ end -}}
+  {{ end -}}
 #############
 # ZTUNNEL
 #############
   {{ if not $nativeSidecar }}
   containers:
   {{ end }}
+  {{ if not $combined }}
   - name: {{ $proxyContainerName }}
+  {{ end }}
     {{ if $nativeSidecar }}restartPolicy: Always{{end}}
 {{- if contains "/" .Values.global.proxyZtunnel.image }}
     image: "{{ .Values.global.proxyZtunnel.image }}"
@@ -212,12 +227,15 @@ spec:
       capabilities:
         drop:
         - ALL
-{{- if .Values.global.proxyZtunnel.enableFirewallRules }}
+{{- if or $combined .Values.global.proxyZtunnel.enableFirewallRules }}
         add:
         - NET_ADMIN
+{{- if not .Values.global.proxyZtunnel.enableFirewallRules }}
+        - SETUID
+{{- end }}
 {{- end }}
       readOnlyRootFilesystem: true
-      runAsUser: {{ if .Values.global.proxyZtunnel.enableFirewallRules }}0{{ else }}{{ .ProxyUID | default "1337" }}{{ end }}
+      runAsUser: {{ if or $combined .Values.global.proxyZtunnel.enableFirewallRules }}0{{ else }}{{ .ProxyUID | default "1337" }}{{ end }}
       runAsGroup: {{ .ProxyGID | default "1337" }}
       runAsNonRoot: false
 {{- if .Values.global.seLinuxOptions }}
@@ -228,10 +246,25 @@ spec:
       httpGet:
         port: 15021
         path: /healthz/ready
+    {{ if $combined }}
+    startupProbe:
+      httpGet:
+        port: 15021
+        path: /healthz/ready
+      periodSeconds: 1
+      failureThreshold: 120
+    {{ else }}
     args:
     - proxy
     - ztunnel
+    {{ end }}
     env:
+    {{ if $combined }}
+    - name: AGENTIO_REDIRECT_DNS
+      value: "true"
+    - name: ISTIO_META_DNS_CAPTURE
+      value: "true"
+    {{ end }}
     - name: ENABLE_SANDBOX_MANAGER
       value: "{{ $sandboxEnabled }}"
     - name: AGENTIO_SANDBOX_MODE
