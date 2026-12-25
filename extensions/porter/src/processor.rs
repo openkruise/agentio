@@ -46,6 +46,7 @@ pub enum Gateway {
 
 struct ParsedRequest<'a> {
     resolution: ResolveRequest<'a>,
+    hostname: Option<(String, u16)>,
 }
 
 struct Headers<'a> {
@@ -87,11 +88,15 @@ fn attribute<'a>(attributes: Option<&'a Struct>, key: &str) -> &'a str {
 }
 
 fn denied() -> extproc::ProcessingResponse {
+    immediate(403, "agentio_connect_denied")
+}
+
+fn immediate(code: i32, details: &str) -> extproc::ProcessingResponse {
     extproc::ProcessingResponse {
         response: Some(Decision::ImmediateResponse(extproc::ImmediateResponse {
-            status: Some(extproc::HttpStatus { code: 403 }),
+            status: Some(extproc::HttpStatus { code }),
             body: Vec::new(),
-            details: "agentio_connect_denied".into(),
+            details: details.into(),
         })),
         dynamic_metadata: None,
     }
@@ -164,7 +169,20 @@ impl Processor {
         };
         let response = match resolver.resolve(&parsed.resolution).await {
             Ok(resolved) => match self.gateway {
-                Gateway::AgentioEgress => Ok(agentio_egress::encode(resolved)),
+                Gateway::AgentioEgress => Ok(match parsed.hostname {
+                    None => agentio_egress::encode(resolved, None),
+                    Some((host, port)) => {
+                        // Keep the DNS future out of the IP-only stream's allocation.
+                        let deadline = (started + self.timeout).into();
+                        match Box::pin(agentio_egress::lookup(host, port, deadline)).await {
+                            Ok(address) => agentio_egress::encode(resolved, Some(address)),
+                            Err(error) => {
+                                debug!(%error, "CONNECT DNS lookup failed");
+                                immediate(503, "agentio_connect_dns_failed")
+                            }
+                        }
+                    }
+                }),
                 Gateway::Agentgateway => agentgateway::encode(resolved),
             },
             Err(ResolveError::Denied) => Ok(denied()),
@@ -178,6 +196,12 @@ impl Processor {
         };
         if let Some(measurement) = &mut measurement {
             measurement.result = match &response {
+                Ok(response)
+                    if matches!(&response.response, Some(Decision::ImmediateResponse(reply))
+                        if reply.status.as_ref().is_some_and(|s| s.code == 503)) =>
+                {
+                    "error"
+                }
                 Ok(response)
                     if matches!(response.response, Some(Decision::ImmediateResponse(_))) =>
                 {
@@ -250,6 +274,22 @@ mod tests {
     #[tokio::test]
     async fn header_selection_preserves_raw_values_and_last_value_wins() {
         let cases = [
+            (
+                "hostname CONNECT",
+                vec![
+                    header(":method", "CONNECT", b""),
+                    header(":authority", "db-1.example.com:3306", b""),
+                ],
+                Some("tcp"),
+            ),
+            (
+                "malformed hostname",
+                vec![
+                    header(":method", "CONNECT", b""),
+                    header(":authority", "db..example:3306", b""),
+                ],
+                None,
+            ),
             (
                 "raw method takes priority",
                 vec![header(":method", "GET", b"CONNECT")],

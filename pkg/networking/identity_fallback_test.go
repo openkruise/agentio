@@ -113,8 +113,15 @@ func TestConnectIdentityFallbackTransfer(t *testing.T) {
 			if err := hcm.HttpFilters[index].GetTypedConfig().UnmarshalTo(restored); err != nil {
 				t.Fatal(err)
 			}
-			if len(restored.OnRequestHeaders) != 6 {
+			if len(restored.OnRequestHeaders) != 7 {
 				t.Fatalf("identity state=%v", restored)
+			}
+			address := restored.OnRequestHeaders[6]
+			if address.GetObjectKey() != "envoy.filters.listener.original_dst.local_ip" ||
+				address.GetSharedWithUpstream() != setstatecommonv3.FilterStateValue_ONCE ||
+				!address.GetSkipIfEmpty() ||
+				address.GetFormatString().GetTextFormatSource().GetInlineString() != "%DYNAMIC_METADATA(agentio:resolved_address)%" {
+				t.Fatalf("restore only Porter-resolved addresses before rate limiting: %v", address)
 			}
 			for i, field := range []struct {
 				key      string

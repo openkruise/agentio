@@ -68,8 +68,16 @@ and port set merge their domains; intervening rules retain their precedence.
 It does not subscribe to or evaluate TrafficPolicy; `ENABLE_TRAFFIC_POLICY` is removed.
 TrafficPolicy retains its sandbox execution point and ingress/egress semantics.
 
-CONNECT authority must be a numeric IPv4 `IP:port` or IPv6 `[IP]:port`, with a
-port in 1–65535. Shared Workload rules precede Sandbox rules. The first matching
+CONNECT authority accepts IPv4 `IP:port`, IPv6 `[IP]:port` or `hostname:port` with
+a port in 1–65535. After authentication and policy discovery, Porter looks up
+hostnames as absolute names within the remaining request timeout. The process
+shares one Hickory resolver with its own DNS cache, independent of Envoy's
+`dnsCache`. At most 4096 lookups may be outstanding. An unavailable slot,
+timeout, lookup failure or missing IPv4 answer returns HTTP 503. Porter sends
+the first IPv4 address with the original port as `agentio:resolved_address`
+only for hostname targets. IP literals skip DNS and omit this field.
+
+Shared Workload rules precede Sandbox rules. The first matching
 CIDR/port clause decides, and an empty or unmatched chain allows. Missing or
 unavailable referenced profile fails the request; it never means an empty chain.
 

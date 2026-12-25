@@ -130,6 +130,7 @@ func TestEnvoyTCPPassthroughServerFirst(t *testing.T) {
 					connectHCM.HttpFilters = []*hcmv3.HttpFilter{
 						connectHCM.HttpFilters[0],
 						httpFilter("test.connection_policy", b.pack(&setstatehttpv3.Config{
+							ClearRouteCache: len(tc.matches) > 0,
 							OnRequestHeaders: []*setstatecommonv3.FilterStateValue{
 								{
 									Key: &setstatecommonv3.FilterStateValue_ObjectKey{

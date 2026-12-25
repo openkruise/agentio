@@ -36,6 +36,7 @@ import (
 
 	api "github.com/openkruise/agents-api/agents/v1alpha1"
 	"golang.org/x/net/http2"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 	securityv1 "github.com/openkruise/agentio/api/security/v1"
@@ -57,6 +58,109 @@ func (*h2ProbeStream) RemoteAddr() net.Addr             { return &net.TCPAddr{} 
 func (*h2ProbeStream) SetDeadline(time.Time) error      { return nil }
 func (*h2ProbeStream) SetReadDeadline(time.Time) error  { return nil }
 func (*h2ProbeStream) SetWriteDeadline(time.Time) error { return nil }
+
+// The native fixture maps a.test to this machine's non-loopback IPv4 address.
+func TestHostnameConnectServerFirst(t *testing.T) {
+	binary, projector := os.Getenv("AGENTIO_TEST_ENVOY_BINARY"), os.Getenv("AGENTIO_TEST_PORTER_PROJECTOR")
+	if binary == "" || projector == "" {
+		t.Skip("requires native runtime")
+	}
+	origin, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { discardTestErr(origin.Close()) }()
+	port := uint32(origin.Addr().(*net.TCPAddr).Port)
+	directory := t.TempDir()
+	porterPort, _, _ := nativeLivePorter(t, projector, directory, &securityv1.SecurityProfile{
+		Name: "profile", Namespace: "ns", Uid: "profile", TcpPolicy: &securityv1.TCPPolicy{},
+	})
+	ca := nativeCertificate(t, "a.test")
+	resources, err := networking.Build(networking.Inputs{
+		Gateway: model.Gateway{
+			Namespace: "ns", Name: "egress",
+			Config: &configv1.EgressGateway{
+				TcpPassthrough: []*configv1.TcpPassthroughMatch{{
+					Cidrs: []string{"0.0.0.0/0"}, Ports: []uint32{port},
+				}},
+				ConnectRateLimit: &configv1.LocalRateLimitSettings{
+					Descriptors: []*configv1.RateLimitDescriptor{{
+						Entries: []*configv1.RateLimitEntry{{
+							Key: "port", Value: "origin",
+							Cel: fmt.Sprintf(`filter_state["envoy.filters.listener.original_dst.local_ip"].port == %d ? "origin" : "other"`, port),
+						}},
+						TokenBucket: &configv1.TokenBucket{
+							MaxTokens: 2, TokensPerFill: 2, FillInterval: durationpb.New(time.Minute),
+						},
+					}},
+				},
+			},
+		},
+		TrustDomain:         "cluster.local",
+		UpstreamTrustBundle: ca.pem,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edge := nativeHBONECertificates(t)
+	address := nativeEnvoyFixture(t, binary, directory, resources, ca, porterPort, edge)
+	config := &tls.Config{
+		RootCAs: edge.roots, Certificates: []tls.Certificate{edge.client},
+		ServerName: "gateway.test", NextProtos: []string{"h2"},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	conn, err := (&tls.Dialer{Config: config}).DialContext(ctx, "tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { discardTestErr(conn.Close()) }()
+	client, err := (&http2.Transport{}).NewClientConn(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dial := func(host string, want int) io.ReadCloser {
+		t.Helper()
+		target := fmt.Sprintf("%s:%d", host, port)
+		rd, wr := io.Pipe()
+		t.Cleanup(func() { discardTestErr(wr.Close()) })
+		resp, err := client.RoundTrip((&http.Request{
+			Method: http.MethodConnect, URL: &url.URL{Scheme: "https", Host: target},
+			Host: target, Body: rd, ContentLength: -1,
+		}).WithContext(ctx))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != want {
+			discardTestErr(resp.Body.Close())
+			t.Fatalf("CONNECT %s: got %s, want %d", target, resp.Status, want)
+		}
+		return resp.Body
+	}
+	discardTestErr(dial("missing.invalid", http.StatusServiceUnavailable).Close())
+	for _, host := range []string{"a.test", "a.test."} {
+		sent := make(chan error, 1)
+		go func() {
+			conn, err := origin.Accept()
+			if err == nil {
+				_, err = io.WriteString(conn, "ready\n")
+				discardTestErr(conn.Close())
+			}
+			sent <- err
+		}()
+		tunnel := dial(host, http.StatusOK)
+		banner, err := bufio.NewReader(tunnel).ReadString('\n')
+		discardTestErr(tunnel.Close())
+		if err != nil || banner != "ready\n" {
+			t.Fatalf("server-first banner=%q err=%v", banner, err)
+		}
+		if err := <-sent; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Literal and resolved destinations must consume the same per-port bucket.
+	discardTestErr(dial("192.0.2.1", http.StatusTooManyRequests).Close())
+}
 
 func TestUpstreamProxyOnMixedSNIHBONEStreams(t *testing.T) {
 	binary, projector := os.Getenv("AGENTIO_TEST_ENVOY_BINARY"), os.Getenv("AGENTIO_TEST_PORTER_PROJECTOR")
@@ -81,8 +185,16 @@ func TestUpstreamProxyOnMixedSNIHBONEStreams(t *testing.T) {
 	if ip == "" {
 		t.Fatal("non-loopback IP required")
 	}
-	for _, proxyTLS := range []bool{false, true} {
-		t.Run(fmt.Sprintf("proxy_tls_%v", proxyTLS), func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		proxyTLS bool
+		fqdn     bool
+	}{
+		{name: "proxy_tls_false"},
+		{name: "proxy_tls_true", proxyTLS: true},
+		{name: "hostname_connect", fqdn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			caA, caB, proxyCA := nativeCertificate(
 				t,
 				"a.test",
@@ -184,7 +296,7 @@ func TestUpstreamProxyOnMixedSNIHBONEStreams(t *testing.T) {
 				}
 			}
 			scheme := "http"
-			if proxyTLS {
+			if tc.proxyTLS {
 				scheme = "https"
 				proxy.TLS = &tls.Config{Certificates: []tls.Certificate{proxyCA.cert}}
 				proxy.StartTLS()
@@ -277,11 +389,15 @@ func TestUpstreamProxyOnMixedSNIHBONEStreams(t *testing.T) {
 			done := make(chan error, 2)
 			for _, host := range []string{"a.test", "b.test"} {
 				go func(host string) {
+					target := physical
+					if tc.fqdn {
+						target = net.JoinHostPort(host, port)
+					}
 					rd, wr := io.Pipe()
 					req := &http.Request{
 						Method:        "CONNECT",
-						URL:           &url.URL{Scheme: "https", Host: physical},
-						Host:          physical,
+						URL:           &url.URL{Scheme: "https", Host: target},
+						Host:          target,
 						Header:        make(http.Header),
 						Body:          rd,
 						ContentLength: -1,
@@ -358,7 +474,7 @@ func TestUpstreamProxyOnMixedSNIHBONEStreams(t *testing.T) {
 				t.Fatalf("active H2 CONNECT streams=%d", n)
 			}
 			t.Logf(
-				"one physical H2 connection %s -> %s; simultaneous CONNECT streams=2; both same target=%s",
+				"one physical H2 connection %s -> %s; simultaneous CONNECT streams=2; origin=%s",
 				conn.LocalAddr(),
 				conn.RemoteAddr(),
 				physical,

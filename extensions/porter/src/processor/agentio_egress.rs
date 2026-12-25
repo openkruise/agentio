@@ -3,6 +3,8 @@
 
 use std::{sync::Arc, time::Instant};
 
+use hickory_resolver::{TokioResolver, config::LookupIpStrategy};
+use tokio::sync::{OnceCell, Semaphore};
 use tonic::Status;
 
 use super::{
@@ -24,14 +26,8 @@ pub(super) fn parse<'a>(
             "unexpected method or missing request authority",
         ));
     }
-    let target: std::net::SocketAddr = headers
-        .authority
-        .parse()
-        .map_err(|_| Status::invalid_argument("CONNECT target must be numeric IP:port"))?;
-    if target.port() == 0 {
-        return Err(Status::invalid_argument("invalid CONNECT port"));
-    }
     Ok(ParsedRequest {
+        hostname: parse_target(&headers.authority)?,
         resolution: ResolveRequest {
             identity: identity(attributes),
             connection_policy: true,
@@ -39,8 +35,66 @@ pub(super) fn parse<'a>(
     })
 }
 
-pub(super) fn encode(resolved: Resolved) -> extproc::ProcessingResponse {
+fn parse_target(authority: &str) -> Result<Option<(String, u16)>, Status> {
+    let invalid = || Status::invalid_argument("invalid CONNECT host:port");
+    if let Ok(address) = authority.parse::<std::net::SocketAddr>() {
+        return if address.port() == 0 {
+            Err(invalid())
+        } else {
+            Ok(None)
+        };
+    }
+    let (host, port) = authority.rsplit_once(':').ok_or_else(invalid)?;
+    if !port.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    let port = port.parse::<u16>().map_err(|_| invalid())?;
+    let host = host.strip_suffix('.').unwrap_or(host);
+    if port == 0
+        || host.len() > 253
+        || host.split('.').any(|label| {
+            !(1..=63).contains(&label.len())
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || label
+                    .bytes()
+                    .any(|b| !b.is_ascii_alphanumeric() && b != b'-')
+        })
+    {
+        return Err(invalid());
+    }
+    // A trailing root dot suppresses the gateway Pod's search list and ndots.
+    Ok(Some((format!("{host}."), port)))
+}
+
+pub(super) async fn lookup(
+    host: String,
+    port: u16,
+    deadline: tokio::time::Instant,
+) -> anyhow::Result<String> {
+    static DNS: OnceCell<TokioResolver> = OnceCell::const_new();
+    static PENDING: Semaphore = Semaphore::const_new(4096);
+    let _permit = PENDING.try_acquire()?;
+    let resolver = DNS
+        .get_or_try_init(|| async {
+            let mut builder = TokioResolver::builder_tokio()?;
+            builder.options_mut().ip_strategy = LookupIpStrategy::Ipv4Only;
+            builder.build()
+        })
+        .await?;
+    let answer = tokio::time::timeout_at(deadline, resolver.lookup_ip(host)).await??;
+    let ip = answer
+        .iter()
+        .find(|ip| ip.is_ipv4())
+        .ok_or_else(|| anyhow::anyhow!("no IPv4 answer"))?;
+    Ok(format!("{ip}:{port}"))
+}
+
+pub(super) fn encode(resolved: Resolved, address: Option<String>) -> extproc::ProcessingResponse {
     let mut metadata = identity_metadata(resolved.workload.as_ref(), resolved.instance);
+    if let Some(address) = address {
+        metadata.insert("resolved_address".into(), view::string(address));
+    }
     if let Some(sandbox) = &resolved.sandbox {
         let View::Sandbox(sandbox) = sandbox.as_ref() else {
             unreachable!("typed Sandbox watch")
@@ -104,5 +158,26 @@ impl Drop for ConnectMeasurement {
             .connect
             .get_or_create(&Protocol { protocol: "tcp" })
             .observe(self.started.elapsed().as_secs_f64());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_target;
+
+    #[test]
+    fn only_hostnames_need_absolute_dns_queries() {
+        for target in ["192.0.2.1:443", "[2001:db8::1]:443"] {
+            assert_eq!(parse_target(target).unwrap(), None);
+        }
+        for target in ["db.team:3306", "db.team.:3306"] {
+            assert_eq!(
+                parse_target(target).unwrap(),
+                Some(("db.team.".into(), 3306))
+            );
+        }
+        for target in ["db", "db:0", "db:+80", "db:65536", "db..team:443", ":443"] {
+            assert!(parse_target(target).is_err(), "{target}");
+        }
     }
 }

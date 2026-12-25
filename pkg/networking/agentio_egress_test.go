@@ -97,7 +97,7 @@ func TestAgentioEgressPolicyTransfer(t *testing.T) {
 				t.Fatal(err)
 			}
 			states := cfg.GetOnRequestHeaders()
-			state := states[len(states)-1]
+			state := states[len(states)-2]
 			if state.GetObjectKey() != "agentio.connection.policy_json" || state.GetReadOnly() ||
 				state.GetFactoryKey() != "envoy.string" || state.GetSharedWithUpstream() != setstatecommonv3.FilterStateValue_NONE {
 				t.Fatalf("JSON input must be mutable and local to CONNECT: %v", state)

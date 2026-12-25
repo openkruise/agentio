@@ -496,7 +496,10 @@ egressGateways:
 ```
 
 Entries are ORed. Within an entry, CIDRs and ports are ANDed; values within each
-list are ORed. CIDRs match the original destination IPv4/IPv6 address without DNS.
+list are ORed. CIDRs match the original destination IPv4/IPv6 address. For an
+HBONE CONNECT to a hostname, Porter resolves the name as an absolute DNS name.
+The gateway uses the first IPv4 answer for both CIDR matching and TCP passthrough.
+IP literals skip DNS.
 The first matching entry selects passthrough; all entries use the same forwarding
 behavior, so their order does not change which destinations bypass inspection.
 CIDRs with host bits are normalized to their network prefix (`10.20.1.2/16` matches

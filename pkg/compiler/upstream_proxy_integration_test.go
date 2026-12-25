@@ -412,6 +412,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 		fault       string
 	}{
 		{"http_http", false, false, false, ""}, {"http_https", false, true, false, ""},
+		{"http_hostname_connect", false, false, false, ""},
 		{"only_proxy_https", false, true, false, ""},
 		{"only_proxy_origin_https_via_http", true, false, false, ""}, {"only_proxy_origin_https_via_https", true, true, false, ""},
 		{"sequence_http_http", false, false, false, ""}, {"sequence_http_https", false, true, false, ""},
@@ -956,6 +957,10 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 			conn = hbone
 			// CONNECT establishes the fixture's authenticated connection boundary.
 			destination := "192.0.2.10:" + originPort
+			if c.name == "http_hostname_connect" {
+				// The inner HTTP Host still selects origin.test through the proxy.
+				destination = net.JoinHostPort("a.test", originPort)
+			}
 			if direct {
 				destination = net.JoinHostPort(proxyIP, originPort)
 			}
@@ -1506,6 +1511,7 @@ func nativeEnvoyFixture(
 			if name == networking.PorterCluster || strings.HasPrefix(name, "agentio.proxy.") ||
 				strings.HasPrefix(name, "agentio.additional-ext-proc.") ||
 				name == networking.MainInternal ||
+				name == networking.TCPPassthrough ||
 				name == networking.MainForward ||
 				name == networking.ExtProcCluster ||
 				name == networking.PassthroughCluster ||
@@ -1535,6 +1541,7 @@ func nativeEnvoyFixture(
 		if n == "envoy.filters.http.ext_proc" || n == "agentio.connect_workload" ||
 			n == "agentio.connection_policy_store" ||
 			n == "agentio.connect_policy" ||
+			n == "envoy.filters.http.local_ratelimit" ||
 			n == "envoy.filters.http.router" {
 			selected = append(selected, filter)
 		}
@@ -1560,6 +1567,9 @@ func nativeEnvoyFixture(
 	connect["address"] = map[string]any{"socketAddress": map[string]any{"address": "127.0.0.1", "portValue": 0}}
 	delete(connect, "connectionBalanceConfig")
 	listeners := []any{connect, messages[networking.MainInternal], messages[networking.MainForward]}
+	if passthrough := messages[networking.TCPPassthrough]; passthrough != nil {
+		listeners = append(listeners, passthrough)
+	}
 	if tunnel := messages[networking.UpstreamProxyTunnel]; tunnel != nil {
 		listeners = append(listeners, tunnel)
 	}

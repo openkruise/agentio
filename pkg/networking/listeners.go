@@ -359,17 +359,10 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 
 func (b *resourceBuilder) buildConnectHCM(config effectiveConfig) (*hcmv3.HttpConnectionManager, error) {
 	gateway := config.gateway
-	filters := []*hcmv3.HttpFilter{connectAuthorityHTTPFilter}
-	if len(gateway.GetTcpPassthrough()) > 0 {
-		// CIDR routes depend on the original address captured by this filter.
-		capture := &setstatehttpv3.Config{}
-		if err := filters[0].GetTypedConfig().UnmarshalTo(capture); err != nil {
-			return nil, fmt.Errorf("decode CONNECT address capture: %w", err)
-		}
-		capture.ClearRouteCache = true
-		filters[0] = httpFilter(filters[0].Name, b.pack(capture))
+	filters := []*hcmv3.HttpFilter{
+		connectAuthorityHTTPFilter, b.connectExtProcFilter(),
+		connectWorkloadFilter(len(gateway.GetTcpPassthrough()) > 0),
 	}
-	filters = append(filters, b.connectExtProcFilter(), connectWorkloadFilter())
 	filters = append(filters, b.connectPolicyFilters()...)
 	// Identity-based descriptors must observe the Workload resolved by Porter.
 	if rateLimit := gateway.GetConnectRateLimit(); rateLimit != nil {
@@ -738,8 +731,9 @@ func (b *resourceBuilder) connectExtProcFilter() *hcmv3.HttpFilter {
 
 // Capture Porter's identity and policy before creating any internal connection.
 // Identity comes from the certificate or peer IP, independently of SNI policy.
-func connectWorkloadFilter() *hcmv3.HttpFilter {
-	config := &setstatehttpv3.Config{}
+func connectWorkloadFilter(passthrough bool) *hcmv3.HttpFilter {
+	// Recompute CIDR routes once both literal and resolved addresses are available.
+	config := &setstatehttpv3.Config{ClearRouteCache: passthrough}
 	for _, field := range []struct {
 		name string
 		key  string
@@ -785,6 +779,15 @@ func connectWorkloadFilter() *hcmv3.HttpFilter {
 			FormatString: formatString("%DYNAMIC_METADATA(agentio:connection:policy)%"),
 		},
 		SkipIfEmpty: true,
+	})
+	// IP literals already have their native address from connect_authority.
+	config.OnRequestHeaders = append(config.OnRequestHeaders, &setstatecommonv3.FilterStateValue{
+		Key: &setstatecommonv3.FilterStateValue_ObjectKey{ObjectKey: "envoy.filters.listener.original_dst.local_ip"},
+		Value: &setstatecommonv3.FilterStateValue_FormatString{
+			FormatString: formatString("%DYNAMIC_METADATA(agentio:resolved_address)%"),
+		},
+		SharedWithUpstream: setstatecommonv3.FilterStateValue_ONCE,
+		SkipIfEmpty:        true,
 	})
 	return httpFilter("agentio.connect_workload", mustPack(config))
 }
