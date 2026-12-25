@@ -201,8 +201,14 @@ agentio:
     tolerations: []
     affinity: {}
     topologySpreadConstraints: []
+    # Only applies to the Helm-managed gateway.
     networkPolicy:
-      enabled: false
+      enabled: false # Ingress
+      egress:
+        enabled: false
+        # The chart allows agentiod and managed EPE. Add Kubernetes egress
+        # rules for DNS, upstreams and any external dependencies.
+        additionalRules: []
   epe:
     # Profile body source: kubernetes (informer cache) or xds (control plane).
     securityProfileSource: kubernetes
