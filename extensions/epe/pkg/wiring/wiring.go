@@ -29,6 +29,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/bypass"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/headermutation"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/httpcallout"
+	"github.com/openkruise/agentio/extensions/epe/pkg/filters/httpratelimit"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/mcpacl"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/oauth2"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/proxy"
@@ -42,6 +43,8 @@ type Deps struct {
 	Providers *extensionprovider.Registry
 	// Secrets supplies cached credentials within the configured watch scope.
 	Secrets tokentransform.CredentialSource
+	// HTTPRateLimitMaxBucketsPerRule bounds per-caller state for each projected rule.
+	HTTPRateLimitMaxBucketsPerRule int
 }
 
 // BuildFilters returns the production action order used inside every rule.
@@ -73,6 +76,7 @@ func buildFilters(deps Deps) ([]filter.Registration, error) {
 	}
 	definitions := []filter.Definition{
 		block.Definition(),
+		httpratelimit.Definition(deps.HTTPRateLimitMaxBucketsPerRule),
 		mcpacl.Definition(),
 		headermutation.Definition(),
 		httpcallout.NewDefinition(httpcallout.Deps{Client: httpcallout.NewHTTPClient(deps.Providers)}),
