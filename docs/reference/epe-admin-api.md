@@ -10,7 +10,7 @@ $ test -n "$EPE_POD"
 $ kubectl port-forward --namespace agentio-system "$EPE_POD" 15000:15000
 ```
 
-With `--security-profile-source=xds`, `/debug/profiles` is not registered: profile selection and evaluation order come from control-plane Workload bindings, and selector or ordering metadata is not delivered to EPE. Runtime logging and credential cache operations remain available. The default `kubernetes` mode retains profile inspection through the informer-backed store.
+With the default `--security-profile-source=xds`, `/debug/profiles` is not registered: profile selection and evaluation order come from control-plane Workload bindings, and selector or ordering metadata is not delivered to EPE. Runtime logging and credential cache operations remain available. The optional `kubernetes` mode retains profile inspection through the informer-backed store.
 
 ## Index endpoint
 
@@ -93,7 +93,7 @@ The endpoint controls EPE's shared logging core (Zap is the underlying logger; l
 
 ## Profile inspection endpoint
 
-When debug is enabled, `GET` and `POST /debug/profiles` list compiled `SecurityProfile`, `GlobalSecurityProfile`, and Sandbox annotation profiles from EPE's in-memory store. Every JSON response has `Content-Type: application/json; charset=utf-8` and `Cache-Control: no-store`.
+In Kubernetes mode with debug enabled, `GET` and `POST /debug/profiles` list compiled `SecurityProfile`, `GlobalSecurityProfile`, and Sandbox annotation profiles from EPE's in-memory store. Every JSON response has `Content-Type: application/json; charset=utf-8` and `Cache-Control: no-store`.
 
 ### List mode
 

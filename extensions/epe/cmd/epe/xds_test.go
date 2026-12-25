@@ -27,8 +27,8 @@ import (
 )
 
 func TestSecurityProfileSourceWatches(t *testing.T) {
-	if flag.Lookup("security-profile-source").DefValue != "kubernetes" {
-		t.Fatal("default must preserve informer policy discovery")
+	if flag.Lookup("security-profile-source").DefValue != "xds" {
+		t.Fatal("EPE must default to xDS policy discovery")
 	}
 	for _, sandboxMode := range []bool{false, true} {
 		test.SetForTest(t, &features.SandboxMode, sandboxMode)

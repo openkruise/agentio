@@ -101,12 +101,11 @@ func chartValues(config Config) ([]byte, error) {
 			},
 		},
 		"epe": map[string]any{
-			"mode":                  "managed",
-			"securityProfileSource": "xds",
-			"image":                 epeImage,
-			"replicaCount":          1,
-			"autoscaling":           map[string]any{"enabled": false},
-			"podDisruptionBudget":   map[string]any{"enabled": false},
+			"mode":                "managed",
+			"image":               epeImage,
+			"replicaCount":        1,
+			"autoscaling":         map[string]any{"enabled": false},
+			"podDisruptionBudget": map[string]any{"enabled": false},
 			"credentialProvider": map[string]any{
 				"mtls": map[string]any{"source": "none"},
 			},

@@ -82,20 +82,15 @@ The example sends `reasons` as a comma-separated string because templates in JSO
 
 ## Verify audit output
 
-Confirm that the profile was accepted and that EPE has loaded it. The admin endpoint is loopback-only in the Pod, so port-forward it:
+Wait for the control plane to mark the profile ready for distribution. EPE fetches profiles on demand in the default xDS mode.
 
 ```console
+$ kubectl wait securityprofile/audit-blocked-admin \
+    --namespace "$AGENTIO_DEMO_NAMESPACE" --for=condition=Programmed --timeout=60s
 $ EPE_POD=$(kubectl get pod --namespace agentio-system \
     --selector app.kubernetes.io/name=agentio-epe \
     --output jsonpath='{.items[0].metadata.name}')
 $ test -n "$EPE_POD"
-$ kubectl port-forward --namespace agentio-system "$EPE_POD" 15000:15000
-```
-
-In another terminal, inspect the compiled profile identity:
-
-```console
-$ curl --fail --silent http://127.0.0.1:15000/debug/profiles?namespace="$AGENTIO_DEMO_NAMESPACE"
 ```
 
 Trigger the matching request through the workload and expect a non-zero `curl` exit from the policy's 403 response:
