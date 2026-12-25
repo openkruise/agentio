@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -29,12 +30,17 @@ import (
 	"k8s.io/utils/ptr"
 
 	security "github.com/openkruise/agentio/api/security/v1"
+	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/pkg/diagnosis"
 )
 
-func snapshotResource(t *testing.T, kind, name, uid, rules string) diagnosis.Resource {
+func snapshotResource(t *testing.T, kind, name, uid, rules string, tcpRules ...*security.TCPRule) diagnosis.Resource {
 	t.Helper()
-	b, err := proto.Marshal(&security.SecurityProfile{Name: name, Uid: uid, PolicyJson: []byte(rules)})
+	profile := &security.SecurityProfile{Name: name, Uid: uid, PolicyJson: []byte(rules)}
+	if len(tcpRules) != 0 {
+		profile.TcpPolicy = &security.TCPPolicy{Rules: tcpRules}
+	}
+	b, err := proto.Marshal(profile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,6 +219,77 @@ func TestSimulationDoesNotExecuteCallout(t *testing.T) {
 	)
 	if err != nil || view.report.Policies[0].Available || view.simulate(req, "").Outcome != "missingReference" {
 		t.Fatal("different policy UID was accepted")
+	}
+}
+
+func TestSimulationTerminalRuntimeActions(t *testing.T) {
+	const (
+		proxy = `"proxy":{"url":"https://proxy.example:443"}`
+		first = `{"name":"scan","match":[{"domains":["api.example.com"]}],
+			"actions":{"httpCallout":{"provider":{"name":"scanner"},"request":{}}}},`
+		later = `{"name":"later","match":[{"domains":["api.example.com"]}],"actions":{"block":{}}}`
+	)
+	req, err := (simulationRequest{Method: "GET", URL: "https://api.example.com/path"}).httpRequest(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tcp := &security.TCPRule{Name: "stop", Action: security.TCPAction_TCP_ACTION_DENY, Match: []*security.TCPMatch{{}}}
+	next := snapshotResource(t, "SecurityProfile", "next", "next-uid", `{"rules":[`+later+`]}`)
+	for _, tc := range []struct {
+		name      string
+		preceding string
+		actions   string
+		want      []string
+	}{
+		{"gateway", "", "", []string{"route", "tokentransform", "rewrite"}},
+		{"after callout", first, "", []string{"route", "tokentransform", "rewrite"}},
+		{"proxy", "", proxy, []string{"proxy"}},
+		{"after callout proxy", first, proxy, []string{"proxy"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rules := `{"rules":[` + tc.preceding + `{"name":"send","match":[{"domains":["api.example.com"]}],
+				"actions":{` + tc.actions + `}},` + later + `]}`
+			input := snapshotResource(t, "SecurityProfile", "send", "uid", rules, tcp)
+			view, err := prepareInspection(diagnosis.Snapshot{
+				Sandbox:  diagnosis.Sandbox{State: "published"},
+				Policies: []diagnosis.Resource{input, next},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			i, outcome := 0, "runtime"
+			if tc.preceding != "" {
+				i, outcome = 1, "conditional"
+			}
+			if tc.actions == "" {
+				// Route and rewrite are internal filters, so project this rule directly.
+				cfgs, errs := filter.Project(view.filters, map[string]json.RawMessage{
+					"route": json.RawMessage(`{"destinations":[{"host":"gw.test","port":443}]}`),
+					"tokentransform": json.RawMessage(`{
+						"credentialRef":{"secret":{"name":"key"}},
+						"apiKey":{"valueTemplate":"Bearer {{ .Token }}"}
+					}`),
+					"rewrite": json.RawMessage(`{"path":{"value":"/mcp"}}`),
+					"bypass":  json.RawMessage(`{}`),
+				})
+				for _, err := range errs {
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				view.profiles[0].Projections[i].Cfgs = cfgs
+			}
+			trace := view.simulate(req, "")
+			if trace.Outcome != "runtime" || trace.Status != 0 || len(trace.Steps) != i+4 ||
+				trace.Steps[i].Outcome != outcome || !slices.Equal(trace.Steps[i].Actions, tc.want) {
+				t.Fatalf("terminal trace %+v", trace)
+			}
+			for _, step := range trace.Steps[i+1:] {
+				if step.Outcome != "skipped" {
+					t.Fatalf("unexpected step after terminal rule: %+v", step)
+				}
+			}
+		})
 	}
 }
 

@@ -1562,6 +1562,11 @@
                           "response.code"
                         ],
                         "messageTimeout": "0.350s",
+                        "mutationRules": {
+                          "allowExpression": {
+                            "regex": "^:authority$"
+                          }
+                        },
                         "allowModeOverride": true,
                         "metadataOptions": {
                           "receivingNamespaces": {
@@ -1993,6 +1998,11 @@
                           "response.code"
                         ],
                         "messageTimeout": "0.350s",
+                        "mutationRules": {
+                          "allowExpression": {
+                            "regex": "^:authority$"
+                          }
+                        },
                         "allowModeOverride": true,
                         "metadataOptions": {
                           "receivingNamespaces": {

@@ -37,6 +37,33 @@ func upstreamRoute(address string, clear bool) *filter.RouteMutation {
 	return &filter.RouteMutation{Upstream: &filter.UpstreamTarget{Address: &a}, ClearCache: clear}
 }
 
+func TestAuthorizedRouteRetainsSelectionWhileBuffering(t *testing.T) {
+	choice := filter.RouteSelection{
+		Destination: filter.RouteDestination{Host: "b.internal", Port: 9443},
+		Weight:      20,
+	}
+	route := filter.Mutation{Route: &filter.RouteMutation{Selection: &choice}}
+	server, _ := wantsServer(t, []filter.Registration{
+		fixedReg("body", &bodyProbe{}),
+		fixedRegHeaders("route", filter.Continue(route)),
+		fixedRegHeaders("bypass", filter.Bypass()),
+	}, []string{"models"})
+	pin := netip.MustParseAddrPort("192.0.2.20:9443")
+	server.authorizeRequest = func(_ context.Context, view *filter.Stream) (*filter.UpstreamTarget, *filter.Reply, error) {
+		if view.Route == nil || *view.Route != choice || view.Upstream != nil {
+			t.Fatalf("unexpected route before authorization: %+v", view.StreamRuntime)
+		}
+		return &filter.UpstreamTarget{Address: &pin}, nil, nil
+	}
+	state := newStreamState()
+	runRequestHeaders(t, server, state, false)
+	pending := state.requestBodyContinuation
+	if pending == nil || pending.Route == nil || pending.Route.Selection == nil ||
+		*pending.Route.Selection != choice || pending.Route.Upstream == nil || *pending.Route.Upstream.Address != pin {
+		t.Fatalf("body continuation lost selection or authorized address: %+v", pending)
+	}
+}
+
 func TestRouteTranslation(t *testing.T) {
 	for _, address := range []string{"192.0.2.10:443", "[2001:db8::10]:443"} {
 		for _, clear := range []bool{false, true} {
@@ -129,6 +156,13 @@ func TestRouteTranslationMergesWithoutAliasing(t *testing.T) {
 	invalid := &filter.RouteMutation{Upstream: &filter.UpstreamTarget{}}
 	if applyRouteMutation(original, invalid, filter.CallerContext{}).GetImmediateResponse() == nil {
 		t.Fatal("invalid target accepted")
+	}
+	unresolved := &filter.RouteMutation{Selection: &filter.RouteSelection{
+		Destination: filter.RouteDestination{Host: "a.example", Port: 8443},
+		Weight:      1,
+	}}
+	if applyRouteMutation(original, unresolved, filter.CallerContext{}).GetImmediateResponse() == nil {
+		t.Fatal("unresolved route accepted")
 	}
 	blocked := immediateFromReply(filter.Reply{Status: 403})
 	if applyRouteMutation(blocked, upstreamRoute("192.0.2.10:443", true), filter.CallerContext{}) != blocked {

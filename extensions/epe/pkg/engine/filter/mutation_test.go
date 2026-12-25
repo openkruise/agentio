@@ -48,8 +48,11 @@ func TestMutationEqualComparesRouteValues(t *testing.T) {
 func TestSetPathHonorsClearCache(t *testing.T) {
 	for _, clear := range []bool{false, true} {
 		m := SetPath("/new", clear)
-		if m.Route == nil || m.Route.ClearCache != clear {
-			t.Errorf("SetPath must preserve clearCache=%v", clear)
+		if clear && (m.Route == nil || !m.Route.ClearCache) {
+			t.Error("SetPath must request route cache invalidation")
+		}
+		if !clear && m.Route != nil {
+			t.Error("SetPath created an empty route mutation")
 		}
 		if len(m.HeaderOps) != 1 || m.HeaderOps[0].Kind != HeaderSet || m.HeaderOps[0].Name != ":path" ||
 			m.HeaderOps[0].Value != "/new" {

@@ -136,7 +136,7 @@ export default {
     'This publication has no SecurityProfile for EPE to evaluate. Routing and network policies are listed below.',
   explainBlocked: 'Rule {rule} predicts HTTP {status} for the supplied request.',
   explainBypass: 'Rule {rule} bypasses the remaining policy processing.',
-  explainRuntime: 'A runtime action or destination check can change which subsequent steps execute.',
+  explainRuntime: 'A runtime action or destination check determines the result. Steps marked as skipped will not run.',
   explainDestination: 'The simulated HTTP rules reached destination authorization.',
   traceIncomplete: 'Resolve the publication state before interpreting an HTTP decision.',
   traceInputsChanged: 'Inputs changed. Run the trace to update the result.',

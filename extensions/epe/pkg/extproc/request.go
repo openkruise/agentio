@@ -200,8 +200,7 @@ func (s *Server) requestHeadersResponse(
 	loggerD := log.FromContext(ctx).V(logging.DEBUG)
 
 	// Authorization pins the approved target but does not itself rewrite policy traffic.
-	state.upstreamMutation = !reqHeadersRes.AuthorizationPin && reqHeadersRes.Route != nil &&
-		reqHeadersRes.Route.Upstream != nil
+	state.upstreamMutation = !reqHeadersRes.AuthorizationPin && reqHeadersRes.Route.HasTarget()
 	if s.authorizeRequest != nil && reqHeadersRes.Disposition != engine.DispositionBlocked {
 		route, reply := s.authorize(ctx, state.stream, reqHeadersRes.HeaderOps, reqHeadersRes.Route)
 		if reply != nil {

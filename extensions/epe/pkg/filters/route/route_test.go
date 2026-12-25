@@ -15,54 +15,92 @@
 package route
 
 import (
-	"context"
-	"net/netip"
+	"encoding/json"
 	"testing"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
-	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 )
 
-func run(t *testing.T, f filter.Filter, host string, port int32) *filter.RouteMutation {
-	t.Helper()
-	action, err := f.OnRequestHeaders(
-		context.Background(),
-		&filter.Stream{RequestContext: filter.RequestContext{Request: httpreq.HTTPRequest{Host: host, Port: port}}},
-	)
+func TestWeightedDestinations(t *testing.T) {
+	cfg, err := parse(json.RawMessage(`{"destinations":[
+		{"host":"a.example","port":443,"weight":8},
+		{"host":"disabled.example","port":443,"weight":0},
+		{"host":"B.Example.","port":8443,"weight":2},
+		{"host":"192.0.2.1","port":80}
+	]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if action.Kind() != filter.KindContinue || len(action.Mutations()) != 1 {
-		t.Fatalf("unexpected action: %+v", action)
+	if cfg.total != 11 {
+		t.Fatalf("total = %d, want 11", cfg.total)
 	}
-	return action.Mutations()[0].Route
+	for i := range cfg.total {
+		want, weight := filter.RouteDestination{Host: "a.example", Port: 443}, uint32(8)
+		if i >= 8 {
+			want, weight = filter.RouteDestination{Host: "b.example", Port: 8443}, 2
+		}
+		if i == 10 {
+			want, weight = filter.RouteDestination{Host: "192.0.2.1", Port: 80}, 1
+		}
+		if got := cfg.pick(i).selection; got.Destination != want || got.Weight != weight {
+			t.Fatalf("pick(%d) = %v, want %v with weight %d", i, got, want, weight)
+		}
+	}
+	f := New(filter.RuleConfig[Config]{Cfg: cfg})
+	act, err := f.OnRequestHeaders(t.Context(), &filter.Stream{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := act.Mutations()[0].Route.Selection
+	found := false
+	for _, d := range cfg.destinations {
+		if d.selection == *selected {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("unexpected destination %v", selected)
+	}
+	selected.Destination.Host = "mutated"
+	for _, d := range cfg.destinations {
+		if d.selection.Destination.Host == "mutated" {
+			t.Fatal("requests share mutable route state")
+		}
+	}
 }
 
-func TestConfigSnapshotsAndIsolatesRequests(t *testing.T) {
-	address := netip.MustParseAddrPort("192.0.2.1:443")
-	f := New(filter.RuleConfig[Config]{Cfg: Config{
-		Upstream: &filter.UpstreamTarget{Address: &address},
-	}})
-	address = netip.MustParseAddrPort("192.0.2.2:80")
-	first := run(t, f, "unrelated.example", 80)
-	if first.Upstream.Address.String() != "192.0.2.1:443" || first.ClearCache {
-		t.Fatalf("unexpected route: %+v", first)
+func TestLiteralRouteDefersAddressSelection(t *testing.T) {
+	cfg, err := parse(json.RawMessage(`{"destinations":[{"host":"::ffff:192.0.2.1","port":443}]}`))
+	if err != nil {
+		t.Fatal(err)
 	}
-	*first.Upstream.Address = address
-	if next := run(t, f, "", 0); next.Upstream.Address.String() != "192.0.2.1:443" {
-		t.Fatal("requests share mutable route state")
+	f := New(filter.RuleConfig[Config]{Cfg: cfg})
+	act, err := f.OnRequestHeaders(t.Context(), &filter.Stream{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := act.Mutations()[0].Route
+	want := filter.RouteDestination{Host: "192.0.2.1", Port: 443}
+	if r.Upstream != nil || r.Selection.Destination != want || r.Selection.Weight != 1 {
+		t.Fatalf("literal route must only select a logical destination: %+v", r)
 	}
 }
 
-func TestInvalidConfigDoesNotProduceMutations(t *testing.T) {
-	for _, cfg := range []Config{
-		{},
-		{Upstream: &filter.UpstreamTarget{}},
+func TestRejectInvalidDestinations(t *testing.T) {
+	for _, raw := range []string{
+		`{}`,
+		`{"destinations":[]}`,
+		`{"destinations":[{"host":"*.example","port":443}]}`,
+		`{"destinations":[{"host":"fe80::1%en0","port":443}]}`,
+		`{"destinations":[{"host":"gateway:123","port":443}]}`,
+		`{"destinations":[{"host":"gateway"}]}`,
+		`{"destinations":[{"host":"gateway","port":65536}]}`,
+		`{"destinations":[{"host":"gateway","port":443,"weight":-1}]}`,
+		`{"destinations":[{"host":"gateway","port":443,"weight":0}]}`,
+		`{"destinations":[{"host":"gateway","port":443,"weigth":42}]}`,
 	} {
-		f := New(filter.RuleConfig[Config]{Cfg: cfg})
-		action, err := f.OnRequestHeaders(context.Background(), &filter.Stream{})
-		if err == nil || len(action.Mutations()) != 0 {
-			t.Fatalf("action=%+v, err=%v", action, err)
+		if _, err := parse(json.RawMessage(raw)); err == nil {
+			t.Errorf("accepted %s", raw)
 		}
 	}
 	if d := Descriptor(); d.Phases != filter.PhaseRequestHeaders || d.OnError(Config{}) != filter.FailClosed {
