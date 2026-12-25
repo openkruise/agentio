@@ -30,7 +30,7 @@ Traffic selection and operational options use the same naming rules:
 | `--inbound-capture-port` / `-z` | `AGENTIO_INBOUND_CAPTURE_PORT` | Inbound TCP proxy port, default `15006`. |
 | `--inbound-tunnel-port` / `-e` | `AGENTIO_INBOUND_TUNNEL_PORT` | Bypass inbound interception for the HBONE port, default `15008`. |
 | `--proxy-uid` / `-u` | `AGENTIO_PROXY_UID` | Proxy UID exempt from application interception. |
-| `--proxy-gid` / `-g` | `AGENTIO_PROXY_GID` | Proxy GID; defaults to the selected proxy UID. |
+| `--proxy-gid` / `-g` | `AGENTIO_PROXY_GID` | Proxy GID. Defaults to the proxy UID only without cgroup selection. |
 | `--interception-mode` / `-m` | `AGENTIO_INTERCEPTION_MODE` | Only `REDIRECT` is supported. |
 | `--include-inbound-ports` / `-b` | `AGENTIO_INCLUDE_INBOUND_PORTS` | Inbound ports to capture, or `*`. |
 | `--exclude-inbound-ports` / `-d` | `AGENTIO_EXCLUDE_INBOUND_PORTS` | Inbound ports excluded from wildcard capture. |
@@ -116,11 +116,18 @@ Exclusions win. With an empty include list, all other sockets are eligible.
 With an include list, at least one selector must match. Eligible traffic follows
 the existing port, CIDR and explicit owner-group policies.
 
-When either list is configured, cgroup membership replaces the proxy UID
-and GID exemptions, including explicitly configured proxy IDs. Place ztunnel
-in an excluded cgroup or outside the included subtrees before enabling
-capture. Otherwise its own connections may be redirected back to the proxy.
-With both lists empty, the existing proxy UID/GID behavior is unchanged.
+When either cgroup list is configured, proxy UID and GID exemptions are
+independent and have no defaults. If the proxy shares a selected cgroup with
+the application, pass its UID or GID explicitly to prevent a redirect loop.
+
+```sh
+# Exempt only UID 1337 within the selected cgroup.
+--include-outbound-cgroups classid:1 --proxy-uid 1337
+```
+
+Earlier versions ignored explicit proxy IDs in cgroup mode. Remove those
+flags or environment variables to keep cgroup-only selection when upgrading.
+With both cgroup lists empty, the usual proxy UID and GID defaults still apply.
 
 Cgroup selection covers local TCP redirection, DNS capture and outbound
 non-TCP rejection. Inbound and forwarded packets keep their existing rules.

@@ -244,10 +244,8 @@ func (cfg *IptablesConfigurator) Run() error {
 		return err
 	}
 	proxyUID, proxyGID := cfg.cfg.ProxyUID, cfg.cfg.ProxyGID
-	if cgroups.Enabled() {
-		// Cgroups replace proxy owner matches. Preserve local application traffic
-		// without relying on the proxy UID or GID.
-		proxyUID, proxyGID = "", ""
+	// Without proxy owners there are no owner-specific loopback rules below.
+	if cgroups.Enabled() && proxyUID == "" && proxyGID == "" {
 		if !ipv4RangesInclude.HasLoopBackIP && !ipv6RangesInclude.HasLoopBackIP {
 			if redirectDNS {
 				cfg.ruleBuilder.AppendRule(constants.AGENTIOOUTPUT, "nat", "-o", "lo",

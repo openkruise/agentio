@@ -263,6 +263,33 @@ func TestDryRunMatchesUpstreamBackends(t *testing.T) {
 	}
 }
 
+func TestCgroupProxyOwners(t *testing.T) {
+	for _, tc := range []struct {
+		name, uid, gid string
+		args           []string
+		envUID, envGID string
+	}{
+		{name: "include only", args: []string{"--include-outbound-cgroups", "classid:1"}},
+		{name: "exclude only", args: []string{"--exclude-outbound-cgroups", "path:system"}},
+		{name: "UID only", args: []string{"--include-outbound-cgroups", "classid:1", "-u", "1337"}, uid: "1337"},
+		{name: "GID only", args: []string{"--exclude-outbound-cgroups", "path:system"}, envGID: "42", gid: "42"},
+		{name: "both", args: []string{"--include-outbound-cgroups", "classid:1", "-g", "42"}, envUID: "0", uid: "0", gid: "42"},
+		{name: "no cgroups", args: []string{"-u", "1234"}, uid: "1234", gid: "1234"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("AGENTIO_PROXY_UID", tc.envUID)
+			t.Setenv("AGENTIO_PROXY_GID", tc.envGID)
+			cfg, err := loadConfig(tc.args, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.ProxyUID != tc.uid || cfg.ProxyGID != tc.gid {
+				t.Fatalf("proxy UID/GID = %q/%q, want %q/%q", cfg.ProxyUID, cfg.ProxyGID, tc.uid, tc.gid)
+			}
+		})
+	}
+}
+
 func TestCgroupFlagsAndEnvironment(t *testing.T) {
 	t.Setenv("AGENTIO_INCLUDE_OUTBOUND_CGROUPS", "classid:123")
 	t.Setenv("AGENTIO_EXCLUDE_OUTBOUND_CGROUPS", "path:pod/system")

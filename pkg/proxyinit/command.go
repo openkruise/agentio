@@ -117,12 +117,12 @@ func bindCmdlineFlags(cfg *config.Config, fs *pflag.FlagSet) {
 		fs,
 		constants.ProxyUID,
 		"u",
-		"Specify the UID of the user for which the redirection is not applied. Typically, this is the UID of the proxy container.",
+		"Specify the UID of the user for which the redirection is not applied. With cgroup selection, only explicit IDs are exempt.",
 		&cfg.ProxyUID,
 	)
 
 	bind(fs, constants.ProxyGID, "g",
-		"Specify the GID of the user for which the redirection is not applied (same default value as -u param).",
+		"Specify the GID of the user for which the redirection is not applied (defaults to -u only without cgroup selection).",
 		&cfg.ProxyGID)
 
 	bind(fs, constants.InterceptionMode, "m",
