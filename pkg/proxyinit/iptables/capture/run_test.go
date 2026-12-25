@@ -379,8 +379,15 @@ func TestOutboundCgroupDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, rules := range []string{ipt.ruleBuilder.BuildV4Restore(), ipt.ruleBuilder.BuildV6Restore()} {
-		if strings.Contains(rules, "--uid-owner") || strings.Contains(rules, "--gid-owner") {
-			t.Fatalf("proxy owners must not be exempted in cgroup mode:\n%s", rules)
+		for _, rule := range []string{
+			"-A AGENTIO_OUTPUT_CAPTURE -m owner --uid-owner 1001 -j RETURN",
+			"-A AGENTIO_OUTPUT_CAPTURE -m owner --gid-owner 1003 -j RETURN",
+			"-A AGENTIO_OUTPUT_DNS_CAPTURE -m owner --uid-owner 1002 -j RETURN",
+			"-A AGENTIO_OUTPUT_DNS_CAPTURE -m owner --gid-owner 1003 -j RETURN",
+		} {
+			if !strings.Contains(rules, rule) {
+				t.Errorf("missing explicit proxy owner rule %q", rule)
+			}
 		}
 		for _, table := range []string{"nat", "raw", "filter"} {
 			_, section, ok := strings.Cut(rules, "* "+table+"\n")

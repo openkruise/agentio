@@ -347,8 +347,16 @@ func TestOutboundCgroupDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rules := mock.Dump(tx); strings.Contains(rules, "skuid") || strings.Contains(rules, "skgid") {
-		t.Fatalf("proxy owners must not be exempted in cgroup mode:\n%s", rules)
+	rules := tx.String()
+	for _, rule := range []string{
+		"agentio-output-capture skuid 1001 counter return",
+		"agentio-output-capture skgid 1003 counter return",
+		"agentio-output-dns-capture meta skuid 1002 counter return",
+		"agentio-output-dns-capture meta skgid 1003 counter return",
+	} {
+		if !strings.Contains(rules, rule) {
+			t.Errorf("missing explicit proxy owner rule %q", rule)
+		}
 	}
 	for _, tc := range []struct {
 		table  string

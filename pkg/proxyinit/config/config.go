@@ -215,28 +215,24 @@ func (c *Config) FillConfigFromEnvironment() error {
 	if v, ok := os.LookupEnv("AGENTIO_OUTBOUND_IPV4_LOOPBACK_CIDR"); ok {
 		c.HostIPv4LoopbackCidr = v
 	}
-	proxyUser := "agentio-proxy"
-	if v, ok := os.LookupEnv(constants.ProxyUser); ok {
-		proxyUser = v
-	}
-
-	// TODO: Make this more configurable, maybe with an allowlist of users to be captured for output instead of a denylist.
-	if c.ProxyUID == "" {
-		usr, err := user.Lookup(proxyUser)
-		var userID string
-		// Default to the UID of AGENTIO_PROXY_USER.
-		if err != nil {
-			userID = constants.DefaultProxyUID
-		} else {
-			userID = usr.Uid
+	// Cgroup selection uses only explicitly configured proxy IDs.
+	if c.OutboundCgroupsInclude == "" && c.OutboundCgroupsExclude == "" {
+		if c.ProxyUID == "" {
+			proxyUser := "agentio-proxy"
+			if v, ok := os.LookupEnv(constants.ProxyUser); ok {
+				proxyUser = v
+			}
+			if usr, err := user.Lookup(proxyUser); err == nil {
+				c.ProxyUID = usr.Uid
+			} else {
+				c.ProxyUID = constants.DefaultProxyUID
+			}
 		}
-		c.ProxyUID = userID
+		if c.ProxyGID == "" {
+			c.ProxyGID = c.ProxyUID
+		}
 	}
 
-	// Default the proxy group to the proxy user ID.
-	if c.ProxyGID == "" {
-		c.ProxyGID = c.ProxyUID
-	}
 	// Detect whether IPv6 is enabled by checking if the pod's IP address is IPv4 or IPv6.
 	// TODO remove this check, it will break with more than one pod IP
 	hostIP, isIPv6, err := getLocalIP(c.DualStack)
