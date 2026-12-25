@@ -109,7 +109,10 @@ func TestAdditionalExtProcChain(t *testing.T) {
 						if f.Name == "envoy.filters.http.ext_proc" {
 							if rules.GetAllowExpression().GetRegex() != "^:authority$" ||
 								rules.GetAllowAllRouting().GetValue() {
-								t.Errorf("primary EPE must allow only :authority among protected routing headers: %v", rules)
+								t.Errorf(
+									"primary EPE must allow only :authority among protected routing headers: %v",
+									rules,
+								)
 							}
 						} else if rules != nil {
 							t.Errorf("unexpected mutation rules for %s: %v", f.Name, rules)
