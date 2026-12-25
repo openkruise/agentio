@@ -1132,6 +1132,71 @@ mod tests {
     }
 
     #[test]
+    fn oversized_response_items_keep_the_text_preview_separate_from_the_answer() {
+        let fields: FormatFields = &[
+            ("t", "%EVENT(llm.response.retainedText)%"),
+            ("a", "%EVENT(llm.answer)%"),
+            ("s", "%CAPTURE_STATUS(response)%"),
+        ];
+        let small: FormatFields = &[("t", "%EVENT(llm.response.retainedText):5%")];
+        let probabilities = vec![json!({"token":"a","logprob":-0.123,"bytes":[97]}); 80];
+        let chat = json!({"model":"m","choices":[{"index":0,"finish_reason":"stop",
+            "message":{"role":"assistant","content":"ok"},"logprobs":{"content":probabilities}}]});
+        let responses = json!({"model":"m","status":"completed","output":[
+            {"type":"function_call_output","call_id":"c",
+                "output":vec![json!({"type":"input_text","text":"tool result"});80]},
+            {"type":"message","role":"assistant","content":[
+                {"type":"output_text","text":"ok","logprobs":probabilities}]}]});
+        let sse = format!(
+            "event: response.completed\ndata: {}\n\n",
+            json!({"type":"response.completed","response":responses})
+        );
+        let anthropic = json!({"model":"m","content":[
+            {"type":"text","text":"one"},
+            {"type":"text","text":"ok","citations":vec![json!({"cited_text":"quote"});80]},
+            {"type":"text","text":"after the gap"}]});
+        for (protocol, media, body, expected) in [
+            (
+                Protocol::OpenaiChatCompletions,
+                "application/json",
+                chat.to_string(),
+                json!({"t":["ok"],"a":"","s":"truncated"}),
+            ),
+            (
+                Protocol::OpenaiResponses,
+                "application/json",
+                responses.to_string(),
+                json!({"t":["ok"],"a":"","s":"truncated"}),
+            ),
+            (
+                Protocol::OpenaiResponses,
+                "text/event-stream",
+                sse,
+                json!({"t":["ok"],"a":"","s":"truncated"}),
+            ),
+            (
+                Protocol::AnthropicMessages,
+                "application/json",
+                anthropic.to_string(),
+                json!({"t":["one","ok"],"a":"one","s":"truncated"}),
+            ),
+        ] {
+            let rows = protocol_records(
+                Format::Llm(protocol),
+                media,
+                &body,
+                ParserDirection::Response(LlmParserLimits {
+                    max_content_size: 1024,
+                }),
+                &[fields, small],
+                "",
+            );
+            assert_eq!(read(&rows[0]), expected);
+            assert_eq!(read(&rows[1]), json!({"t":["o"]}));
+        }
+    }
+
+    #[test]
     fn oversized_tool_results_and_business_names_keep_protocol_identity() {
         let refs: FormatFields = &[
             ("r", "%EVENT(llm.request.toolCallRefs)%"),
