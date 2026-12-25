@@ -130,7 +130,8 @@ func resolvePeers(
 	peers []agentsv1alpha1.TrafficPolicyPeer,
 	policyNamespace string,
 	inputs TrafficPolicyInputs,
-	cache *workloadPeerCache,
+	workloads *workloadPeerCache,
+	services servicePeerCache,
 ) []*securityv1.TrafficPolicy_Address {
 	result := make([]*securityv1.TrafficPolicy_Address, 0)
 	for _, peer := range peers {
@@ -138,7 +139,11 @@ func resolvePeers(
 		case peer.CIDR != "":
 			result = appendAddress(result, peer.CIDR)
 		case peer.Service != nil:
-			result = appendServiceAddresses(ctx, result, peer.Service, policyNamespace, inputs)
+			addresses := services.resolve(ctx, peer.Service, policyNamespace, inputs)
+			if len(peers) == 1 {
+				return addresses
+			}
+			result = append(result, addresses...)
 		case peer.FQDN != "":
 			resolved := []netip.Addr(nil)
 			if inputs.Resolve != nil {
@@ -153,7 +158,7 @@ func resolvePeers(
 				}
 			}
 		case peer.Workload != nil:
-			addresses := cache.resolve(ctx, peer.Workload, inputs)
+			addresses := workloads.resolve(ctx, peer.Workload, inputs)
 			// A single peer can share the immutable slice across rules.
 			if len(peers) == 1 {
 				return addresses
@@ -202,25 +207,33 @@ func (a peerSlice) equal(b peerSlice) bool {
 	})
 }
 
-func appendServiceAddresses(
+// Both directions share the first result for each namespace/name during
+// compilation, even if a Service currently has no addresses.
+type servicePeerCache map[string][]*securityv1.TrafficPolicy_Address
+
+func (cache servicePeerCache) resolve(
 	ctx krt.HandlerContext,
-	addresses []*securityv1.TrafficPolicy_Address,
 	ref *agentsv1alpha1.TrafficPolicyServiceRef,
 	policyNamespace string,
 	inputs TrafficPolicyInputs,
 ) []*securityv1.TrafficPolicy_Address {
 	namespace := cmp.Or(ref.Namespace, policyNamespace)
 	name := cmp.Or(ref.Name, "*")
+	key := namespace + "/" + name
+	if addresses, ok := cache[key]; ok {
+		return addresses
+	}
 	var filter krt.FetchOption
 	if name == "*" {
 		filter = krt.FilterIndex(inputs.ServicesByNamespace, namespace)
 	} else {
-		filter = krt.FilterKey(namespace + "/" + name)
+		filter = krt.FilterKey(key)
 	}
 	services := krt.PartialFetchComparable(ctx, inputs.Services, func(s *corev1.Service) peerService {
 		return peerService{name: s.Name, clusterIP: s.Spec.ClusterIP}
 	}, filter)
 	slices.SortFunc(services, func(a, b peerService) int { return cmp.Compare(a.name, b.name) })
+	var addresses []*securityv1.TrafficPolicy_Address
 	for _, service := range services {
 		if service.clusterIP != "" && service.clusterIP != corev1.ClusterIPNone {
 			addresses = appendAddress(addresses, service.clusterIP)
@@ -236,5 +249,6 @@ func appendServiceAddresses(
 			}
 		}
 	}
+	cache[key] = addresses
 	return addresses
 }
