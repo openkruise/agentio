@@ -58,6 +58,8 @@ type watchState struct {
 	denied sets.Set[string]
 	// pending contains initial demands deferred until publication or source removal.
 	pending sets.Set[string]
+	// Only explicitly watched Sandbox aliases need their last delivered wire name.
+	sandboxAliases map[string]string
 	// Immutable across generation passes until the subscription changes.
 	nameSnapshot []string
 }
@@ -272,9 +274,43 @@ func demandSubscriptionView(snapshot model.ResourceSet, typeURL string, names []
 	return SubscriptionView{names: sortedNames(sets.New(names...))}, true
 }
 
+func (w *watchState) recordSandboxAliases(resources []*discoveryv3.Resource) {
+	for _, resource := range resources {
+		for _, alias := range resource.Aliases {
+			if !w.names.Contains(alias) {
+				continue
+			}
+			if w.sandboxAliases == nil {
+				w.sandboxAliases = make(map[string]string)
+			}
+			w.sandboxAliases[alias] = resource.Name
+		}
+	}
+}
+
+// An alias can disappear from the snapshot before its withdrawal reaches this
+// stream. Reconcile that withdrawal before a new demand for the same wire name.
+func (w *watchState) retireSandboxAliases(snapshot model.ResourceSet, names []string) bool {
+	needsWithdrawal := false
+	for _, alias := range names {
+		name, found := w.sandboxAliases[alias]
+		if !found {
+			continue
+		}
+		delete(w.sandboxAliases, alias)
+		if _, sent := w.sent[name]; sent {
+			if _, published := snapshot.Get(model.ResourceKey{TypeURL: model.SandboxType, Name: name}); !published {
+				needsWithdrawal = true
+			}
+		}
+	}
+	return needsWithdrawal
+}
+
 // demandReconciliationView also limits cache-eviction reconciliation to the
-// affected Workloads and canonical TrafficPolicies. Remaining aliases and Service
-// subscriptions can keep a canonical resource selected after a name is unsubscribed.
+// affected resources. Remaining aliases and Service subscriptions can keep a
+// canonical resource selected after a name is unsubscribed. Queued Workload
+// updates still reconcile old wire names, including deleted Service members.
 func demandReconciliationView(snapshot model.ResourceSet, typeURL string, scope model.ClientScope,
 	watch *watchState, subscribed, unsubscribed []string,
 ) (SubscriptionView, bool) {
@@ -286,8 +322,14 @@ func demandReconciliationView(snapshot model.ResourceSet, typeURL string, scope 
 		view.sent = make(map[string]string)
 		names := sets.New(view.names...)
 		for _, name := range unsubscribed {
+			if name == "*" {
+				return SubscriptionView{}, false
+			}
 			resources := snapshot.Lookup(typeURL, name)
-			if name == "*" || len(resources) != 1 {
+			if len(resources) == 0 {
+				continue
+			}
+			if len(resources) != 1 {
 				return SubscriptionView{}, false
 			}
 			resource := resources[0]
@@ -336,6 +378,9 @@ func demandReconciliationView(snapshot model.ResourceSet, typeURL string, scope 
 			return SubscriptionView{}, false
 		}
 		resources := snapshot.Lookup(model.AddressType, name)
+		if len(resources) == 0 {
+			continue
+		}
 		if len(resources) != 1 || !resources[0].IsWorkloadAddress() {
 			return SubscriptionView{}, false
 		}

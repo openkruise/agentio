@@ -139,6 +139,29 @@ func TestDemandSubscriptionPreservesOtherResources(t *testing.T) {
 					t.Fatalf("lost deletion: %v", response)
 				}
 			}
+			if typeURL == model.WorkloadType || typeURL == model.SandboxType {
+				// Acknowledge the deletion, retire its alias and demand a missing name together.
+				response = send(&discoveryv3.DeltaDiscoveryRequest{
+					TypeUrl:                  typeURL,
+					ResourceNamesSubscribe:   []string{"missing"},
+					ResourceNamesUnsubscribe: []string{demandName("a")},
+					ResponseNonce:            response.Nonce,
+				})
+				if !slices.Equal(recorder.last.Subscription.Names(), []string{"missing"}) ||
+					!slices.Equal(response.RemovedResources, []string{"missing"}) {
+					t.Errorf("after removal: selected=%v response=%v", recorder.last.Subscription.Names(), response)
+				}
+				response = send(&discoveryv3.DeltaDiscoveryRequest{
+					TypeUrl:                  typeURL,
+					ResourceNamesUnsubscribe: []string{"missing"},
+					ResponseNonce:            response.Nonce,
+				})
+				view := recorder.last.Subscription
+				if len(view.Names()) != 0 || len(view.sent) != 0 || watches[typeURL].sent["b"] == "" ||
+					len(response.Resources) != 0 || len(response.RemovedResources) != 0 {
+					t.Fatalf("after miss: selection=%+v retained=%v response=%v", view, watches[typeURL].sent, response)
+				}
+			}
 			response = send(&discoveryv3.DeltaDiscoveryRequest{
 				TypeUrl:                  typeURL,
 				ResourceNamesUnsubscribe: []string{demandName("b")},
@@ -166,6 +189,37 @@ func TestDemandSubscriptionPreservesOtherResources(t *testing.T) {
 				t.Fatalf("reconnect lost cached removal: %v", response)
 			}
 		})
+	}
+}
+
+func TestDemandUnsubscribeBeforeQueuedRemoval(t *testing.T) {
+	// The snapshot can advance before the stream processes the corresponding
+	// removal. Retiring a missing alias must not lose its old wire identity.
+	a := addressResource(t, "a", "old", "alias")
+	b := selectionWorkload(t, "b", "demo", "node-a", "svc", "")
+	c := selectionWorkload(t, "c", "demo", "node-a", "svc", "")
+	service := selectionService(t, "demo/svc", "vip")
+	server := newTestServer(t, gatewayScope(), []model.Resource{a, b, c, service}, nil)
+	stream := newFakeStream(t.Context(), 1)
+	sub := server.resources.Subscribe(t.Context(), server.scope)
+	watches := map[string]*watchState{}
+	initial := nodeRequest(model.WorkloadType, "alias", "vip", "c")
+	if err := server.server.handleRequest(stream, server.scope, log, watches, sub, initial); err != nil {
+		t.Fatal(err)
+	}
+	server.resources.publish(selectionSnapshot(t, []model.Resource{b, c}))
+	retire := request(model.WorkloadType)
+	retire.ResourceNamesUnsubscribe = []string{"alias", "vip"}
+	if err := server.server.handleRequest(stream, server.scope, log, watches, sub, retire); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.server.pushUpdate(stream, server.scope, log, watches, <-sub.Updates()); err != nil {
+		t.Fatal(err)
+	}
+	responses := stream.sent()
+	if len(responses) != 3 || !slices.Equal(responses[2].RemovedResources, []string{"a", "b"}) ||
+		len(watches[model.WorkloadType].sent) != 1 || watches[model.WorkloadType].sent["c"] == "" {
+		t.Fatalf("lost queued deletion or retained member: %v", responses)
 	}
 }
 
@@ -347,5 +401,62 @@ func TestTrafficPolicyEvictionPreservesExpandedReconciliation(t *testing.T) {
 			gatewayScope(), &watchState{}, []string{"b"}, []string{unsubscribed}); ok {
 			t.Fatalf("unsubscribe %q must retain full reconciliation semantics", unsubscribed)
 		}
+	}
+}
+
+func TestQueuedSandboxDeletionBeforeNewDemand(t *testing.T) {
+	const alias, name = "demo/s", "kruise:s"
+	old := sandboxResourceWithAttester(t, name, "old")
+	old.Aliases = []string{alias}
+	keep := sandboxResource(t, "keep")
+	source := sourceReaderFunc(func(key model.ResourceKey) (model.SourceIdentity, bool) {
+		return model.SourceIdentity{}, key.Name == name || key.Name == "keep"
+	})
+	server := newTestServer(t, gatewayScope(), []model.Resource{old, keep}, nil)
+	server.server.generators[model.SandboxType] = SandboxGenerator{Source: source}
+	stream := newFakeStream(t.Context(), 1)
+	sub := server.resources.Subscribe(t.Context(), server.scope)
+	watches := map[string]*watchState{}
+	send := func(req *discoveryv3.DeltaDiscoveryRequest) {
+		t.Helper()
+		if err := server.server.handleRequest(stream, server.scope, log, watches, sub, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(nodeRequest(model.SandboxType, alias, "keep"))
+	w := watches[model.SandboxType]
+	if w.sent[name] == "" || w.sent["keep"] == "" {
+		t.Fatal("initial demand missing", w.sent)
+	}
+	server.resources.publish(selectionSnapshot(t, []model.Resource{keep}))
+	deleted := <-sub.Updates()
+
+	// The source is still observed but its replacement has not been published yet.
+	retire := request(model.SandboxType)
+	retire.ResourceNamesUnsubscribe = []string{alias}
+	send(retire)
+	if len(w.sandboxAliases) != 0 {
+		t.Fatalf("retired alias retained: %v", w.sandboxAliases)
+	}
+	responses := stream.sent()
+	if len(responses) != 2 || w.sent[name] != "" || !slices.Equal(responses[1].RemovedResources, []string{name}) {
+		t.Fatalf("old Sandbox still outstanding after retirement: %v", stream.sent())
+	}
+
+	send(request(model.SandboxType, name))
+	pos := len(stream.sent())
+	if err := server.server.pushUpdate(stream, server.scope, log, watches, deleted); err != nil {
+		t.Fatal(err)
+	}
+	if !w.pending.Contains(name) || len(stream.sent()) != pos || w.sent["keep"] == "" {
+		t.Fatalf("old deletion cancelled new demand: pending=%v responses=%v", w.pending, stream.sent()[pos:])
+	}
+	next := sandboxResourceWithAttester(t, name, "new")
+	server.resources.publish(selectionSnapshot(t, []model.Resource{keep, next}))
+	if err := server.server.pushUpdate(stream, server.scope, log, watches, <-sub.Updates()); err != nil {
+		t.Fatal(err)
+	}
+	if w.pending.Contains(name) || w.sent[name] != next.Hash {
+		t.Fatalf("replacement missing: %v", w.sent)
 	}
 }

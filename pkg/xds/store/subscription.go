@@ -31,7 +31,7 @@ type Subscription interface {
 
 type subscriber struct {
 	updates chan Update
-	// Only notifyLocked reads this ID, after receiving the corresponding notice.
+	// Read under the store lock after receiving the corresponding notice.
 	mailboxID       uint64
 	types           sets.Set[string]
 	sandboxWorkload string
@@ -151,9 +151,6 @@ func (s *Store) affectedSubscribersLocked(update Update) map[uint64]*subscriber 
 	}
 	for typeURL := range affectedTypes {
 		subscribers := s.subscribersByType[typeURL]
-		if typeURL == model.SandboxType && !update.FullFor(typeURL) {
-			subscribers = s.sandboxSubscribersLocked(update.Candidates(typeURL))
-		}
 		if len(subscribers) == 0 {
 			continue
 		}
