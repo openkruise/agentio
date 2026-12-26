@@ -25,6 +25,7 @@ pub(super) fn parse<'a>(
         ));
     }
     Ok(ParsedRequest {
+        hostname: None,
         resolution: ResolveRequest {
             identity,
             connection_policy: false,

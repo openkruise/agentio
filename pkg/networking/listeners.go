@@ -360,7 +360,7 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 func (b *resourceBuilder) buildConnectHCM(config effectiveConfig) (*hcmv3.HttpConnectionManager, error) {
 	gateway := config.gateway
 	filters := []*hcmv3.HttpFilter{connectAuthorityHTTPFilter}
-	if len(gateway.GetTcpPassthrough()) > 0 {
+	if len(gateway.GetTcpPassthrough()) > 0 && !gateway.GetEnableHostnameConnect() {
 		// CIDR routes depend on the original address captured by this filter.
 		capture := &setstatehttpv3.Config{}
 		if err := filters[0].GetTypedConfig().UnmarshalTo(capture); err != nil {
@@ -369,7 +369,11 @@ func (b *resourceBuilder) buildConnectHCM(config effectiveConfig) (*hcmv3.HttpCo
 		capture.ClearRouteCache = true
 		filters[0] = httpFilter(filters[0].Name, b.pack(capture))
 	}
-	filters = append(filters, b.connectExtProcFilter(), connectWorkloadFilter())
+	filters = append(
+		filters,
+		b.connectExtProcFilter(gateway.GetEnableHostnameConnect()),
+		connectWorkloadFilter(gateway),
+	)
 	filters = append(filters, b.connectPolicyFilters()...)
 	// Identity-based descriptors must observe the Workload resolved by Porter.
 	if rateLimit := gateway.GetConnectRateLimit(); rateLimit != nil {
@@ -704,9 +708,14 @@ func (b *resourceBuilder) extProcFilter(
 }
 
 // CONNECT setup has a separate budget and cannot subscribe to tunnel bytes.
-func (b *resourceBuilder) connectExtProcFilter() *hcmv3.HttpFilter {
+func (b *resourceBuilder) connectExtProcFilter(enableHostnameConnect bool) *hcmv3.HttpFilter {
+	var metadata []*corev3.HeaderValue
+	if enableHostnameConnect {
+		metadata = []*corev3.HeaderValue{{Key: "x-agentio-enable-hostname-connect", Value: "true"}}
+	}
 	return httpFilter("envoy.filters.http.ext_proc", b.pack(&extprocv3.ExternalProcessor{
 		GrpcService: &corev3.GrpcService{
+			InitialMetadata: metadata,
 			TargetSpecifier: &corev3.GrpcService_EnvoyGrpc_{
 				EnvoyGrpc: &corev3.GrpcService_EnvoyGrpc{ClusterName: PorterCluster},
 			},
@@ -738,7 +747,7 @@ func (b *resourceBuilder) connectExtProcFilter() *hcmv3.HttpFilter {
 
 // Capture Porter's identity and policy before creating any internal connection.
 // Identity comes from the certificate or peer IP, independently of SNI policy.
-func connectWorkloadFilter() *hcmv3.HttpFilter {
+func connectWorkloadFilter(gateway *configv1.EgressGateway) *hcmv3.HttpFilter {
 	config := &setstatehttpv3.Config{}
 	for _, field := range []struct {
 		name string
@@ -786,6 +795,20 @@ func connectWorkloadFilter() *hcmv3.HttpFilter {
 		},
 		SkipIfEmpty: true,
 	})
+	if gateway.GetEnableHostnameConnect() {
+		// Refresh passthrough routes once both literal and resolved addresses are available.
+		config.ClearRouteCache = len(gateway.GetTcpPassthrough()) > 0
+		config.OnRequestHeaders = append(config.OnRequestHeaders, &setstatecommonv3.FilterStateValue{
+			Key: &setstatecommonv3.FilterStateValue_ObjectKey{
+				ObjectKey: "envoy.filters.listener.original_dst.local_ip",
+			},
+			Value: &setstatecommonv3.FilterStateValue_FormatString{
+				FormatString: formatString("%DYNAMIC_METADATA(agentio:resolved_address)%"),
+			},
+			SharedWithUpstream: setstatecommonv3.FilterStateValue_ONCE,
+			SkipIfEmpty:        true,
+		})
+	}
 	return httpFilter("agentio.connect_workload", mustPack(config))
 }
 

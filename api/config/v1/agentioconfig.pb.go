@@ -438,8 +438,11 @@ type EgressGateway struct {
 	// Reject application CONNECT requests with HTTP 403 on cleartext HTTP and
 	// terminated HTTPS. Defaults to false. Does not affect HBONE or opaque TCP.
 	DisableClientConnect bool `protobuf:"varint,17,opt,name=disable_client_connect,json=disableClientConnect,proto3" json:"disable_client_connect,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// Allow hostname:port on the native gateway's outer HBONE CONNECT.
+	// Porter resolves absolute names to IPv4. Defaults to IP literals only.
+	EnableHostnameConnect bool `protobuf:"varint,18,opt,name=enable_hostname_connect,json=enableHostnameConnect,proto3" json:"enable_hostname_connect,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *EgressGateway) Reset() {
@@ -587,6 +590,13 @@ func (x *EgressGateway) GetProxyTrustBundle() *UpstreamTrustBundle {
 func (x *EgressGateway) GetDisableClientConnect() bool {
 	if x != nil {
 		return x.DisableClientConnect
+	}
+	return false
+}
+
+func (x *EgressGateway) GetEnableHostnameConnect() bool {
+	if x != nil {
+		return x.EnableHostnameConnect
 	}
 	return false
 }
@@ -3267,7 +3277,7 @@ const file_api_config_v1_agentioconfig_proto_rawDesc = "" +
 	"\x11default_providers\x18\t \x01(\v2,.agentio.config.v1.DefaultExtensionProvidersR\x10defaultProviders\x12@\n" +
 	"\x0fbody_processing\x18\n" +
 	" \x01(\v2\x17.google.protobuf.StructR\x0ebodyProcessing\x12R\n" +
-	"\x12protected_backends\x18\v \x03(\v2#.agentio.config.v1.ProtectedBackendR\x11protectedBackends\"\xb1\t\n" +
+	"\x12protected_backends\x18\v \x03(\v2#.agentio.config.v1.ProtectedBackendR\x11protectedBackends\"\xe9\t\n" +
 	"\rEgressGateway\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1c\n" +
 	"\tnamespace\x18\x02 \x01(\tR\tnamespace\x12P\n" +
@@ -3286,7 +3296,8 @@ const file_api_config_v1_agentioconfig_proto_rawDesc = "" +
 	"\x0ftcp_passthrough\x18\x0e \x03(\v2&.agentio.config.v1.TcpPassthroughMatchR\x0etcpPassthrough\x12@\n" +
 	"\tdns_cache\x18\x0f \x01(\v2#.agentio.config.v1.DnsCacheSettingsR\bdnsCache\x12T\n" +
 	"\x12proxy_trust_bundle\x18\x10 \x01(\v2&.agentio.config.v1.UpstreamTrustBundleR\x10proxyTrustBundle\x124\n" +
-	"\x16disable_client_connect\x18\x11 \x01(\bR\x14disableClientConnect\"l\n" +
+	"\x16disable_client_connect\x18\x11 \x01(\bR\x14disableClientConnect\x126\n" +
+	"\x17enable_hostname_connect\x18\x12 \x01(\bR\x15enableHostnameConnect\"l\n" +
 	"\x13UpstreamTrustBundle\x12U\n" +
 	"\x12additional_sources\x18\x01 \x03(\v2&.agentio.config.v1.UpstreamTrustSourceR\x11additionalSources\"\xba\x01\n" +
 	"\x13UpstreamTrustSource\x12O\n" +

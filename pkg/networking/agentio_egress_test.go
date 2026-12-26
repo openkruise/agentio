@@ -25,6 +25,8 @@ import (
 	setstatehttpv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/set_filter_state/v3"
 	"google.golang.org/protobuf/encoding/protojson"
 
+	configv1 "github.com/openkruise/agentio/api/config/v1"
+	"github.com/openkruise/agentio/pkg/config"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
@@ -50,6 +52,48 @@ func TestGatewayFilterStateNamesStayIsolated(t *testing.T) {
 			) || strings.Contains(text, "%FILTER_STATE("+absent+":") {
 			t.Fatalf("expected consistent %s references without %s", want, absent)
 		}
+	}
+}
+
+func TestHostnameConnectOptIn(t *testing.T) {
+	gateway, err := config.Apply(
+		"enableHostnameConnect: true\ntcpPassthrough: [{ports: [3306]}]",
+		&configv1.EgressGateway{},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hcm, err := (&resourceBuilder{}).buildConnectHCM(effectiveConfig{gateway: gateway})
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := &setstatehttpv3.Config{}
+	processor := &extprocv3.ExternalProcessor{}
+	restore := &setstatehttpv3.Config{}
+	if err := hcm.HttpFilters[0].GetTypedConfig().UnmarshalTo(capture); err != nil {
+		t.Fatal(err)
+	}
+	if err := hcm.HttpFilters[1].GetTypedConfig().UnmarshalTo(processor); err != nil {
+		t.Fatal(err)
+	}
+	if err := hcm.HttpFilters[2].GetTypedConfig().UnmarshalTo(restore); err != nil {
+		t.Fatal(err)
+	}
+	metadata := processor.GetGrpcService().GetInitialMetadata()
+	if len(metadata) != 1 || metadata[0].Key != "x-agentio-enable-hostname-connect" || metadata[0].Value != "true" {
+		t.Fatalf("Porter opt-in metadata = %v", metadata)
+	}
+	if capture.ClearRouteCache || !restore.ClearRouteCache {
+		t.Fatal("passthrough routes must refresh only after Porter resolves the address")
+	}
+	address := restore.OnRequestHeaders[len(restore.OnRequestHeaders)-1]
+	if address.GetObjectKey() != "envoy.filters.listener.original_dst.local_ip" ||
+		address.GetSharedWithUpstream() != setstatecommonv3.FilterStateValue_ONCE || !address.GetSkipIfEmpty() ||
+		address.GetFormatString().
+			GetTextFormatSource().
+			GetInlineString() !=
+			"%DYNAMIC_METADATA(agentio:resolved_address)%" {
+		t.Fatalf("unexpected address restoration: %v", address)
 	}
 }
 

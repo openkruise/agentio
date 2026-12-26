@@ -425,6 +425,7 @@ Each entry in `egressGateways` matches a running gateway by verified workload id
 | `http` | `GatewayHttpSettings` | See below | Business HTTP protocol, stream timeout, and routing settings. |
 | `tcp` | `TcpSettings` | See below | TCP forwarding connection timeouts, including the TLS termination relay. |
 | `tcpPassthrough` | `TcpPassthroughMatch[]` | Empty | Forward matching original destination CIDRs/ports as TCP without HTTP/TLS inspection. |
+| `enableHostnameConnect` | Boolean | `false` | Accept `hostname:port` on the native gateway's outer [HBONE CONNECT](../design/egress-gateway-protocol-and-dfp.md#hbone-connect-targets). Porter resolves absolute names to IPv4 before CONNECT limits and destination checks. |
 | `disableClientConnect` | Boolean | `false` | Reject [client CONNECT requests](#client-configured-forward-proxies) with HTTP 403 on cleartext HTTP and terminated HTTPS. |
 | `connectRateLimit` | `LocalRateLimitSettings` | Unset | Local token-bucket limit for new HTTP/2 CONNECT streams. |
 | `connectConcurrencyLimit` | `ConnectConcurrencyLimitSettings` | Unset | Shared limits on active TCP CONNECT streams, grouped by trusted filter state. |
@@ -498,7 +499,10 @@ egressGateways:
 ```
 
 Entries are ORed. Within an entry, CIDRs and ports are ANDed; values within each
-list are ORed. CIDRs match the original destination IPv4/IPv6 address without DNS.
+list are ORed. CIDRs match the original destination IPv4/IPv6 address. With
+`enableHostnameConnect: true`, Porter resolves HBONE hostname targets as absolute DNS names.
+The gateway uses the first IPv4 answer for both CIDR matching and TCP passthrough.
+IP literals skip DNS.
 The first matching entry selects passthrough; all entries use the same forwarding
 behavior, so their order does not change which destinations bypass inspection.
 CIDRs with host bits are normalized to their network prefix (`10.20.1.2/16` matches
