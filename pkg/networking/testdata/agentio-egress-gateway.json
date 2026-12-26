@@ -1017,17 +1017,6 @@
                               "omitEmptyValues": true
                             },
                             "skipIfEmpty": true
-                          },
-                          {
-                            "objectKey": "envoy.filters.listener.original_dst.local_ip",
-                            "formatString": {
-                              "textFormatSource": {
-                                "inlineString": "%DYNAMIC_METADATA(agentio:resolved_address)%"
-                              },
-                              "omitEmptyValues": true
-                            },
-                            "sharedWithUpstream": "ONCE",
-                            "skipIfEmpty": true
                           }
                         ]
                       }

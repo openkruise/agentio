@@ -142,12 +142,22 @@ impl Processor {
         &self,
         message: extproc::ProcessingRequest,
     ) -> Result<extproc::ProcessingResponse, Status> {
+        self.handle_request(message, false).await
+    }
+
+    async fn handle_request(
+        &self,
+        message: extproc::ProcessingRequest,
+        enable_hostname_connect: bool,
+    ) -> Result<extproc::ProcessingResponse, Status> {
         let started = Instant::now();
         let attributes = message.attributes.get("envoy.filters.http.ext_proc");
         let parsed = match self.gateway {
-            Gateway::AgentioEgress => {
-                agentio_egress::parse(message.request_headers.as_ref(), attributes)
-            }
+            Gateway::AgentioEgress => agentio_egress::parse(
+                message.request_headers.as_ref(),
+                attributes,
+                enable_hostname_connect,
+            ),
             Gateway::Agentgateway => {
                 agentgateway::parse(message.request_headers.as_ref(), attributes)
             }
@@ -225,11 +235,16 @@ impl ExternalProcessor for Processor {
         request: Request<Streaming<extproc::ProcessingRequest>>,
     ) -> Result<Response<Self::ProcessStream>, Status> {
         let handler = self.clone();
+        // Only the gateway's ext_proc stream metadata can opt in, never CONNECT headers.
+        let enable_hostname_connect = request
+            .metadata()
+            .get("x-agentio-enable-hostname-connect")
+            .is_some_and(|value| value == "true");
         let mut input = request.into_inner();
         Ok(Response::new(Box::pin(async_stream::try_stream! {
             let message = input.message().await?
                 .ok_or_else(|| Status::invalid_argument("missing request headers"))?;
-            yield handler.handle(message).await?;
+            yield handler.handle_request(message, enable_hostname_connect).await?;
         })))
     }
 }
@@ -275,12 +290,13 @@ mod tests {
     async fn header_selection_preserves_raw_values_and_last_value_wins() {
         let cases = [
             (
-                "hostname CONNECT",
+                "client headers cannot enable hostname CONNECT",
                 vec![
                     header(":method", "CONNECT", b""),
                     header(":authority", "db-1.example.com:3306", b""),
+                    header("x-agentio-enable-hostname-connect", "true", b""),
                 ],
-                Some("tcp"),
+                None,
             ),
             (
                 "malformed hostname",

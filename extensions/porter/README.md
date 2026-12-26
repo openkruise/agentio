@@ -68,8 +68,11 @@ and port set merge their domains; intervening rules retain their precedence.
 It does not subscribe to or evaluate TrafficPolicy; `ENABLE_TRAFFIC_POLICY` is removed.
 TrafficPolicy retains its sandbox execution point and ingress/egress semantics.
 
-CONNECT authority accepts IPv4 `IP:port`, IPv6 `[IP]:port` or `hostname:port` with
-a port in 1–65535. After authentication and policy discovery, Porter looks up
+CONNECT authority defaults to IPv4 `IP:port` or IPv6 `[IP]:port` with a port in
+1–65535. With `enableHostnameConnect: true`, the native gateway sets
+`x-agentio-enable-hostname-connect: true` on the internal ext_proc gRPC stream
+to allow `hostname:port`. A client CONNECT header cannot enable this option.
+After authentication and policy discovery, Porter looks up
 hostnames as absolute names within the remaining request timeout. The process
 shares one Hickory resolver with its own DNS cache, independent of Envoy's
 `dnsCache`. At most 4096 lookups may be outstanding. An unavailable slot,

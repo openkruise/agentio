@@ -19,6 +19,7 @@ use crate::{
 pub(super) fn parse<'a>(
     request_headers: Option<&extproc::HttpHeaders>,
     attributes: Option<&'a prost_types::Struct>,
+    enable_hostname_connect: bool,
 ) -> Result<ParsedRequest<'a>, Status> {
     let headers = headers(request_headers)?;
     if headers.method != "CONNECT" || headers.authority.is_empty() {
@@ -27,7 +28,7 @@ pub(super) fn parse<'a>(
         ));
     }
     Ok(ParsedRequest {
-        hostname: parse_target(&headers.authority)?,
+        hostname: parse_target(&headers.authority, enable_hostname_connect)?,
         resolution: ResolveRequest {
             identity: identity(attributes),
             connection_policy: true,
@@ -35,15 +36,23 @@ pub(super) fn parse<'a>(
     })
 }
 
-fn parse_target(authority: &str) -> Result<Option<(String, u16)>, Status> {
-    let invalid = || Status::invalid_argument("invalid CONNECT host:port");
+fn parse_target(
+    authority: &str,
+    enable_hostname_connect: bool,
+) -> Result<Option<(String, u16)>, Status> {
     if let Ok(address) = authority.parse::<std::net::SocketAddr>() {
         return if address.port() == 0 {
-            Err(invalid())
+            Err(Status::invalid_argument("invalid CONNECT port"))
         } else {
             Ok(None)
         };
     }
+    if !enable_hostname_connect {
+        return Err(Status::invalid_argument(
+            "CONNECT target must be numeric IP:port",
+        ));
+    }
+    let invalid = || Status::invalid_argument("invalid CONNECT host:port");
     let (host, port) = authority.rsplit_once(':').ok_or_else(invalid)?;
     if !port.bytes().all(|b| b.is_ascii_digit()) {
         return Err(invalid());
@@ -168,16 +177,18 @@ mod tests {
     #[test]
     fn only_hostnames_need_absolute_dns_queries() {
         for target in ["192.0.2.1:443", "[2001:db8::1]:443"] {
-            assert_eq!(parse_target(target).unwrap(), None);
+            assert_eq!(parse_target(target, false).unwrap(), None);
+            assert_eq!(parse_target(target, true).unwrap(), None);
         }
         for target in ["db.team:3306", "db.team.:3306"] {
+            assert!(parse_target(target, false).is_err());
             assert_eq!(
-                parse_target(target).unwrap(),
+                parse_target(target, true).unwrap(),
                 Some(("db.team.".into(), 3306))
             );
         }
         for target in ["db", "db:0", "db:+80", "db:65536", "db..team:443", ":443"] {
-            assert!(parse_target(target).is_err(), "{target}");
+            assert!(parse_target(target, true).is_err(), "{target}");
         }
     }
 }

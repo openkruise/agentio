@@ -413,6 +413,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 	}{
 		{"http_http", false, false, false, ""}, {"http_https", false, true, false, ""},
 		{"http_hostname_connect", false, false, false, ""},
+		{"http_hostname_disabled", false, false, false, ""},
 		{"only_proxy_https", false, true, false, ""},
 		{"only_proxy_origin_https_via_http", true, false, false, ""}, {"only_proxy_origin_https_via_https", true, true, false, ""},
 		{"sequence_http_http", false, false, false, ""}, {"sequence_http_https", false, true, false, ""},
@@ -882,7 +883,11 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 				proxyTrust = ""
 			}
 			gatewayConfig := &configv1.EgressGateway{
-				ExtProc: &configv1.ExtProcProvider{Service: "127.0.0.1", Port: uint32(rpc.Addr().(*net.TCPAddr).Port)},
+				EnableHostnameConnect: c.name == "http_hostname_connect",
+				ExtProc: &configv1.ExtProcProvider{
+					Service: "127.0.0.1",
+					Port:    uint32(rpc.Addr().(*net.TCPAddr).Port),
+				},
 			}
 			if strings.Contains(c.name, "no_primary") {
 				gatewayConfig.ExtProc = nil
@@ -957,7 +962,7 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 			conn = hbone
 			// CONNECT establishes the fixture's authenticated connection boundary.
 			destination := "192.0.2.10:" + originPort
-			if c.name == "http_hostname_connect" {
+			if c.name == "http_hostname_connect" || c.name == "http_hostname_disabled" {
 				// The inner HTTP Host still selects origin.test through the proxy.
 				destination = net.JoinHostPort("a.test", originPort)
 			}
@@ -977,6 +982,12 @@ func TestUpstreamProxyIntegration(t *testing.T) {
 			}
 			reader := bufio.NewReader(conn)
 			response, err := http.ReadResponse(reader, &http.Request{Method: "CONNECT"})
+			if c.name == "http_hostname_disabled" {
+				if err != nil || response.StatusCode != http.StatusInternalServerError {
+					t.Fatalf("expected rejection of hostname CONNECT by default: %v %v", response, err)
+				}
+				return
+			}
 			if err != nil || response.StatusCode != 200 {
 				t.Fatalf("outer CONNECT: %v %v", response, err)
 			}

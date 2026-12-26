@@ -63,7 +63,7 @@ tcp:
 		func() *listenerv3.Listener { return &listenerv3.Listener{} },
 	)
 	for _, filter := range findHCM(t, listeners[ConnectTerminate]).HttpFilters {
-		if filter.Name != "agentio.connect_workload" {
+		if filter.Name != "agentio.connect_authority" && filter.Name != "connect_authority" {
 			continue
 		}
 		capture := &setstatehttpv3.Config{}

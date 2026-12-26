@@ -4,11 +4,13 @@
 
 ## HBONE CONNECT targets
 
-The native `agentio-egress` gateway accepts `IP:port`, `[IPv6]:port` and `hostname:port` on the outer CONNECT. After identity and policy discovery, Porter resolves hostnames as absolute DNS names, without appending the Pod's search domains. It returns the first IPv4 address and the requested port in `agentio:resolved_address`. DNS failure, timeout or an empty IPv4 answer returns HTTP 503 before the tunnel opens. IP literals keep the original Envoy address capture and skip Porter DNS.
+By default the native `agentio-egress` gateway accepts only `IP:port` and `[IPv6]:port` on the outer CONNECT. Set `enableHostnameConnect: true` on an `egressGateways` entry to also accept `hostname:port`. With the setting omitted or false, Envoy retains the IP-only listener configuration and Porter rejects hostnames before discovery or DNS.
+
+When enabled, Envoy signals the opt-in through its gRPC stream to Porter. After identity and policy discovery, Porter resolves hostnames as absolute DNS names, without appending the Pod's search domains. It returns the first IPv4 address and the requested port in `agentio:resolved_address`. DNS failure, timeout or an empty IPv4 answer returns HTTP 503 before the tunnel opens. IP literals keep the original Envoy address capture and skip Porter DNS.
 
 The gateway keeps the original authority in `agentio.connect.authority` and uses the first IPv4 answer and the requested port as the original destination for this stream. CIDR routing, ServiceEntry endpoint matching and raw TCP use that same address. Raw TCP does not retry another answer on denial. HTTP Host and TLS SNI retain their existing routing and authorization semantics. Supplying a hostname does not grant domain-based access.
 
-Porter DNS runs before CONNECT rate limiting and final destination authorization. A rejected connection can therefore cause a DNS query. Envoy restores the address before evaluating rate-limit descriptors and TCP passthrough routes. Deploy the listener configuration first, then upgrade Porter before enabling hostname clients.
+Porter DNS runs before CONNECT rate limiting and final destination authorization. A rejected connection can therefore cause a DNS query. Envoy restores the address before evaluating rate-limit descriptors and TCP passthrough routes. Upgrade Agentiod and Porter before enabling the setting. Toggling it updates the CONNECT listener and can drain existing tunnels.
 
 ## Protocol detection and server-first connections
 

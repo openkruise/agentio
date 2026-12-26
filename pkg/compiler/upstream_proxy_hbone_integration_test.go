@@ -84,17 +84,23 @@ func TestHostnameConnectServerFirst(t *testing.T) {
 			Namespace: "ns",
 			Name:      "egress",
 			Config: &configv1.EgressGateway{
+				EnableHostnameConnect: true,
 				TcpPassthrough: []*configv1.TcpPassthroughMatch{{
 					Cidrs: []string{"0.0.0.0/0"},
 					Ports: []uint32{port},
 				}},
 				ConnectRateLimit: &configv1.LocalRateLimitSettings{
 					Descriptors: []*configv1.RateLimitDescriptor{{
-						Entries: []*configv1.RateLimitEntry{{
-							Key:   "port",
-							Value: "origin",
-							Cel:   fmt.Sprintf(`filter_state["envoy.filters.listener.original_dst.local_ip"].port == %d ? "origin" : "other"`, port),
-						}},
+						Entries: []*configv1.RateLimitEntry{
+							{
+								Key:   "port",
+								Value: "origin",
+								Cel: fmt.Sprintf(
+									`filter_state["envoy.filters.listener.original_dst.local_ip"].port == %d ? "origin" : "other"`,
+									port,
+								),
+							},
+						},
 						TokenBucket: &configv1.TokenBucket{
 							MaxTokens:     2,
 							TokensPerFill: 2,
@@ -350,7 +356,7 @@ func TestUpstreamProxyOnMixedSNIHBONEStreams(t *testing.T) {
 					Gateway: model.Gateway{
 						Namespace: "ns",
 						Name:      "egress",
-						Config:    &configv1.EgressGateway{},
+						Config:    &configv1.EgressGateway{EnableHostnameConnect: tc.fqdn},
 					},
 					TrustDomain:         "cluster.local",
 					UpstreamTrustBundle: caA.pem,
