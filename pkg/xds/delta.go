@@ -168,7 +168,9 @@ func (s *Server) handleRequest(
 		return nil
 	}
 	snapshot := s.resources.Snapshot()
-	if !initial && !watch.wildcard &&
+	withdraw := len(watch.sandboxAliases) != 0 &&
+		watch.retireSandboxAliases(snapshot, request.GetResourceNamesUnsubscribe())
+	if !initial && !watch.wildcard && !withdraw &&
 		(scope.Class == model.ClientAgentioEgress || scope.Class == model.ClientEPE) {
 		if view, ok := demandReconciliationView(snapshot, typeURL, scope, watch,
 			request.GetResourceNamesSubscribe(), request.GetResourceNamesUnsubscribe()); ok {
@@ -485,6 +487,10 @@ func (s *Server) sendDeltaResponse(
 		}
 		for _, resource := range resources {
 			watch.sent[resource.Name] = resource.Version
+		}
+		if request.TypeURL == model.SandboxType &&
+			(request.Scope.Class == model.ClientAgentioEgress || request.Scope.Class == model.ClientEPE) {
+			watch.recordSandboxAliases(resources)
 		}
 	}
 	if watch.trackAcks {
