@@ -58,8 +58,8 @@ type watchState struct {
 	denied sets.Set[string]
 	// pending contains initial demands deferred until publication or source removal.
 	pending sets.Set[string]
-	// Only explicitly watched Sandbox aliases need their last delivered wire name.
-	sandboxAliases map[string]string
+	// Only explicitly watched Sandbox aliases need their last delivery.
+	sandboxAliases map[string]sandboxDelivery
 	// Immutable across generation passes until the subscription changes.
 	nameSnapshot []string
 }
@@ -274,6 +274,10 @@ func demandSubscriptionView(snapshot model.ResourceSet, typeURL string, names []
 	return SubscriptionView{names: sortedNames(sets.New(names...))}, true
 }
 
+type sandboxDelivery struct {
+	name, version string
+}
+
 func (w *watchState) recordSandboxAliases(resources []*discoveryv3.Resource) {
 	for _, resource := range resources {
 		for _, alias := range resource.Aliases {
@@ -281,30 +285,11 @@ func (w *watchState) recordSandboxAliases(resources []*discoveryv3.Resource) {
 				continue
 			}
 			if w.sandboxAliases == nil {
-				w.sandboxAliases = make(map[string]string)
+				w.sandboxAliases = make(map[string]sandboxDelivery)
 			}
-			w.sandboxAliases[alias] = resource.Name
+			w.sandboxAliases[alias] = sandboxDelivery{resource.Name, resource.Version}
 		}
 	}
-}
-
-// An alias can disappear from the snapshot before its withdrawal reaches this
-// stream. Reconcile that withdrawal before a new demand for the same wire name.
-func (w *watchState) retireSandboxAliases(snapshot model.ResourceSet, names []string) bool {
-	needsWithdrawal := false
-	for _, alias := range names {
-		name, found := w.sandboxAliases[alias]
-		if !found {
-			continue
-		}
-		delete(w.sandboxAliases, alias)
-		if _, sent := w.sent[name]; sent {
-			if _, published := snapshot.Get(model.ResourceKey{TypeURL: model.SandboxType, Name: name}); !published {
-				needsWithdrawal = true
-			}
-		}
-	}
-	return needsWithdrawal
 }
 
 // demandReconciliationView also limits cache-eviction reconciliation to the
@@ -318,34 +303,46 @@ func demandReconciliationView(snapshot model.ResourceSet, typeURL string, scope 
 	if len(unsubscribed) == 0 {
 		return view, ok
 	}
-	if typeURL == model.SandboxType && (len(subscribed) == 0 || ok) {
+	if typeURL == model.SandboxType {
+		full := len(subscribed) > 0 && !ok
 		view.sent = make(map[string]string)
 		names := sets.New(view.names...)
 		for _, name := range unsubscribed {
-			if name == "*" {
-				return SubscriptionView{}, false
+			last, tracked := watch.sandboxAliases[name]
+			if tracked {
+				delete(watch.sandboxAliases, name)
 			}
 			resources := snapshot.Lookup(typeURL, name)
+			if name == "*" || len(resources) > 1 {
+				full = true
+				continue
+			}
+			// A deletion can be queued while the alias is missing or rebound.
+			// Finish the batch so live evictions are forgotten before a full diff.
+			delivered := tracked && watch.sent[last.name] == last.version
+			if delivered && (len(resources) == 0 || resources[0].XDSName != last.name) {
+				if _, published := snapshot.Get(model.ResourceKey{TypeURL: typeURL, Name: last.name}); !published {
+					full = true
+				}
+			}
 			if len(resources) == 0 {
 				continue
 			}
-			if len(resources) != 1 {
-				return SubscriptionView{}, false
-			}
 			resource := resources[0]
-			retained := watch.names.Contains(resource.XDSName)
-			for _, alias := range resource.Aliases {
-				retained = retained || watch.names.Contains(alias)
-			}
-			if !retained {
-				// Forget an evicted alias without withdrawing a subsequent demand.
-				delete(watch.sent, resource.XDSName)
+			if !resourceNamesMatch(resource, watch.names.Contains) {
+				// A late unsubscribe must not erase a newer delivery for another alias.
+				if delivered && last.name == resource.XDSName {
+					delete(watch.sent, last.name)
+				}
 				continue
 			}
 			names.Insert(resource.XDSName)
 			if version, sent := watch.sent[resource.XDSName]; sent {
 				view.sent[resource.XDSName] = version
 			}
+		}
+		if full {
+			return SubscriptionView{}, false
 		}
 		view.names = sortedNames(names)
 		return view, true

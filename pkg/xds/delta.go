@@ -168,9 +168,7 @@ func (s *Server) handleRequest(
 		return nil
 	}
 	snapshot := s.resources.Snapshot()
-	withdraw := len(watch.sandboxAliases) != 0 &&
-		watch.retireSandboxAliases(snapshot, request.GetResourceNamesUnsubscribe())
-	if !initial && !watch.wildcard && !withdraw &&
+	if !initial && !watch.wildcard &&
 		(scope.Class == model.ClientAgentioEgress || scope.Class == model.ClientEPE) {
 		if view, ok := demandReconciliationView(snapshot, typeURL, scope, watch,
 			request.GetResourceNamesSubscribe(), request.GetResourceNamesUnsubscribe()); ok {
@@ -182,6 +180,10 @@ func (s *Server) handleRequest(
 				Full:            true,
 				SubscribedNames: append([]string(nil), request.GetResourceNamesSubscribe()...),
 			}, true, watches[model.WorkloadType])
+		}
+	} else if watch.wildcard && len(watch.sandboxAliases) != 0 {
+		for _, alias := range request.GetResourceNamesUnsubscribe() {
+			delete(watch.sandboxAliases, alias)
 		}
 	}
 	return s.generateAndSend(stream, connLog, watch, GenerationRequest{

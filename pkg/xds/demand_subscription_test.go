@@ -460,3 +460,86 @@ func TestQueuedSandboxDeletionBeforeNewDemand(t *testing.T) {
 		t.Fatalf("replacement missing: %v", w.sent)
 	}
 }
+
+func TestSandboxBatchEvictionWithQueuedWithdrawal(t *testing.T) {
+	old := sandboxResource(t, "kruise:a")
+	old.Aliases = []string{"demo/s"}
+	live := sandboxResource(t, "kruise:b")
+	live.Aliases = []string{"demo/live"}
+	replacement := sandboxResource(t, "kruise:c")
+	replacement.Aliases = old.Aliases
+	moved := sandboxResourceWithAttester(t, live.XDSName, "other")
+	moved.Aliases = old.Aliases
+	next := sandboxResource(t, "kruise:d")
+	next.Aliases = live.Aliases
+
+	for _, tc := range []struct {
+		name    string
+		current []model.Resource
+		retire  []string
+		removed []string
+		kept    []string
+	}{
+		// Evicting a still-published alias must not fail a new demand for its UID.
+		{"rebound", []model.Resource{replacement, live}, []string{"demo/s", "demo/live"}, []string{old.XDSName}, nil},
+		{"deleted", []model.Resource{live}, []string{"demo/s", "demo/live"}, []string{old.XDSName}, nil},
+		// The new owner of demo/s was previously delivered for demo/live.
+		// Retiring demo/s must not suppress the withdrawal of that old binding.
+		{
+			"transferred", []model.Resource{moved, next}, []string{"demo/s"},
+			[]string{old.XDSName, live.XDSName}, []string{next.XDSName},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newTestServer(t, gatewayScope(), []model.Resource{old, live}, nil)
+			stream := newFakeStream(t.Context(), 1)
+			sub := server.resources.Subscribe(t.Context(), server.scope)
+			watches := map[string]*watchState{}
+			initial := nodeRequest(model.SandboxType, "demo/s", "demo/live")
+			if err := server.server.handleRequest(stream, server.scope, log, watches, sub, initial); err != nil {
+				t.Fatal(err)
+			}
+			w := watches[model.SandboxType]
+			if w.sent[old.XDSName] == "" || w.sent[live.XDSName] == "" {
+				t.Fatal("missing initial Sandbox", w.sent)
+			}
+			// Advance the snapshot without consuming the queued deletion.
+			server.resources.publish(selectionSnapshot(t, tc.current))
+			retire := request(model.SandboxType)
+			retire.ResourceNamesUnsubscribe = tc.retire
+			if err := server.server.handleRequest(stream, server.scope, log, watches, sub, retire); err != nil {
+				t.Fatal(err)
+			}
+			responses := stream.sent()
+			if len(responses) != 2 || !slices.Equal(responses[1].RemovedResources, tc.removed) ||
+				!slices.Equal(resourceNames(responses[1]), tc.kept) {
+				t.Fatalf("unexpected Sandbox responses: %v", responses)
+			}
+			if !slices.Equal(newSubscriptionView(w).SentNames(), tc.kept) {
+				t.Fatalf("unexpected retained Sandbox versions: %v", w.sent)
+			}
+		})
+	}
+}
+
+func TestLateSandboxAliasEvictionPreservesMovedUID(t *testing.T) {
+	// A UID moved from x to y. Before the unsubscribe for x arrives, it
+	// moves again, possibly back to x. The withdrawal for y is still queued.
+	for _, alias := range []string{"demo/z", "demo/x"} {
+		latest := sandboxResource(t, "kruise:a")
+		latest.Aliases = []string{alias}
+		watch := &watchState{
+			names: sets.New("demo/y"),
+			sent:  map[string]string{latest.XDSName: "v2"},
+			sandboxAliases: map[string]sandboxDelivery{
+				"demo/x": {latest.XDSName, "v1"},
+				"demo/y": {latest.XDSName, "v2"},
+			},
+		}
+		demandReconciliationView(selectionSnapshot(t, []model.Resource{latest}), model.SandboxType,
+			gatewayScope(), watch, nil, []string{"demo/x"})
+		if watch.sent[latest.XDSName] != "v2" {
+			t.Fatalf("late unsubscribe suppressed the withdrawal for demo/y after moving to %s", alias)
+		}
+	}
+}
