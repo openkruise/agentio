@@ -181,10 +181,6 @@ func (s *Server) handleRequest(
 				SubscribedNames: append([]string(nil), request.GetResourceNamesSubscribe()...),
 			}, true, watches[model.WorkloadType])
 		}
-	} else if watch.wildcard && len(watch.sandboxAliases) != 0 {
-		for _, alias := range request.GetResourceNamesUnsubscribe() {
-			delete(watch.sandboxAliases, alias)
-		}
 	}
 	return s.generateAndSend(stream, connLog, watch, GenerationRequest{
 		Scope:           scope,
@@ -489,10 +485,6 @@ func (s *Server) sendDeltaResponse(
 		}
 		for _, resource := range resources {
 			watch.sent[resource.Name] = resource.Version
-		}
-		if request.TypeURL == model.SandboxType &&
-			(request.Scope.Class == model.ClientAgentioEgress || request.Scope.Class == model.ClientEPE) {
-			watch.recordSandboxAliases(resources)
 		}
 	}
 	if watch.trackAcks {
