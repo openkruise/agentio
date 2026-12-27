@@ -422,8 +422,24 @@ func (b *resourceBuilder) buildConnectHCM(config effectiveConfig) (*hcmv3.HttpCo
 	return hcm, nil
 }
 
+// The first ext_proc reads its route configuration before modifying any headers.
+// Refresh here so later mutations still honor the processor's clear_route_cache.
+func (b *resourceBuilder) retryBufferFilter() *hcmv3.HttpFilter {
+	return httpFilter("agentio.retry_buffer", b.pack(&setstatehttpv3.Config{
+		OnRequestHeaders: []*setstatecommonv3.FilterStateValue{{
+			Key:        &setstatecommonv3.FilterStateValue_ObjectKey{ObjectKey: retryProtocolKey},
+			FactoryKey: "envoy.string",
+			Value:      &setstatecommonv3.FilterStateValue_FormatString{FormatString: formatString("%PROTOCOL%")},
+		}},
+		ClearRouteCache: true,
+	}))
+}
+
 func (b *resourceBuilder) buildForwardExtProcFilters(config effectiveConfig) ([]*hcmv3.HttpFilter, error) {
 	var filters []*hcmv3.HttpFilter
+	if config.canInspectRequestBody() {
+		filters = append(filters, b.retryBufferFilter())
+	}
 	if config.extProc != nil {
 		filter, err := b.extProcFilter(config.extProc, "envoy.filters.http.ext_proc", ExtProcCluster)
 		if err != nil {

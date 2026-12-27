@@ -30,7 +30,6 @@ import (
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
-	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/model"
@@ -95,6 +94,18 @@ type effectiveConfig struct {
 	additionalExtProcs    []*configv1.ExtProcProvider
 	bodyProcessingEnabled bool
 	telemetry             *telemetry.Output
+}
+
+func (c effectiveConfig) canInspectRequestBody() bool {
+	if c.extProc == nil {
+		return false
+	}
+	if c.extProc.GetRequest().GetHeaderMode() != configv1.HeaderSendMode_SKIP {
+		return true
+	}
+	return slices.ContainsFunc(c.additionalExtProcs, func(p *configv1.ExtProcProvider) bool {
+		return p.GetRequest().GetHeaderMode() != configv1.HeaderSendMode_SKIP
+	})
 }
 
 // GatewayCompilation retains static resources and accepted Service bindings for independent EDS updates.
@@ -183,17 +194,6 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Bound buffered HTTP inspections without raising listener-wide flow control limits.
-	if effective.extProc != nil {
-		for _, route := range routes {
-			if route.Name != HTTPForwardProxy && route.Name != TLSConnectOriginate {
-				continue
-			}
-			for _, host := range route.VirtualHosts {
-				host.RequestBodyBufferLimit = wrapperspb.UInt64(model.MaxHTTPCalloutBodyBytes)
-			}
-		}
-	}
 	listeners, err := b.listeners(effective, inputs.TrustDomain)
 	if err != nil {
 		return nil, err
@@ -238,6 +238,18 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 		}
 		if err := validatePatchedMessages(clusters, listeners, routes, extensionConfigurations); err != nil {
 			return nil, err
+		}
+	}
+
+	// Derive the HTTP/1 retry route after EnvoyFilter patches so both passes
+	// have the same route order, actions and per-filter configuration.
+	if effective.canInspectRequestBody() {
+		for _, route := range routes {
+			if route.Name == HTTPForwardProxy || route.Name == TLSConnectOriginate {
+				for _, host := range route.VirtualHosts {
+					setInspectionBufferLimits(host)
+				}
+			}
 		}
 	}
 

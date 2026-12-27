@@ -1532,6 +1532,25 @@
                       }
                     },
                     {
+                      "name": "agentio.retry_buffer",
+                      "typedConfig": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config",
+                        "onRequestHeaders": [
+                          {
+                            "objectKey": "agentio.retry.protocol",
+                            "factoryKey": "envoy.string",
+                            "formatString": {
+                              "textFormatSource": {
+                                "inlineString": "%PROTOCOL%"
+                              },
+                              "omitEmptyValues": true
+                            }
+                          }
+                        ],
+                        "clearRouteCache": true
+                      }
+                    },
+                    {
                       "name": "envoy.filters.http.ext_proc",
                       "typedConfig": {
                         "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor",
@@ -1962,6 +1981,25 @@
                     "routeConfigName": "http_forward_proxy"
                   },
                   "httpFilters": [
+                    {
+                      "name": "agentio.retry_buffer",
+                      "typedConfig": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config",
+                        "onRequestHeaders": [
+                          {
+                            "objectKey": "agentio.retry.protocol",
+                            "factoryKey": "envoy.string",
+                            "formatString": {
+                              "textFormatSource": {
+                                "inlineString": "%PROTOCOL%"
+                              },
+                              "omitEmptyValues": true
+                            }
+                          }
+                        ],
+                        "clearRouteCache": true
+                      }
+                    },
                     {
                       "name": "envoy.filters.http.ext_proc",
                       "typedConfig": {
@@ -3071,6 +3109,43 @@
               {
                 "name": "default",
                 "match": {
+                  "prefix": "/",
+                  "filterState": [
+                    {
+                      "key": "agentio.retry.protocol",
+                      "stringMatch": {
+                        "prefix": "HTTP/1."
+                      }
+                    }
+                  ]
+                },
+                "route": {
+                  "cluster": "PassthroughCluster",
+                  "timeout": "4s",
+                  "retryPolicy": {
+                    "retryOn": "connect-failure,refused-stream",
+                    "numRetries": 3,
+                    "perTryTimeout": "1s",
+                    "retryHostPredicate": [
+                      {
+                        "name": "envoy.retry_host_predicates.previous_hosts",
+                        "typedConfig": {
+                          "@type": "type.googleapis.com/envoy.extensions.retry.host.previous_hosts.v3.PreviousHostsPredicate"
+                        }
+                      }
+                    ],
+                    "hostSelectionRetryMaxAttempts": "5"
+                  },
+                  "maxGrpcTimeout": "4s"
+                },
+                "decorator": {
+                  "operation": "http_forward_proxy"
+                },
+                "requestBodyBufferLimit": "1048576"
+              },
+              {
+                "name": "default",
+                "match": {
                   "prefix": "/"
                 },
                 "route": {
@@ -3374,6 +3449,33 @@
                     }
                   }
                 }
+              },
+              {
+                "name": "default",
+                "match": {
+                  "prefix": "/",
+                  "filterState": [
+                    {
+                      "key": "agentio.retry.protocol",
+                      "stringMatch": {
+                        "prefix": "HTTP/1."
+                      }
+                    }
+                  ]
+                },
+                "route": {
+                  "cluster": "PassthroughCluster",
+                  "timeout": "12s",
+                  "retryPolicy": {
+                    "retryOn": "reset-before-request",
+                    "numRetries": 2
+                  },
+                  "maxGrpcTimeout": "12s"
+                },
+                "decorator": {
+                  "operation": "http_forward_proxy"
+                },
+                "requestBodyBufferLimit": "1048576"
               },
               {
                 "name": "default",
@@ -3840,6 +3942,43 @@
               {
                 "name": "default",
                 "match": {
+                  "prefix": "/",
+                  "filterState": [
+                    {
+                      "key": "agentio.retry.protocol",
+                      "stringMatch": {
+                        "prefix": "HTTP/1."
+                      }
+                    }
+                  ]
+                },
+                "route": {
+                  "cluster": "tls_connect_originate",
+                  "timeout": "4s",
+                  "retryPolicy": {
+                    "retryOn": "connect-failure,refused-stream",
+                    "numRetries": 3,
+                    "perTryTimeout": "1s",
+                    "retryHostPredicate": [
+                      {
+                        "name": "envoy.retry_host_predicates.previous_hosts",
+                        "typedConfig": {
+                          "@type": "type.googleapis.com/envoy.extensions.retry.host.previous_hosts.v3.PreviousHostsPredicate"
+                        }
+                      }
+                    ],
+                    "hostSelectionRetryMaxAttempts": "5"
+                  },
+                  "maxGrpcTimeout": "4s"
+                },
+                "decorator": {
+                  "operation": "tls_connect_originate"
+                },
+                "requestBodyBufferLimit": "1048576"
+              },
+              {
+                "name": "default",
+                "match": {
                   "prefix": "/"
                 },
                 "route": {
@@ -4248,6 +4387,33 @@
                 "decorator": {
                   "operation": "tls_websocket_originate"
                 }
+              },
+              {
+                "name": "default",
+                "match": {
+                  "prefix": "/",
+                  "filterState": [
+                    {
+                      "key": "agentio.retry.protocol",
+                      "stringMatch": {
+                        "prefix": "HTTP/1."
+                      }
+                    }
+                  ]
+                },
+                "route": {
+                  "cluster": "tls_connect_originate",
+                  "timeout": "12s",
+                  "retryPolicy": {
+                    "retryOn": "reset-before-request",
+                    "numRetries": 2
+                  },
+                  "maxGrpcTimeout": "12s"
+                },
+                "decorator": {
+                  "operation": "tls_connect_originate"
+                },
+                "requestBodyBufferLimit": "1048576"
               },
               {
                 "name": "default",
