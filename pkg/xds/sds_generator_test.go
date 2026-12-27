@@ -34,6 +34,7 @@ import (
 type fakeCertificateProvider struct {
 	certificate mitm.SignedCertificate
 	signCalls   int
+	authCalls   int
 	err         error
 	revision    string
 	authErr     error
@@ -43,7 +44,10 @@ func (f *fakeCertificateProvider) Get(context.Context, model.ClientScope, string
 	f.signCalls++
 	return f.certificate, f.err
 }
-func (f *fakeCertificateProvider) Authorize(model.ClientScope) error { return f.authErr }
+func (f *fakeCertificateProvider) Authorize(model.ClientScope) error {
+	f.authCalls++
+	return f.authErr
+}
 func (f *fakeCertificateProvider) SignerRevision() string {
 	if f.revision != "" {
 		return f.revision
@@ -286,6 +290,9 @@ func TestSDSCertificateRemainingTTL(t *testing.T) {
 				if wire[0].Version != version || wire[0].GetTtl().AsDuration() != lifetime/2 {
 					t.Fatalf("resubscribe changed version or extended lifetime: %v", wire[0])
 				}
+				if provider.authCalls != 1 {
+					t.Fatalf("expected only the passive refresh to call Authorize, got %d calls", provider.authCalls)
+				}
 				// A generated result may wait in a queue before it is serialized.
 				time.Sleep(lifetime / 2)
 				wire, removed, err = validateGeneratedDelta(model.SecretType, delta)
@@ -359,6 +366,9 @@ func TestSDSExplicitDemandDoesNotResignOtherNames(t *testing.T) {
 	if provider.signCalls != 1 || len(delta.Removed) != 0 ||
 		!slices.Equal(selectedNames(delta.Resources), []string{"b.example.com"}) {
 		t.Fatalf("explicit demand affected unrelated names: %v", delta)
+	}
+	if provider.authCalls != 1 {
+		t.Fatalf("expected one authorization for both retained names, got %d", provider.authCalls)
 	}
 }
 
