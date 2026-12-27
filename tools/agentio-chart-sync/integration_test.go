@@ -128,6 +128,9 @@ func TestManagerMasterModesAndConfiguration(t *testing.T) {
 				if epe == "managed" && !strings.Contains(all, "agentio-epe.custom-agentio.svc.cluster.example") {
 					t.Error("managed EPE uses the wrong namespace or domain")
 				}
+				if epe == "managed" && !strings.Contains(all, "--security-profile-source=xds") {
+					t.Error("managed EPE must default to xDS")
+				}
 				if epe == "external" && !strings.Contains(all, "epe.external") {
 					t.Error("external EPE is missing")
 				}

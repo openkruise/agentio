@@ -8,6 +8,7 @@ metadata:
   labels:
     {{- include "agentio.epe.labels" . | nindent 4 }}
 rules:
+  {{- if eq .Values.agentio.epe.securityProfileSource "kubernetes" }}
   - apiGroups: ["agents.kruise.io"]
     resources: ["securityprofiles", "globalsecurityprofiles"]
     verbs: ["get", "list", "watch"]
@@ -19,6 +20,7 @@ rules:
   - apiGroups: ["apiextensions.k8s.io"]
     resources: ["customresourcedefinitions"]
     verbs: ["get", "list", "watch"]
+  {{- end }}
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["get", "list", "watch"]

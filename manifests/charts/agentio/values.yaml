@@ -381,8 +381,8 @@ egressGateway:
     enabled: false
 
 epe:
-  # Profile body source: kubernetes (informer cache) or xds (control plane).
-  securityProfileSource: kubernetes
+  # Profile body source: xds (control plane) or kubernetes (informer cache).
+  securityProfileSource: xds
   # Retain deleted administrator profiles in kubernetes mode; 0s disables.
   profileDeletionGracePeriod: 60s
   xdsCache:
