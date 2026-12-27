@@ -23,7 +23,7 @@ impl Gzip {
     }
 
     // StreamEnd includes verification of the gzip member's CRC and length.
-    // RFC 1952 permits more members in the same request, even across callbacks.
+    // RFC 1952 permits more members in the same body, even across callbacks.
     pub(super) fn push(
         &mut self,
         mut input: &[u8],

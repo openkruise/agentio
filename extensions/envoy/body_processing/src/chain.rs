@@ -29,14 +29,26 @@ pub(crate) struct ActiveChain {
     response_parser: LlmParserLimits,
 }
 
-fn header(envoy: &impl EnvoyHttpFilter, request: bool, key: &str) -> String {
-    let b = if request {
-        envoy.get_request_header_value(key)
-    } else {
-        envoy.get_response_header_value(key)
+fn content_type(envoy: &impl EnvoyHttpFilter, side: Side) -> String {
+    match side {
+        Side::Request => envoy.get_request_header_value("content-type"),
+        Side::Response => envoy.get_response_header_value("content-type"),
+    }
+    .map(|b| String::from_utf8_lossy(b.as_slice()).into_owned())
+    .unwrap_or_default()
+}
+
+// Repeated header lines describe stacked codings just like a comma-separated list.
+fn content_encoding(envoy: &impl EnvoyHttpFilter, side: Side) -> String {
+    let values = match side {
+        Side::Request => envoy.get_request_header_values("content-encoding"),
+        Side::Response => envoy.get_response_header_values("content-encoding"),
     };
-    b.map(|b| String::from_utf8_lossy(b.as_slice()).into_owned())
-        .unwrap_or_default()
+    values
+        .iter()
+        .map(|value| String::from_utf8_lossy(value.as_slice()))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 impl ActiveChain {
@@ -71,19 +83,11 @@ impl ActiveChain {
         if requests.is_empty() {
             return;
         }
-        let media = header(envoy, true, "content-type");
-        // Multiple header lines describe stacked codings just like a comma-separated list.
-        let encodings = envoy.get_request_header_values("content-encoding");
-        let encoding = encodings
-            .iter()
-            .map(|value| String::from_utf8_lossy(value.as_slice()))
-            .collect::<Vec<_>>()
-            .join(",");
         self.request = DirectionStream::new(
             ParserDirection::Request(chain.request_parser()),
             format,
-            &media,
-            &encoding,
+            &content_type(envoy, Side::Request),
+            &content_encoding(envoy, Side::Request),
             requests,
         );
     }
@@ -91,13 +95,11 @@ impl ActiveChain {
     pub(crate) fn start_response(&mut self, envoy: &impl EnvoyHttpFilter) {
         let contexts = std::mem::take(&mut self.pending);
         if !contexts.is_empty() {
-            let media = header(envoy, false, "content-type");
-            let encoding = header(envoy, false, "content-encoding");
             self.response = DirectionStream::new(
                 ParserDirection::Response(self.response_parser),
                 self.format,
-                &media,
-                &encoding,
+                &content_type(envoy, Side::Response),
+                &content_encoding(envoy, Side::Response),
                 contexts,
             );
         }

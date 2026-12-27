@@ -1479,16 +1479,17 @@ mod gzip {
     }
 
     fn records(
-        response: bool,
+        response_media: Option<&str>,
         encoding: &str,
         chunks: impl Iterator<Item = impl AsRef<[u8]>>,
         limits: &[usize],
         complete: bool,
     ) -> Vec<Value> {
+        let response = response_media.is_some();
         let attrs = Attributes::default();
         let captures = limits.iter().enumerate().map(|(index, limit)| {
             let settings: Direction = serde_json::from_value(
-                json!({"format":"openai-responses","fieldBytes":limit,"fields":{"question":true}}),
+                json!({"format":"openai-responses","fieldBytes":limit,"fields":{"question":!response,"answer":response}}),
             )
             .unwrap();
             Capture::start(
@@ -1505,7 +1506,7 @@ mod gzip {
         });
         let mut stream = crate::tests::fixture_stream(
             parser_direction(response),
-            "application/json",
+            response_media.unwrap_or("application/json"),
             encoding,
             captures,
         );
@@ -1526,7 +1527,7 @@ mod gzip {
         let wire = [compress(prefix), compress(b""), compress(suffix.as_bytes())].concat();
         for chunk in [1, 7, wire.len()] {
             for limits in [[2048, 1024], [1024, 2048]] {
-                let results = records(false, "GZip", wire.chunks(chunk), &limits, true);
+                let results = records(None, "GZip", wire.chunks(chunk), &limits, true);
                 for (r, limit) in results.iter().zip(limits) {
                     let text = r["llm.question"].as_str().unwrap();
                     if limit == 2048 {
@@ -1548,6 +1549,39 @@ mod gzip {
     }
 
     #[test]
+    fn gzip_response_decodes_json_and_sse_across_chunks() {
+        for (media, plain) in [
+            (
+                "application/json",
+                include_str!("../testdata/responses.response.json"),
+            ),
+            (
+                "text/event-stream",
+                include_str!("../testdata/responses.sse"),
+            ),
+        ] {
+            let wire = compress(plain.as_bytes());
+            let read = |bytes: &[u8]| {
+                records(Some(media), "GZip", bytes.chunks(1), &[2048], true)
+                    .pop()
+                    .unwrap()
+            };
+            let row = read(&wire);
+            assert_eq!(row["captureStatus"], "complete");
+            assert_eq!(row["llm.answer"], "你好no");
+            assert_eq!(row["agentio.usage.total_tokens"], 8);
+            assert_eq!(row["bytesSeen"], wire.len());
+            assert_eq!(row["decodedBytes"], plain.len());
+
+            // Even a terminal SSE event must not survive an invalid gzip trailer.
+            let invalid = read(&wire[..wire.len() - 1]);
+            assert_eq!(invalid["captureStatus"], "invalid_encoding");
+            assert!(invalid.get("llm.answer").is_none());
+            assert!(invalid.get("agentio.usage.total_tokens").is_none());
+        }
+    }
+
+    #[test]
     fn gzip_validates_trailer_and_does_not_publish_unverified_content() {
         let wire = compress(br#"{"input":"hello"}"#);
         let mut bad_crc = wire.clone();
@@ -1563,16 +1597,20 @@ mod gzip {
             b"",
             &trailing,
         ] {
-            let r = &records(false, "gzip", invalid.chunks(3), &[2048], true)[0];
+            let r = &records(None, "gzip", invalid.chunks(3), &[2048], true)[0];
             assert_eq!(r["captureStatus"], "invalid_encoding");
             assert_eq!(r["bytesSeen"], invalid.len());
             assert!(r.get("llm.question").is_none());
         }
         assert_eq!(
-            records(false, "gzip", wire[..8].chunks(1), &[2048], false)[0]["captureStatus"],
+            records(None, "gzip", wire[..8].chunks(1), &[2048], false)[0]["captureStatus"],
             "incomplete"
         );
-        for (response, encoding) in [(true, "gzip"), (false, "gzip, br"), (false, "br")] {
+        for (response, encoding) in [
+            (Some("application/json"), "gzip, br"),
+            (None, "gzip, br"),
+            (None, "br"),
+        ] {
             let r = &records(response, encoding, wire.chunks(10), &[2048], true)[0];
             assert_eq!(r["captureStatus"], "unsupported_encoding");
             assert!(r.get("decodedBytes").is_none());
@@ -1590,13 +1628,15 @@ mod gzip {
         writer.write_all(&padding[2..]).unwrap();
         writer.write_all(b"{}").unwrap();
         let mut wire = writer.finish().unwrap();
-        let r = &records(false, "gzip", wire.chunks(997), &[2048], true)[0];
+        let r = &records(None, "gzip", wire.chunks(997), &[2048], true)[0];
         assert_eq!(r["captureStatus"], "complete");
         assert_eq!(r["decodedBytes"], limit);
         wire.extend(compress(b" "));
-        let r = &records(false, "gzip", wire.chunks(997), &[2048], true)[0];
-        assert_eq!(r["captureStatus"], "too_large");
-        assert_eq!(r["bytesSeen"], wire.len());
-        assert_eq!(r["decodedBytes"], limit);
+        for media in [None, Some("application/json")] {
+            let r = &records(media, "gzip", wire.chunks(997), &[2048], true)[0];
+            assert_eq!(r["captureStatus"], "too_large");
+            assert_eq!(r["bytesSeen"], wire.len());
+            assert_eq!(r["decodedBytes"], limit);
+        }
     }
 }

@@ -142,8 +142,7 @@ impl DirectionStream {
             interest.decoded_bytes |= needs.decoded_bytes;
             interest.events |= needs.events;
         }
-        let gzip = matches!(direction, ParserDirection::Request(_))
-            && encoding.trim().eq_ignore_ascii_case("gzip");
+        let gzip = encoding.trim().eq_ignore_ascii_case("gzip");
         let encoding = if gzip { "" } else { encoding.trim() };
         let input = if interest.events {
             let media = media.parse::<mime::Mime>().ok();

@@ -82,6 +82,10 @@ def bootstrap(port, upstream):
                                 "provider": "ollama", "empty": "", "label": "进度 100%%\n已完成",
                                 "escaped": "%%REQ(X-TENANT)%%"}),
                          {"audit": {"format": {"json": {"absent": "%REQ(X-ABSENT)%"}}}}]},
+            {"name": "gzip-response", "matcher": {"hosts": ["gzip.test"]}, "parser": {"llm": {}},
+             "filters": [audit(response_info | {"case": "%REQ(X-LLM-CASE)%", "answer": "%EVENT(llm.answer)%",
+                                                "tokens": "%EVENT(llm.usage.totalTokens)%",
+                                                "decodedBytes": "%DECODED_BYTES(response)%"})]},
             {"name": "chat-choices", "matcher": {"hosts": ["choices.test", "reset.test"]}, "parser": {"llm": {}},
              "filters": [audit({"question": "%EVENT(llm.question)%", "answer": "%EVENT(llm.answer)%",
                                 "input": "%EVENT(llm.request.messages):62%", "requestStatus": "%CAPTURE_STATUS(request)%",
@@ -244,6 +248,13 @@ JSON_CHOICES = json.dumps({"model": "test", "choices": [
     for index, text in llm_streaming.CHAT_ALTERNATIVES
 ]}).encode()
 
+GZIP_RESPONSES = {
+    "json": ("application/json", JSON_CHOICES, ["gzip"]),
+    "sse": ("text/event-stream", (FIXTURES / "openai.sse").read_bytes(), ["gzip"]),
+    # A valid gzip prefix must not hide a second Content-Encoding header.
+    "stacked": ("application/json", JSON_CHOICES, ["gzip", "br"]),
+}
+
 ATTACHMENT_DATA = "YWFh" * 1024
 SMALL_ATTACHMENT_DATA = "c21hbGwgZmlsZQ=="
 
@@ -302,6 +313,12 @@ class Echo(llm_streaming.StreamHandler):
             media = self.headers["X-LLM-Case"]
             body = BUDGET_WIRE[media]
             self.send_header("Content-Type", media)
+        elif self.headers["Host"] == "gzip.test":
+            media, plain, encodings = GZIP_RESPONSES[self.headers["X-LLM-Case"]]
+            self.send_header("Content-Type", media)
+            for encoding in encodings:
+                self.send_header("Content-Encoding", encoding)
+            body = gzip.compress(plain, mtime=0)
         elif self.headers["Host"] == "choices.test":
             body = JSON_CHOICES
             self.send_header("Content-Type", "application/json")
@@ -358,6 +375,13 @@ def exercise(port):
         connection.request("POST", path, b"opaque", {"Content-Type": "text/plain", "X-Tenant": "alpha", **session_headers})
         response = connection.getresponse()
         assert response.status == (429 if session is None else 200) and response.read() == b"opaque"
+    for case, (media, plain, encodings) in GZIP_RESPONSES.items():
+        connection.request("POST", llm_streaming.CHAT, json.dumps(STREAMS[llm_streaming.CHAT][0]),
+                           {"Host": "gzip.test", "Content-Type": "application/json", "X-LLM-Case": case})
+        response = connection.getresponse()
+        assert response.status == 200 and response.getheader("Content-Type") == media, case
+        assert [v.strip() for v in response.getheader("Content-Encoding").split(",")] == encodings, case
+        assert response.read() == gzip.compress(plain, mtime=0), case
     connection.request("POST", llm_streaming.CHAT, json.dumps({"model": "test", "messages": [
         {"role": "user", "content": "天气很好"}], "n": 2}), {"Host": "choices.test", "Content-Type": "application/json"})
     response = connection.getresponse()
@@ -449,6 +473,7 @@ def check_records(lines, json_bytes):
     other_lines = []
     custom_records = []
     context_records = []
+    gzip_records = []
     choice_records = []
     budget_records = {}
     attachments = {case: [] for case in ATTACHMENTS}
@@ -457,6 +482,9 @@ def check_records(lines, json_bytes):
         record = json.loads(line)
         if not record or record["chain"] == "context-only":
             context_records.append(record)
+            continue
+        if record["chain"] == "gzip-response":
+            gzip_records.append(record)
             continue
         if record["chain"] == "chat-choices":
             choice_records.append(record)
@@ -513,6 +541,18 @@ def check_records(lines, json_bytes):
         assert clipped["responseStatus"] == "truncated"
         assert full["responseStatus"] == "complete"
         assert full["output"][0]["parts"][0]["content"] == BUDGET_TEXT
+    assert sorted(r["case"] for r in gzip_records) == sorted(GZIP_RESPONSES)
+    for row in gzip_records:
+        case = row["case"]
+        _, plain, _ = GZIP_RESPONSES[case]
+        assert row["responseBytes"] == len(gzip.compress(plain, mtime=0)), row
+        if case == "stacked":
+            assert row["responseStatus"] == "unsupported_encoding" and "answer" not in row and "decodedBytes" not in row, row
+        else:
+            assert row["responseStatus"] == "complete" and row["decodedBytes"] == len(plain), row
+            assert row["answer"] == ("primary" if case == "json" else "你好"), row
+            if case == "sse":
+                assert row["tokens"] == 8, row
     assert len(choice_records) == 2, choice_records
     complete, = (r for r in choice_records if r["status"] == "complete")
     assert complete["question"] == "天气很好" and complete["answer"] == "primary"

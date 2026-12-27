@@ -2,7 +2,7 @@
 
 Body Processing is an Envoy HTTP dynamic module for request and response bodies. Install it before the router. Each matched `audit` emits one JSON line per downstream HTTP stream. Its template can combine request, response and gateway fields. The module retains the selected values within their individual limits and hands the lines to the Envoy access logger at stream completion. Forwarded body slices pass through unchanged.
 
-Agentio delivers the `body_processing` filter configuration through the `agentio.body_processing` ECDS resource. At configuration load the module resolves each template expression to its source. A matched chain runs one LLM parser for each direction that has event consumers. Consumers share request gzip decoding and response SSE framing. The native gateway registers the module as an ADS validator for its Body Processing ECDS resource. Invalid audit rules receive an xDS NACK before Envoy updates its subscription cache. Existing and newly installed listeners continue using the last accepted rules.
+Agentio delivers the `body_processing` filter configuration through the `agentio.body_processing` ECDS resource. At configuration load the module resolves each template expression to its source. A matched chain runs one LLM parser for each direction that has event consumers. Consumers share gzip decoding in each direction and SSE framing on responses. The native gateway registers the module as an ADS validator for its Body Processing ECDS resource. Invalid audit rules receive an xDS NACK before Envoy updates its subscription cache. Existing and newly installed listeners continue using the last accepted rules.
 
 ## Configuration
 
@@ -72,7 +72,7 @@ Request headers, Filter State, dynamic metadata, the path, the chain name and th
 | `%DYNAMIC_METADATA_BOOL(namespace:key)%` | Top-level dynamic metadata boolean, emitted as JSON `true` or `false`. |
 | `%CHAIN%`, `%PATH%` | Chain name and request path without the query. |
 | `%BYTES_SEEN(request)%`, `%BYTES_SEEN(response)%` | Wire bytes observed in the chosen direction. A wire counter alone reads chunk lengths. |
-| `%DECODED_BYTES(request)%`, `%DECODED_BYTES(response)%` | Decoded bytes when decompression ran. This version decompresses gzip requests. |
+| `%DECODED_BYTES(request)%`, `%DECODED_BYTES(response)%` | Decoded bytes when gzip decompression ran for that direction. |
 | `%CAPTURE_STATUS(request)%`, `%CAPTURE_STATUS(response)%` | Opt in to protocol validation and the capture outcome for that direction. Clipping a selected request header or other request context affects the request status. A transport interruption reports `incomplete`, including when response headers never arrived. |
 | `%EVENT(llm.field)%` | Value from the LLM protocol parser, projected for this audit. |
 
@@ -226,7 +226,11 @@ SSE framing accepts multiline data, comments, a leading UTF-8 BOM, and LF, CRLF 
 
 The shared parser processes up to 64 MiB of SSE input per direction and tracks up to 1,024 choices, blocks or items. Each SSE frame can contain up to 8 MiB of line content, including field prefixes and excluding line endings. A blank line resets the frame counter. Exceeding either input size limit stops capture for that direction with `too_large`. On a terminal parse error the audits immediately release buffered body fields and continue counting wire bytes until HTTP end. Envoy forwards the original response unchanged.
 
-Unsupported encodings, unsupported media types and parse failures have distinct statuses. These statuses apply to audit output only. For requests with a single `Content-Encoding: gzip`, the chain incrementally decompresses an audit copy for all interested filters. Envoy forwards the original body and headers. The request wire counter counts compressed bytes. Its decoded counter counts plaintext delivered before capture stopped. Records without gzip decoding omit `decodedBytes`. The chain enforces a separate 64 MiB ceiling across all gzip members; exceeding it produces `too_large`. A corrupt or unfinished gzip member at normal HTTP end produces `invalid_encoding`. Gzip-encoded responses and stacked encodings produce `unsupported_encoding`.
+Unsupported encodings, unsupported media types and parse failures have distinct statuses. These statuses apply to audit output only.
+
+For a single `Content-Encoding: gzip`, the chain incrementally decompresses an audit copy of the request or response. This works for both JSON and SSE responses. Envoy forwards the original headers and body. The wire counter counts compressed bytes. The decoded counter counts plaintext delivered before capture stopped. Records without gzip decoding omit the decoded counter.
+
+The chain limits decompression to 64 MiB per direction across all gzip members. Exceeding the limit produces `too_large`. A corrupt or unfinished gzip member at normal HTTP end produces `invalid_encoding`. Unsupported or stacked encodings produce `unsupported_encoding`.
 
 Each audit filter publishes one record per matched stream. The native access logger owns buffering, output and file reopening. Access logging retains the selected request fields for the lifetime of a long-running response. The `body_processing_publish_errors` counter reports a Filter State publication failure. Delivery and retention after the access logger writes depend on the configured sink.
 
@@ -249,7 +253,7 @@ cargo bench --locked --features bench --bench body_processing
 cargo bench --locked --features bench --bench body_processing -- sse_chat_64x128
 ```
 
-Each iteration replays one body in memory. JSON arrives in 16 KiB chunks and SSE arrives one frame at a time. The 4 MiB Responses framing benchmark also replays the same event in 16 KiB chunks. The suite covers plain and escaped text, an inline image followed by text, a JSON response, and streams from all three LLM protocols. The `model_only` request case measures a filter that reads metadata without requesting message fields. Compare the parser alone with one audit at a 128 B or 8 KiB messages field limit, two audits with independent limits, or a usage-only SSE audit. The audit benchmarks include JSON Lines encoding. The `question_and_messages` case exercises independent 2 KiB and 8 KiB field limits. The `sse_responses_frame_4m` case captures a single large terminal event. Separate cases time SSE framing with JSON decoding, message projection, and final JSON encoding.
+Each iteration replays one body in memory. JSON arrives in 16 KiB chunks and SSE arrives one frame at a time. The 4 MiB Responses framing benchmark also replays the same event in 16 KiB chunks. The suite covers plain and escaped text, an inline image followed by text, a JSON response, and streams from all three LLM protocols. The `model_only` request case measures a filter that reads metadata without requesting message fields. Compare the parser alone with one audit at a 128 B or 8 KiB messages field limit, two audits with independent limits, or a usage-only SSE audit. The audit benchmarks include JSON Lines encoding. Compare `one_8k` and `gzip_one_8k` in `response_json_256k` and `sse_chat_64x128` to measure the cost of decoding precompressed responses with the same chunk boundaries. The `question_and_messages` case exercises independent 2 KiB and 8 KiB field limits. The `sse_responses_frame_4m` case captures a single large terminal event. Separate cases time SSE framing with JSON decoding, message projection, and final JSON encoding.
 
 The harness builds fixtures and compiles templates before timing. It checks the emitted records and verifies that two audits produce the same bytes as running each separately. Envoy callbacks, network I/O and the access log sink are outside the measured path. Criterion writes its estimates under `target/criterion`. On macOS, prefix the command with `RUSTFLAGS='-C link-arg=-Wl,-undefined,dynamic_lookup'` to allow the module's Envoy host symbols to resolve at load time.
 
