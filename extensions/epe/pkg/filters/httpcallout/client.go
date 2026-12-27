@@ -161,8 +161,14 @@ type invocationReader struct {
 	suffix []byte
 }
 
-func (r *invocationReader) ContentLength() int64 {
-	return int64(len(r.prefix) + base64.StdEncoding.EncodedLen(len(r.body)) + len(r.suffix))
+// RequestBodyInfo snapshots the unread slices so each redial gets a fresh cursor without copying the body.
+func (r *invocationReader) RequestBodyInfo() (int64, func() (io.ReadCloser, error)) {
+	length := len(r.prefix) + base64.StdEncoding.EncodedLen(len(r.body)) + len(r.suffix)
+	initial := *r
+	return int64(length), func() (io.ReadCloser, error) {
+		reader := initial
+		return io.NopCloser(&reader), nil
+	}
 }
 
 func (r *invocationReader) Read(p []byte) (int, error) {

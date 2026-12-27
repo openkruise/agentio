@@ -42,9 +42,11 @@ func (r *Registry) Do(
 	if err != nil {
 		return nil, err
 	}
-	// net/http only infers the length of built-in buffered readers.
-	if sized, ok := body.(interface{ ContentLength() int64 }); ok {
-		req.ContentLength = sized.ContentLength()
+	// net/http needs GetBody to redial a stale connection when it wrote zero bytes of the POST.
+	if stream, ok := body.(interface {
+		RequestBodyInfo() (int64, func() (io.ReadCloser, error))
+	}); ok {
+		req.ContentLength, req.GetBody = stream.RequestBodyInfo()
 	}
 	if headers != nil {
 		req.Header = headers.Clone()

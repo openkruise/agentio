@@ -20,6 +20,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"reflect"
 	"strconv"
 	"strings"
@@ -315,6 +316,53 @@ func TestHTTPClientResponseLimit(t *testing.T) {
 				}
 			} else if err == nil || !strings.Contains(err.Error(), strconv.Itoa(tc.limit)+" byte limit") {
 				t.Fatalf("oversized decision: got error %v, want limit %d", err, tc.limit)
+			}
+		})
+	}
+}
+
+func TestHTTPClientRedialsBeforeFirstWrite(t *testing.T) {
+	request := calloutInvocation(t)
+	for _, inv := range []Invocation{
+		request,
+		{Response: &HTTPResponse{StatusCode: http.StatusOK, Body: request.Request.Body}},
+	} {
+		t.Run(string(inv.Phase()), func(t *testing.T) {
+			want, err := json.Marshal(inv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var calls atomic.Int32
+			client := serveDecision(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				got, err := io.ReadAll(r.Body)
+				if err != nil || !bytes.Equal(got, want) || r.ContentLength != int64(len(want)) {
+					t.Errorf("Content-Length=%d, body=%s, error=%v, want %s", r.ContentLength, got, err, want)
+				}
+				if err := json.NewEncoder(w).Encode(decisionFor()); err != nil {
+					t.Error(err)
+				}
+			})
+			if _, err := client.Call(t.Context(), "scanner", "warmup", inv); err != nil {
+				t.Fatal(err)
+			}
+
+			// Fail the reused connection before any of the second POST reaches the provider.
+			var reused atomic.Bool
+			trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+				if info.Reused {
+					reused.Store(true)
+					if err := info.Conn.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
+						t.Error(err)
+					}
+				}
+			}}
+			ctx := httptrace.WithClientTrace(t.Context(), trace)
+			if _, err := client.Call(ctx, "scanner", "second", inv); err != nil {
+				t.Fatal(err)
+			}
+			if !reused.Load() || calls.Load() != 2 {
+				t.Fatalf("connection reused=%v, provider calls=%d, want true and 2", reused.Load(), calls.Load())
 			}
 		})
 	}
