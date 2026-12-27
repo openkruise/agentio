@@ -27,6 +27,7 @@ import (
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -284,6 +285,24 @@ func egressGatewayFixture(name, namespace string) *gatewayv1.Gateway {
 			Listeners:        []gatewayv1.Listener{{Name: "mesh", Port: 15008, Protocol: mesh}},
 		},
 	}
+}
+
+func TestGatewayDeploymentRetriesAfterAPIOutage(t *testing.T) {
+	rig := newControllerTestRig(t, egressGatewayFixture("egress", "agentio-system"))
+	defer rig.close()
+	d := rig.newController()
+	attempts := 0
+	d.clients.Patcher = func(gvr schema.GroupVersionResource, name, namespace string, data []byte, subresources ...string) error {
+		if gvr.Resource == "deployments" && attempts < 5 {
+			attempts++
+			return apierrors.NewServiceUnavailable("temporary outage")
+		}
+		return rig.patcher.patch(gvr, name, namespace, data, subresources...)
+	}
+	go d.Run(rig.stop)
+	testutil.WaitFor(t, 5*time.Second, func() bool {
+		return rig.patcher.find("deployments") != nil
+	}, "Deployment to be applied after API recovery without another Gateway event")
 }
 
 func TestReconcileAppliesRenderedManifests(t *testing.T) {

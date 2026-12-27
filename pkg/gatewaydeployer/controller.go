@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -226,7 +227,7 @@ func NewDeploymentController(clients controllerClients, renderer *renderer,
 	})
 	d.queue = controllers.NewQueue("gateway deployment",
 		controllers.WithReconciler(d.Reconcile),
-		controllers.WithMaxAttempts(5))
+		controllers.WithMaxAttempts(math.MaxInt))
 
 	// parentHandler resolves the owning Gateway of a child Deployment,
 	// Service, ServiceAccount, HorizontalPodAutoscaler, or PodDisruptionBudget

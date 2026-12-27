@@ -24,6 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	kubeclient "k8s.io/client-go/kubernetes"
 	kubefake "k8s.io/client-go/kubernetes/fake"
@@ -41,6 +42,14 @@ func TestTrustBundleDistributor(t *testing.T) {
 	watchReady := map[string]chan struct{}{"namespaces": make(chan struct{}), "configmaps": make(chan struct{})}
 	watchOnce := map[string]*sync.Once{"namespaces": {}, "configmaps": {}}
 	fakeClient := coreClient.(*kubefake.Clientset)
+	attempts := 0
+	fakeClient.PrependReactor("create", "configmaps", func(action kubetesting.Action) (bool, runtime.Object, error) {
+		if action.GetNamespace() == "retry" && attempts < 5 {
+			attempts++
+			return true, nil, apierrors.NewServiceUnavailable("temporary outage")
+		}
+		return false, nil, nil
+	})
 	fakeClient.PrependWatchReactor("*", func(action kubetesting.Action) (bool, watch.Interface, error) {
 		var options metav1.ListOptions
 		if action, ok := action.(kubetesting.WatchActionImpl); ok {
@@ -125,6 +134,10 @@ func TestTrustBundleDistributor(t *testing.T) {
 	// kube-system is served so ztunnel can run there.
 	createDistributorNamespace(t, coreClient, "kube-system")
 	expectDistributedConfigMap(t, coreClient, "kube-system", configMapName, newData)
+
+	// Transient API failures must recover without a second namespace event or rotation.
+	createDistributorNamespace(t, coreClient, "retry")
+	expectDistributedConfigMap(t, coreClient, "retry", configMapName, newData)
 
 	// System namespaces in the ignored set never receive a ConfigMap.
 	for _, namespace := range distributorIgnoredNamespaces.UnsortedList() {

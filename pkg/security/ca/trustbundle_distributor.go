@@ -17,6 +17,7 @@ package ca
 import (
 	"context"
 	"fmt"
+	"math"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -32,10 +33,6 @@ import (
 	"github.com/openkruise/agentio/pkg/kube/controllers"
 	"github.com/openkruise/agentio/pkg/kube/kclient"
 )
-
-// With the default rate limiter, distributorMaxRetries yields delays of 5ms,
-// 10ms, 20ms, 40ms, and 80ms before a namespace is dropped.
-const distributorMaxRetries = 5
 
 // trustBundleConfigMapKey is the data key proxies mount; it must stay
 // root-cert.pem for wire compatibility with pilot-agent and ztunnel.
@@ -117,7 +114,7 @@ func (d *TrustBundleDistributor) runController(leaderCtx context.Context) {
 		controllers.WithReconciler(func(o types.NamespacedName) error {
 			return d.reconcile(d.configMaps, o)
 		}),
-		controllers.WithMaxAttempts(distributorMaxRetries))
+		controllers.WithMaxAttempts(math.MaxInt))
 
 	d.configMaps.AddEventHandler(
 		controllers.FilteredObjectSpecHandler(queue.AddObject, func(o controllers.Object) bool {
