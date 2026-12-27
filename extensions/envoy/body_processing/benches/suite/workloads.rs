@@ -1,7 +1,24 @@
 // Copyright 2026 The Kruise Authors
 // SPDX-License-Identifier: Apache-2.0
 
+use flate2::{Compression, write::GzEncoder};
 use serde_json::json;
+use std::io::Write;
+
+// Keep the same callback boundaries as the plain replay, including one per SSE frame.
+pub(super) fn gzip_chunks(chunks: &[&[u8]]) -> Vec<Vec<u8>> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    let mut wire = Vec::with_capacity(chunks.len());
+    let (last, rest) = chunks.split_last().unwrap();
+    for chunk in rest {
+        encoder.write_all(chunk).unwrap();
+        encoder.flush().unwrap();
+        wire.push(std::mem::take(encoder.get_mut()));
+    }
+    encoder.write_all(last).unwrap();
+    wire.push(encoder.finish().unwrap());
+    wire
+}
 
 pub(super) fn text_request(bytes: usize, sample: &str) -> String {
     let prefix = r#"{"model":"bench","messages":[{"role":"user","content":""#;

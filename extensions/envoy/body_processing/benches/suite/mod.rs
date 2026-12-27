@@ -23,6 +23,7 @@ struct Replay<'a> {
     protocol: Protocol,
     direction: ParserDirection,
     media: mime::Mime,
+    encoding: &'static str,
     chunks: Vec<&'a [u8]>,
 }
 
@@ -52,7 +53,7 @@ impl Replay<'_> {
             self.direction,
             Format::Llm(self.protocol),
             self.media.as_ref(),
-            "",
+            self.encoding,
             filters,
         );
         for chunk in &self.chunks {
@@ -100,6 +101,7 @@ fn benchmark_stream(
         protocol,
         direction,
         media: media.parse().unwrap(),
+        encoding: "",
         chunks: if sse {
             body.split_inclusive("\n\n").map(str::as_bytes).collect()
         } else {
@@ -157,6 +159,23 @@ fn benchmark_stream(
         group.bench_function(label, |b| {
             b.iter(|| replay.capture(selected).into_json_lines().unwrap())
         });
+    }
+    if matches!(name, "response_json_256k" | "sse_chat_64x128") {
+        let chunks = workloads::gzip_chunks(&replay.chunks);
+        let gzip = Replay {
+            encoding: "gzip",
+            chunks: chunks.iter().map(Vec::as_slice).collect(),
+            media: replay.media.clone(),
+            ..replay
+        };
+        let selected = &templates[1..];
+        let run = || gzip.capture(selected).into_json_lines().unwrap();
+        // Only the wire byte count should differ from the uncompressed audit.
+        let mut expected = replay.capture(selected);
+        let wire_bytes: usize = chunks.iter().map(Vec::len).sum();
+        expected.audit(0).insert("bytes".into(), wire_bytes.into());
+        assert_eq!(run(), expected.into_json_lines().unwrap());
+        group.bench_function("gzip_one_8k", |b| b.iter(run));
     }
     if matches!(direction, ParserDirection::Request(_)) {
         let model = Audit::compile(BTreeMap::from([(
@@ -369,6 +388,7 @@ fn benchmark_large_audit_fields(c: &mut Criterion) {
             protocol,
             direction,
             media: "application/json".parse().unwrap(),
+            encoding: "",
             chunks: body.as_bytes().chunks(16 << 10).collect(),
         };
         let request = matches!(direction, ParserDirection::Request(_));
