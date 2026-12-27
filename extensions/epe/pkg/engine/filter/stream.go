@@ -13,7 +13,11 @@
 // limitations under the License.
 package filter
 
-import "github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
+import (
+	"time"
+
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
+)
 
 // Body is the complete buffered view of one direction's body; both
 // OnRequestBody and OnResponseBody receive it.
@@ -54,6 +58,8 @@ type Stream struct {
 
 // StreamRuntime contains observations and data populated or changed during execution.
 type StreamRuntime struct {
+	// FailOpenDeadline leaves the end of the request header budget for final authorization.
+	FailOpenDeadline time.Time `json:"-"`
 	// Proxy is the selected forward proxy supplied to destination authorization.
 	Proxy *ProxySelection
 	// Upstream changes while routing, then authorization pins the final destination.

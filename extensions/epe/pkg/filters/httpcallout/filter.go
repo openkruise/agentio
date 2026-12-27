@@ -81,6 +81,14 @@ func (f *Filter) OnRequestHeaders(ctx context.Context, st *filter.Stream) (filte
 	if f.cfg.Request.Body {
 		return filter.NeedBody(), nil
 	}
+	if f.cfg.FailOpen && !st.FailOpenDeadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, st.FailOpenDeadline)
+		defer cancel()
+		if err := ctx.Err(); err != nil {
+			return filter.Action{}, err
+		}
+	}
 	return f.requestCallout(ctx, st, filter.Body{})
 }
 
