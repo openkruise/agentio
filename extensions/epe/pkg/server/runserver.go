@@ -32,6 +32,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/extproc"
 	"github.com/openkruise/agentio/extensions/epe/pkg/runnable"
+	"github.com/openkruise/agentio/pkg/model"
 	"github.com/openkruise/agentio/pkg/security/certs"
 )
 
@@ -93,7 +94,8 @@ func New(cfg Config, logger logr.Logger) runnable.Runnable {
 			return fmt.Errorf("client certificate verification requires TLS")
 		}
 		interceptors := []grpc.StreamServerInterceptor{recoverStreamPanic}
-		var srv *grpc.Server
+		// Allow space for the ext_proc protobuf envelope around a full request body.
+		opts := []grpc.ServerOption{grpc.MaxRecvMsgSize(model.MaxHTTPCalloutBodyBytes + (64 << 10))}
 		if cfg.SecureServing {
 			provider := cfg.CertProvider
 			if provider == nil {
@@ -116,13 +118,10 @@ func New(cfg Config, logger logr.Logger) runnable.Runnable {
 				logger.Error(err, "failed to build server TLS config")
 				return err
 			}
-			srv = grpc.NewServer(
-				grpc.Creds(credentials.NewTLS(tlsConfig)),
-				grpc.ChainStreamInterceptor(interceptors...),
-			)
-		} else {
-			srv = grpc.NewServer(grpc.ChainStreamInterceptor(interceptors...))
+			opts = append(opts, grpc.Creds(credentials.NewTLS(tlsConfig)))
 		}
+		opts = append(opts, grpc.ChainStreamInterceptor(interceptors...))
+		srv := grpc.NewServer(opts...)
 
 		extProcPb.RegisterExternalProcessorServer(
 			srv,

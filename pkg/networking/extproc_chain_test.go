@@ -21,6 +21,7 @@ import (
 
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
+	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	"google.golang.org/protobuf/proto"
@@ -59,6 +60,20 @@ func TestAdditionalExtProcChain(t *testing.T) {
 		resources, err := Build(inputs)
 		if err != nil {
 			t.Fatal(err)
+		}
+		routes := messagesOf(t, resources, model.RouteType, func() *routev3.RouteConfiguration {
+			return &routev3.RouteConfiguration{}
+		})
+		for _, route := range routes {
+			want := uint64(0)
+			if !disabled && (route.Name == HTTPForwardProxy || route.Name == TLSConnectOriginate) {
+				want = 8 << 20
+			}
+			for _, host := range route.VirtualHosts {
+				if got := host.GetRequestBodyBufferLimit().GetValue(); got != want {
+					t.Errorf("%s/%s request body limit = %d, want %d", route.Name, host.Name, got, want)
+				}
+			}
 		}
 		clusters := messagesOf(
 			t,

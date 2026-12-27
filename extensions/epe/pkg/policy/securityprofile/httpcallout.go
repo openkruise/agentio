@@ -19,6 +19,8 @@ import (
 	"fmt"
 
 	v1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
+
+	"github.com/openkruise/agentio/pkg/model"
 )
 
 // httpCalloutPayload translates the public disclosure controls into the filter schema.
@@ -61,8 +63,8 @@ func httpCalloutPayload(a *v1alpha1.HTTPCalloutAction) (json.RawMessage, error) 
 			}
 		}
 		if b := phase.Body; b != nil && b.Enabled {
-			if b.MaxBytes < 0 || b.MaxBytes > 8<<20 {
-				return nil, fmt.Errorf("body maxBytes must be between 1 and 8388608")
+			if b.MaxBytes < 0 || b.MaxBytes > model.MaxHTTPCalloutBodyBytes {
+				return nil, fmt.Errorf("body maxBytes must be between 1 and %d", model.MaxHTTPCalloutBodyBytes)
 			}
 			out.Body, out.MaxBodyBytes = true, b.MaxBytes
 		}

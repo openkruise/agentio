@@ -424,6 +424,8 @@ The invocation uses the headers and body EPE received for that direction. EPE ap
 
 EPE sends one JSON `Invocation` per enabled direction, with `request` on the request path or `response` on the response path. When body disclosure is enabled, EPE buffers the complete body and includes `bodyBase64` alongside the selected headers. The `maxBytes` limit counts original bytes independently for each direction (default 1 MiB, maximum 8 MiB). EPE treats oversized or incomplete content as a callout failure before sending that direction's POST. All callout POSTs for the exchange share an outer `X-Request-ID`. The provider returns HTTP 200 with a JSON `Decision` that specifies `action: continue` or `action: respond`.
 
+On HTTP and terminated HTTPS routes with external processing enabled, the gateway can buffer up to 8 MiB for a request body inspection. A larger buffered request can receive HTTP 413 before EPE applies the action's failure policy. The configured `maxBytes` still controls what EPE can disclose to the provider. Account for concurrent buffered requests when sizing gateway and EPE memory.
+
 `failStrategy` defaults to `Block`. Provider lookup, transport, timeout, disclosure, and protocol errors follow this strategy; `Allow` and `Ignore` skip the failed callout's mutations and continue. A valid immediate response is always honored. Missing or wrong-type providers fail at execution time without fallback. Invalid phase, header-filter, or action configuration rejects the profile version during compilation and retains its last valid version.
 
 For the fields in each message, see the [HTTPCallout API reference](httpcallout-api.md). For a runnable server and EPE integration steps, see [Develop an HTTPCallout server](../development/httpcallout-server.md).

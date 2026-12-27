@@ -2792,6 +2792,7 @@
         "virtualHosts": [
           {
             "name": "sandbox|override|0",
+            "requestBodyBufferLimit": "8388608",
             "domains": [
               "api.example.com",
               "*.api.example.com"
@@ -3099,6 +3100,7 @@
           },
           {
             "name": "sandbox|default|0",
+            "requestBodyBufferLimit": "8388608",
             "domains": [
               "*"
             ],
@@ -3444,6 +3446,7 @@
         "virtualHosts": [
           {
             "name": "sandbox|override|0",
+            "requestBodyBufferLimit": "8388608",
             "domains": [
               "api.example.com",
               "*.api.example.com"
@@ -3866,6 +3869,7 @@
           },
           {
             "name": "sandbox|default|0",
+            "requestBodyBufferLimit": "8388608",
             "domains": [
               "*"
             ],

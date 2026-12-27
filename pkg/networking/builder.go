@@ -30,6 +30,7 @@ import (
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/model"
@@ -181,6 +182,17 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 	routes, err := b.routes(effective.gateway)
 	if err != nil {
 		return nil, err
+	}
+	// Bound buffered HTTP inspections without raising listener-wide flow control limits.
+	if effective.extProc != nil {
+		for _, route := range routes {
+			if route.Name != HTTPForwardProxy && route.Name != TLSConnectOriginate {
+				continue
+			}
+			for _, host := range route.VirtualHosts {
+				host.RequestBodyBufferLimit = wrapperspb.UInt64(model.MaxHTTPCalloutBodyBytes)
+			}
+		}
 	}
 	listeners, err := b.listeners(effective, inputs.TrustDomain)
 	if err != nil {
