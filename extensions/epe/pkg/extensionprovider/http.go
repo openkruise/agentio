@@ -42,6 +42,10 @@ func (r *Registry) Do(
 	if err != nil {
 		return nil, err
 	}
+	// net/http only infers the length of built-in buffered readers.
+	if sized, ok := body.(interface{ ContentLength() int64 }); ok {
+		req.ContentLength = sized.ContentLength()
+	}
 	if headers != nil {
 		req.Header = headers.Clone()
 	}

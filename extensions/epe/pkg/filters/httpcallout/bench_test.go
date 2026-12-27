@@ -14,10 +14,11 @@
 package httpcallout
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
@@ -39,15 +40,13 @@ import (
 // test: decisionAction's no-mutation path returns filter.Continue() and must
 // report zero allocations.
 var (
-	benchInv     Invocation
-	benchAction  filter.Action
-	benchPayload []byte
-	benchErr     error
+	benchInv    Invocation
+	benchAction filter.Action
+	benchErr    error
 )
 
-// benchBodySizes spans a header-sized payload, a typical agent request, and
-// DefaultMaxBodyBytes — the largest body a default config will send.
-var benchBodySizes = []int{1 << 10, 64 << 10, 1 << 20}
+// Cover a small body, a typical agent request, the default limit and the maximum.
+var benchBodySizes = []int{1 << 10, 64 << 10, 1 << 20, 8 << 20}
 
 // benchStream builds the stream the engine would hand a filter, carrying
 // nOperator ordinary headers per direction on top of the credentials a real
@@ -123,8 +122,6 @@ func benchDenylist() []string {
 
 // benchConfig runs Effective the way the engine does at load time, so the
 // benchmarks measure the filter against a config shaped like production's.
-// MaxBodyBytes is raised past DefaultMaxBodyBytes because the largest body size
-// benchmarked equals the default cap, and bodyText rejects rather than truncates.
 func benchConfig(b *testing.B, cfg Config) Config {
 	b.Helper()
 	cfg.Provider = "scanner"
@@ -138,17 +135,9 @@ func benchConfig(b *testing.B, cfg Config) Config {
 	return effective
 }
 
-// benchBody builds a representative JSON request body of about n bytes.
+// benchBody returns exactly n bytes so the maximum case still fits the policy.
 func benchBody(n int) filter.Body {
-	const chunk = `{"role":"user","content":"summarise the quarterly revenue report"},`
-	var sb strings.Builder
-	sb.Grow(n + len(chunk))
-	sb.WriteString(`{"messages":[`)
-	for sb.Len() < n {
-		sb.WriteString(chunk)
-	}
-	sb.WriteString(`{"role":"user","content":"done"}]}`)
-	return filter.Body{Bytes: []byte(sb.String()), Complete: true}
+	return filter.Body{Bytes: bytes.Repeat([]byte("x"), n), Complete: true}
 }
 
 // benchClient answers with the cheapest decision that validates against the
@@ -204,11 +193,13 @@ func (c *benchClient) Call(_ context.Context, _, _ string, inv Invocation) (Deci
 	if !c.serialize {
 		return c.decision(inv.Phase()), nil
 	}
-	payload, err := json.Marshal(inv)
+	payload, err := encodeInvocation(inv)
 	if err != nil {
 		return Decision{}, err
 	}
-	benchPayload = payload
+	if _, err := io.Copy(io.Discard, payload); err != nil {
+		return Decision{}, err
+	}
 	var decision Decision
 	if err := json.Unmarshal(c.respJSON, &decision); err != nil {
 		return Decision{}, err
@@ -266,10 +257,7 @@ func BenchmarkBuildRequestInvocation(b *testing.B) {
 	}
 }
 
-// BenchmarkBuildRequestInvocationBody isolates bodyText's share, which is now
-// one full copy of the body into a string (invocation.go:185). It should scale
-// linearly with size, and that copy is what makes a 1MiB callout allocate a
-// megabyte before anything is even serialized.
+// Building the invocation should reuse the supplied body at every size.
 func BenchmarkBuildRequestInvocationBody(b *testing.B) {
 	for _, size := range benchBodySizes {
 		b.Run(benchSizeName(size), func(b *testing.B) {
@@ -351,10 +339,7 @@ func BenchmarkInvocationValidate(b *testing.B) {
 	}
 }
 
-// BenchmarkMarshalInvocation prices the serialization HTTPClient.Call performs
-// (client.go:101). This is the third pass over the body: json.Marshal escapes it
-// into a fresh buffer, so the payload is an independent copy on top of the
-// string bodyText already made.
+// Drain the complete payload to include base64 encoding in the measurement.
 func BenchmarkMarshalInvocation(b *testing.B) {
 	for _, size := range append([]int{0}, benchBodySizes...) {
 		b.Run(benchSizeName(size), func(b *testing.B) {
@@ -372,14 +357,15 @@ func BenchmarkMarshalInvocation(b *testing.B) {
 			if err != nil {
 				b.Fatalf("buildRequestInvocation: %v", err)
 			}
-			if _, err := json.Marshal(inv); err != nil {
-				b.Fatalf("Marshal: %v", err)
-			}
 			b.ReportAllocs()
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
-				payload, _ := json.Marshal(inv)
-				benchPayload = payload
+			for b.Loop() {
+				payload, err := encodeInvocation(inv)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if _, err := io.Copy(io.Discard, payload); err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}
@@ -442,10 +428,7 @@ func BenchmarkDecisionAction(b *testing.B) {
 // removed. It is the number to quote for "what does enabling httpcallout cost
 // per request".
 //
-// The serialize arm routes through the same json.Marshal/json.Unmarshal pair
-// HTTPClient.Call uses, so it includes serialization; the stub arm omits it and
-// the difference is what the wire format costs. Body sizes run in the serialize
-// arm only, since that is where the body's three passes all appear.
+// The serialize arm includes encoding and consuming the entire invocation.
 //
 // The filter is built once rather than per iteration. The engine does build one
 // per direction per request, but Filter holds no phase state (filter.go:26), so

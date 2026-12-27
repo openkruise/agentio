@@ -16,6 +16,7 @@ package httpcallout
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -77,7 +78,7 @@ func NewHTTPClient(providers HTTPDoer) *HTTPClient {
 // operator configuration and the response body is third-party text, and the
 // caller reading the resulting deny is untrusted.
 func (c *HTTPClient) Call(ctx context.Context, provider, id string, inv Invocation) (Decision, error) {
-	payload, err := json.Marshal(inv)
+	payload, err := encodeInvocation(inv)
 	if err != nil {
 		return Decision{}, fmt.Errorf("marshal callout invocation: %w", err)
 	}
@@ -86,7 +87,7 @@ func (c *HTTPClient) Call(ctx context.Context, provider, id string, inv Invocati
 		"Content-Type": {"application/json"},
 		"Accept":       {"application/json"},
 		"X-Request-Id": {id},
-	}, bytes.NewReader(payload))
+	}, payload)
 	if err != nil {
 		return Decision{}, fmt.Errorf("callout request failed: %w", scrubURL(err))
 	}
@@ -121,6 +122,70 @@ func (c *HTTPClient) Call(ctx context.Context, provider, id string, inv Invocati
 		return Decision{}, errors.New("callout response is not a valid decision document")
 	}
 	return decision, nil
+}
+
+// Marshal the metadata only. Stream the body into the transport's read buffer
+// so neither the JSON encoder pool nor its result holds a full base64 copy.
+func encodeInvocation(inv Invocation) (io.Reader, error) {
+	var body Body
+	switch {
+	case inv.Request != nil && inv.Request.Body != nil && len(*inv.Request.Body) > 0:
+		req := *inv.Request
+		body, req.Body = *req.Body, &Body{}
+		inv.Request = &req
+	case inv.Response != nil && inv.Response.Body != nil && len(*inv.Response.Body) > 0:
+		resp := *inv.Response
+		body, resp.Body = *resp.Body, &Body{}
+		inv.Response = &resp
+	}
+	wire, err := json.Marshal(inv)
+	if err != nil {
+		return nil, err
+	}
+	if len(body) == 0 {
+		return bytes.NewReader(wire), nil
+	}
+	// The body follows user-controlled labels and headers in both phases.
+	const field = `"bodyBase64":""`
+	pos := bytes.LastIndex(wire, []byte(field))
+	if pos < 0 {
+		return nil, errors.New("missing callout body field")
+	}
+	pos += len(field) - 1
+	return &invocationReader{prefix: wire[:pos], body: body, suffix: wire[pos:]}, nil
+}
+
+type invocationReader struct {
+	prefix []byte
+	body   []byte
+	suffix []byte
+}
+
+func (r *invocationReader) ContentLength() int64 {
+	return int64(len(r.prefix) + base64.StdEncoding.EncodedLen(len(r.body)) + len(r.suffix))
+}
+
+func (r *invocationReader) Read(p []byte) (int, error) {
+	if len(r.prefix) == 0 && len(r.body) > 0 {
+		// Only the last group may contain padding.
+		n := min(len(r.body), max(1, len(p)/4)*3)
+		src := r.body[:n]
+		r.body = r.body[n:]
+		if len(p) >= 4 {
+			base64.StdEncoding.Encode(p, src)
+			return base64.StdEncoding.EncodedLen(n), nil
+		}
+		r.prefix = base64.StdEncoding.AppendEncode(nil, src)
+	}
+	if len(r.prefix) == 0 {
+		if len(r.suffix) == 0 {
+			return 0, io.EOF
+		}
+		r.prefix, r.suffix = r.suffix, nil
+	}
+	n := copy(p, r.prefix)
+	r.prefix = r.prefix[n:]
+	return n, nil
 }
 
 // scrubURL strips the URL net/http records on transport errors. *url.Error

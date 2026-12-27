@@ -14,6 +14,7 @@
 package httpcallout
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -115,6 +116,37 @@ func withServerShutdown(parent context.Context, done <-chan struct{}) context.Co
 	return ctx
 }
 
+func TestStreamInvocationMatchesJSON(t *testing.T) {
+	for _, size := range []int{0, 1, 2, 3, 4, 65537} {
+		body := Body(bytes.Repeat([]byte{0x00, 0xff, 0x7f}, (size+2)/3)[:size])
+		for _, inv := range []Invocation{
+			{Request: &HTTPRequest{Path: "/upload?q=<&", Body: &body}},
+			{Response: &HTTPResponse{StatusCode: 200, Body: &body}},
+		} {
+			inv.Subject.Workload = &WorkloadContext{Labels: map[string]string{"bodyBase64": ""}}
+			want, err := json.Marshal(inv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, chunk := range []int{1, 3, 4, 7, 32 << 10} {
+				wire, err := encodeInvocation(inv)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got bytes.Buffer
+				// Hide ReadFrom so io.CopyBuffer uses the specified read size.
+				w := struct{ io.Writer }{&got}
+				if _, err := io.CopyBuffer(w, wire, make([]byte, chunk)); err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(got.Bytes(), want) {
+					t.Fatalf("%s size=%d chunk=%d: JSON mismatch", inv.Phase(), size, chunk)
+				}
+			}
+		}
+	}
+}
+
 func TestHTTPClientPostsTheInvocationAsJSON(t *testing.T) {
 	inv := calloutInvocation(t)
 	var (
@@ -131,7 +163,10 @@ func TestHTTPClientPostsTheInvocationAsJSON(t *testing.T) {
 		gotAccept = r.Header.Get("Accept")
 		gotID = r.Header.Get("X-Request-ID")
 		gotPath = r.URL.Path
-		raw, _ := io.ReadAll(r.Body)
+		raw, err := io.ReadAll(r.Body)
+		if err != nil || r.ContentLength != int64(len(raw)) {
+			t.Errorf("Content-Length=%d, received %d bytes, err=%v", r.ContentLength, len(raw), err)
+		}
 		_ = json.Unmarshal(raw, &gotBody)
 		_ = json.NewEncoder(w).Encode(decisionFor())
 	})
