@@ -18,7 +18,7 @@ import (
 	"fmt"
 	"slices"
 
-	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/encoding/protowire"
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 )
@@ -126,23 +126,49 @@ func validateDescriptorLayout(
 		}
 		groups = append(groups, keys)
 	}
+	type descriptorKey struct {
+		group  int
+		values string
+	}
+	// For small lists, comparing entries directly costs less than building compound keys.
+	const directComparisonLimit = 16
+	var seen map[descriptorKey]struct{}
+	if len(descriptors) > directComparisonLimit {
+		seen = make(map[descriptorKey]struct{}, len(descriptors))
+	}
 	for i, entries := range descriptors {
-		keys := make([]string, 0, len(entries))
-		for _, entry := range entries {
-			keys = append(keys, entry.GetKey())
-		}
-		if !slices.ContainsFunc(groups, func(group []string) bool { return slices.Equal(group, keys) }) {
+		group := slices.IndexFunc(groups, func(keys []string) bool {
+			return slices.EqualFunc(keys, entries, func(key string, entry *configv1.NetworkLimitDescriptorEntry) bool {
+				return key == entry.GetKey()
+			})
+		})
+		if group < 0 {
 			return fmt.Errorf("%s.descriptors[%d].entries must match an action group's keys in order", name, i)
 		}
-		for _, previous := range descriptors[:i] {
-			if slices.EqualFunc(
-				previous,
-				entries,
-				func(a, b *configv1.NetworkLimitDescriptorEntry) bool { return proto.Equal(a, b) },
-			) {
-				return fmt.Errorf("%s.descriptors[%d] duplicates earlier entries", name, i)
+		if seen == nil {
+			for _, previous := range descriptors[:i] {
+				if slices.EqualFunc(previous, entries, func(a, b *configv1.NetworkLimitDescriptorEntry) bool {
+					return a.GetValue() == b.GetValue() && a.GetKey() == b.GetKey()
+				}) {
+					return fmt.Errorf("%s.descriptors[%d] duplicates earlier entries", name, i)
+				}
 			}
+			continue
 		}
+		// The group fixes the ordered keys. Length-prefix compound values to preserve their boundaries.
+		values := entries[0].GetValue()
+		if len(entries) > 1 {
+			var buf []byte
+			for _, entry := range entries {
+				buf = protowire.AppendString(buf, entry.GetValue())
+			}
+			values = string(buf)
+		}
+		key := descriptorKey{group, values}
+		if _, duplicate := seen[key]; duplicate {
+			return fmt.Errorf("%s.descriptors[%d] duplicates earlier entries", name, i)
+		}
+		seen[key] = struct{}{}
 	}
 	return nil
 }
