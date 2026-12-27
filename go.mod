@@ -24,7 +24,7 @@ require (
 	github.com/openkruise/agents-api v0.7.0-alpha1.0.20261214112245-7a0daf83c6bb
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
-	github.com/prometheus/common v0.74.0
+	github.com/prometheus/common v0.75.0
 	github.com/prometheus/procfs v0.23.0
 	github.com/spf13/pflag v1.1.0
 	github.com/stretchr/testify v1.12.1
