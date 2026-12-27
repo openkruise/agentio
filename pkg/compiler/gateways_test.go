@@ -16,6 +16,7 @@ package compiler
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -1060,6 +1061,53 @@ func TestGatewayWDSOwnershipLifecycle(t *testing.T) {
 		)
 		return workloadFound && serviceFound && workload.Facts.GatewayOwner == "" && service.Facts.GatewayOwner == ""
 	}, "Gateway workload and service lose ownership")
+}
+
+func TestOversizedServiceEntryRetainsLastKnownGoodGraph(t *testing.T) {
+	fixture := newIncrementalFixture(t)
+	publish := func(version string, gateways ...*configv1.EgressGateway) {
+		fixture.agentioConfig.ConditionalUpdateObject(model.AgentioConfiguration{
+			ResourceVersion: version,
+			Value:           &configv1.AgentioConfig{EgressGateways: gateways},
+		})
+	}
+	publish("initial", &configv1.EgressGateway{Namespace: "demo", Name: "egress"})
+	waitSynced(t, fixture.compiler)
+	awaitSteadyState(t, fixture.compiler,
+		gatewayResourceName(model.ListenerType, "demo/egress", networking.MainInternal))
+	baseline := gatewayGraphHashes(currentSnapshot(t, fixture.compiler), "demo/egress")
+
+	// Each hostname also contributes its trailing-dot form to the CEL expression.
+	hosts := make([]string, 1000)
+	for i := range hosts {
+		hosts[i] = fmt.Sprintf("%s-%04d.example.com", strings.Repeat("a", 40), i)
+	}
+	oversized := &configv1.EgressGateway{
+		Namespace: "demo",
+		Name:      "egress",
+		ServiceEntries: []*configv1.EgressServiceEntry{{
+			Hosts:     hosts,
+			Endpoints: []*configv1.EgressServiceEntryEndpoint{{Address: "192.0.2.1"}},
+		}},
+	}
+	other := &configv1.EgressGateway{Namespace: "demo", Name: "other"}
+	publish("oversized", oversized, other)
+	testutil.Eventually(t, func() bool {
+		return strings.Contains(fixture.compiler.Failures()["Gateway/demo/egress"], "192.0.2.1") &&
+			len(gatewayGraphHashes(currentSnapshot(t, fixture.compiler), "demo/other")) > 0
+	}, "only the gateway with an oversized host guard to fail")
+	if got := gatewayGraphHashes(currentSnapshot(t, fixture.compiler), "demo/egress"); !maps.Equal(got, baseline) {
+		t.Fatal("oversized ServiceEntry replaced the last known good graph")
+	}
+
+	fixed := proto.Clone(oversized).(*configv1.EgressGateway)
+	fixed.ServiceEntries[0].Hosts = hosts[:1]
+	publish("fixed", fixed, other)
+	testutil.Eventually(t, func() bool {
+		_, failed := fixture.compiler.Failures()["Gateway/demo/egress"]
+		got := gatewayGraphHashes(currentSnapshot(t, fixture.compiler), "demo/egress")
+		return !failed && len(got) > 0 && !maps.Equal(got, baseline)
+	}, "corrected ServiceEntry to replace the previous graph")
 }
 
 func TestInvalidGatewayUpdateRetainsLastKnownGoodGraph(t *testing.T) {

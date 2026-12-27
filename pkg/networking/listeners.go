@@ -315,8 +315,12 @@ func (b *resourceBuilder) buildListeners(config effectiveConfig, trustDomain str
 			}, listener.ListenerFilters[1:]...)
 		}
 	}
-	b.bindServiceEntryEndpoints(mainInternal, config, httpInternal, false)
-	b.bindServiceEntryEndpoints(mainForward, config, httpForward, true)
+	if err := b.bindServiceEntryEndpoints(mainInternal, config, httpInternal, false); err != nil {
+		return nil, err
+	}
+	if err := b.bindServiceEntryEndpoints(mainForward, config, httpForward, true); err != nil {
+		return nil, err
+	}
 	listeners := []*listenerv3.Listener{connect, mainInternal, mainForward}
 	var accessLogs []*accesslogv3.AccessLog
 	if config.telemetry != nil {
@@ -532,20 +536,29 @@ func (b *resourceBuilder) buildForwardHCM(
 	return hcm, nil
 }
 
+// mustParseCEL is only for static expressions compiled during package initialization.
 func mustParseCEL(expression string) *exprpb.Expr {
+	expr, err := parseCEL(expression)
+	if err != nil {
+		panic(err)
+	}
+	return expr
+}
+
+func parseCEL(expression string) (*exprpb.Expr, error) {
 	environment, err := cel.NewEnv()
 	if err != nil {
-		panic(fmt.Errorf("create CEL environment: %w", err))
+		return nil, fmt.Errorf("create CEL environment: %w", err)
 	}
 	ast, issues := environment.Parse(expression)
-	if issues != nil && issues.Err() != nil {
-		panic(fmt.Errorf("parse CEL expression %q: %w", expression, issues.Err()))
+	if err := issues.Err(); err != nil {
+		return nil, fmt.Errorf("parse CEL expression: %w", err)
 	}
 	parsed, err := cel.AstToParsedExpr(ast)
 	if err != nil {
-		panic(fmt.Errorf("convert CEL expression %q: %w", expression, err))
+		return nil, fmt.Errorf("convert CEL expression: %w", err)
 	}
-	return parsed.GetExpr()
+	return parsed.GetExpr(), nil
 }
 
 // Normalize TLS identity without changing the HTTP authority.

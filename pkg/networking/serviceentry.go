@@ -66,7 +66,7 @@ func (b *resourceBuilder) bindServiceEntryEndpoints(
 	config effectiveConfig,
 	manager *hcm.HttpConnectionManager,
 	terminated bool,
-) {
+) error {
 	hostsByIP := make(map[string][]string)
 	for _, entry := range config.gateway.GetServiceEntries() {
 		for _, endpoint := range entry.GetEndpoints() {
@@ -74,7 +74,7 @@ func (b *resourceBuilder) bindServiceEntryEndpoints(
 		}
 	}
 	if len(hostsByIP) == 0 {
-		return
+		return nil
 	}
 	if terminated {
 		l.FilterChains = append(l.FilterChains, &listener.FilterChain{
@@ -90,7 +90,10 @@ func (b *resourceBuilder) bindServiceEntryEndpoints(
 		hosts := hostsByIP[ip]
 		slices.Sort(hosts)
 		name := "service-entry|" + ip
-		httpManager := b.serviceEntryHCM(manager, hosts, terminated)
+		httpManager, err := b.serviceEntryHCM(manager, hosts, terminated)
+		if err != nil {
+			return fmt.Errorf("ServiceEntry host guard for %s: %w", ip, err)
+		}
 		l.FilterChains = append(l.FilterChains, &listener.FilterChain{
 			Name: name + "|http",
 			Filters: []*listener.Filter{
@@ -141,6 +144,7 @@ func (b *resourceBuilder) bindServiceEntryEndpoints(
 		addresses,
 		toMatcher(l.FilterChainMatcher),
 	)
+	return nil
 }
 
 func (b *resourceBuilder) serviceEntryTarget() *common.FilterStateValue {
@@ -155,7 +159,7 @@ func (b *resourceBuilder) serviceEntryHCM(
 	manager *hcm.HttpConnectionManager,
 	hosts []string,
 	terminated bool,
-) *hcm.HttpConnectionManager {
+) (*hcm.HttpConnectionManager, error) {
 	manager = proto.Clone(manager).(*hcm.HttpConnectionManager)
 	if terminated {
 		for i, filter := range manager.HttpFilters {
@@ -173,8 +177,12 @@ func (b *resourceBuilder) serviceEntryHCM(
 	hostMismatch := fmt.Sprintf(
 		"request.method != 'CONNECT' && !(request.host.split(':')[0].lowerAscii() in [%s])", strings.Join(names, ","),
 	)
+	expr, err := parseCEL(hostMismatch)
+	if err != nil {
+		return nil, err
+	}
 	guard := buildHTTPDenyFilter(
-		"agentio.service_entry_host", "deny-service-entry-host-mismatch", mustParseCEL(hostMismatch),
+		"agentio.service_entry_host", "deny-service-entry-host-mismatch", expr,
 	)
 	target := httpFilter(
 		"agentio.endpoint_upstream",
@@ -183,7 +191,7 @@ func (b *resourceBuilder) serviceEntryHCM(
 	// Application CONNECT names the tunnel target, not the intercepted proxy.
 	target = b.skipHTTPFilter(target, b.connectMethodPredicate())
 	manager.HttpFilters = append([]*hcm.HttpFilter{guard, target}, manager.HttpFilters...)
-	return manager
+	return manager, nil
 }
 
 func (b *resourceBuilder) skipHTTPFilter(
