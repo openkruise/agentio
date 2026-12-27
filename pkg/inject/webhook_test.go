@@ -369,6 +369,44 @@ func TestInjectPreservesLegacyProxyContainerOverride(t *testing.T) {
 	}
 }
 
+func TestInjectPreservesHTTPLifecycleHooks(t *testing.T) {
+	for _, mode := range []NativeSidecarMode{NativeSidecarModeEnabled, NativeSidecarModeDisabled} {
+		t.Run(string(mode), func(t *testing.T) {
+			pod := testPod()
+			app := &pod.Spec.Containers[0]
+			app.Ports[0].Name = "http"
+			app.Lifecycle = &corev1.Lifecycle{
+				PostStart: &corev1.LifecycleHandler{
+					HTTPGet: &corev1.HTTPGetAction{Path: "/start", Port: intstr.FromString("http")},
+				},
+				PreStop: &corev1.LifecycleHandler{
+					HTTPGet: &corev1.HTTPGetAction{Path: "/stop", Port: intstr.FromInt32(8080)},
+				},
+			}
+			patched := injectTestPod(t, newTestWebhook(t, mode), pod)
+			got := FindContainer(app.Name, patched.Spec.Containers)
+			if !reflect.DeepEqual(got.Lifecycle, app.Lifecycle) {
+				t.Errorf("injection changed HTTP lifecycle hooks: %v", got.Lifecycle)
+			}
+			const readyPath = "/app-health/hello/readyz"
+			if probe := got.ReadinessProbe.HTTPGet; probe.Path != readyPath || probe.Port.IntValue() != 15020 {
+				t.Errorf("unexpected readiness probe: %v", probe)
+			}
+			var probes KubeAppProbers
+			for _, env := range FindSidecar(patched).Env {
+				if env.Name == KubeAppProberEnvName {
+					if err := json.Unmarshal([]byte(env.Value), &probes); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if len(probes) != 1 || probes[readyPath] == nil {
+				t.Errorf("expected only the readiness probe in %s, got %v", KubeAppProberEnvName, probes)
+			}
+		})
+	}
+}
+
 func TestInjectNativeSidecar(t *testing.T) {
 	webhook := newTestWebhook(t, NativeSidecarModeEnabled)
 	patched := injectTestPod(t, webhook, testPod())
