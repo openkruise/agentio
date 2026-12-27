@@ -21,7 +21,13 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func transformResources(resources []*discovery.Resource, watch Watch) ([]*Resource, *discovery.Resource, error) {
+type transformFailure struct {
+	resource *discovery.Resource
+	err      error
+}
+
+func transformResources(resources []*discovery.Resource, watch Watch) ([]*Resource, []transformFailure) {
+	var rejected []transformFailure
 	result := make([]*Resource, len(resources))
 	for i, resource := range resources {
 		// Named watches leave unselected response positions empty.
@@ -35,10 +41,17 @@ func transformResources(resources []*discovery.Resource, watch Watch) ([]*Resour
 			var err error
 			value, err = watch.Transform(resource.Resource)
 			if err != nil {
-				return nil, resource, fmt.Errorf("transform %s %q: %w", watch.TypeURL, resource.Name, err)
+				rejected = append(rejected, transformFailure{
+					resource: resource,
+					err:      fmt.Errorf("transform %s %q: %w", watch.TypeURL, resource.Name, err),
+				})
+				if !watch.IndependentResources {
+					break
+				}
+				continue
 			}
 		}
 		result[i] = &Resource{Value: value}
 	}
-	return result, nil, nil
+	return result, rejected
 }

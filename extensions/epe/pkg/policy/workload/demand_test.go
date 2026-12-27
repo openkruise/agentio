@@ -156,6 +156,7 @@ func testDemandDiscovery(t *testing.T, capacity int, sandboxMode bool) {
 	initial, err := model.NewResourceSet([]model.Resource{
 		requestedWorkload,
 		profileResource("policy", "initial"), profileResource("unused", "unused"),
+		profileResource("sibling", "old"),
 		workloadResource("edge//Pod/ns/unused", "unused", "unused"),
 	})
 	if err != nil {
@@ -413,7 +414,15 @@ func testDemandDiscovery(t *testing.T, capacity int, sandboxMode bool) {
 		&sec.SecurityProfile{Name: "policy", PolicyJson: []byte(`{"rules":"invalid"}`)},
 		model.ResourceFacts{},
 	)
-	apply(model.ResourceChange{Key: bad.Key, New: &bad})
+	// A NACK for one profile must not strand a valid change in the same delta.
+	if _, err := client.Demand(ctx, model.SecurityProfileType, "global/sibling"); err != nil {
+		t.Fatal(err)
+	}
+	sibling := profileResource("sibling", "new")
+	apply(
+		model.ResourceChange{Key: bad.Key, New: &bad},
+		model.ResourceChange{Key: sibling.Key, New: &sibling},
+	)
 	await(rejected.Load)
 	if metricValue("epe_profile_stale") != 1 || metricValue("epe_profile_compile_failures_total") != beforeFailures+1 {
 		t.Fatal("NACK did not report retained policy degradation")
@@ -421,6 +430,10 @@ func testDemandDiscovery(t *testing.T, capacity int, sandboxMode bool) {
 	if client.Snapshot().Resources[model.SecurityProfileType]["global/policy"] != beforeInvalid {
 		t.Fatal("invalid profile replaced the last accepted body")
 	}
+	await(func() bool {
+		p := profileCollection.GetKey("sibling")
+		return p != nil && len(p.Rules) == 1 && p.Rules[0].Name == "new"
+	})
 	replacement := profileResource("policy", "updated")
 	apply(model.ResourceChange{Key: replacement.Key, New: &replacement})
 	await(func() bool {

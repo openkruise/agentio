@@ -112,6 +112,54 @@ func TestTransformPublicationAndFailure(t *testing.T) {
 	})
 }
 
+func TestIndependentResourcesNACKOnlyRetainsInvalidValues(t *testing.T) {
+	invalid := errors.New("invalid candidate")
+	watch := Watch{
+		TypeURL:              testType,
+		Wildcard:             true,
+		IndependentResources: true,
+		Transform: func(wire *anypb.Any) (any, error) {
+			value := &wrapperspb.StringValue{}
+			if err := wire.UnmarshalTo(value); err != nil {
+				return nil, err
+			}
+			if value.Value == "bad" {
+				return nil, invalid
+			}
+			return value.Value, nil
+		},
+	}
+	withSubscriptionClient(t, watch, func(t *testing.T, client *Client) {
+		publishString(t, client, "a", "old")
+		publishString(t, client, "removed", "old")
+		good, err := anypb.New(wrapperspb.String("updated"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bad, err := anypb.New(wrapperspb.String("bad"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = client.apply(&discovery.DeltaDiscoveryResponse{
+			TypeUrl: testType,
+			Resources: []*discovery.Resource{
+				{Name: "a", Resource: bad},
+				{Name: "b", Resource: good},
+				{Name: "c", Resource: bad},
+			},
+			RemovedResources: []string{"removed"},
+		})
+		if !errors.Is(err, invalid) {
+			t.Fatalf("expected NACK, got %v", err)
+		}
+		got := client.Snapshot().Resources[testType]
+		if len(got) != 2 || got["a"] == nil || got["a"].Value != "old" ||
+			got["b"] == nil || got["b"].Value != "updated" {
+			t.Fatalf("unexpected resources after mixed delta: %v", got)
+		}
+	})
+}
+
 func TestResourceChangesIncludeRejectedUpdatesAndRemoval(t *testing.T) {
 	var current *Resource
 	var rejected error

@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -62,6 +63,9 @@ type Watch struct {
 	// its result is cached. Nil keeps the complete Any. The result must be
 	// immutable after publication; callbacks must not call back into Client.
 	Transform func(value *anypb.Any) (any, error)
+	// IndependentResources allows valid changes and removals to be applied
+	// alongside transform failures. The response is still NACKed.
+	IndependentResources bool
 	// OnDelete decides whether an explicit subscription survives a deletion.
 	// Nil retains it. Called for deleted subscribed names and vanished aliases,
 	// after validation, under the client lock; it must not call back into Client.
@@ -95,7 +99,8 @@ type Resource struct {
 // Snapshot owns its maps and shares immutable Resources across types.
 // Connected reports whether the ADS stream is open. Synced reports whether a
 // type has accepted a response on that stream, not whether every name is ready.
-// Disconnection retains Resources but resets Synced; NACK preserves both.
+// Disconnection retains Resources but resets Synced. A NACK preserves both
+// unless the watch accepts independent changes in the same delta.
 // InGrace marks types whose retained values are still usable during reconnect.
 type Snapshot struct {
 	Connected bool
@@ -449,17 +454,25 @@ func (c *Client) apply(r *discovery.DeltaDiscoveryResponse) error {
 		}
 		c.mu.Unlock()
 	}
-	values, failed, err := transformResources(selected, st.watch)
-	if err != nil {
-		c.mu.Lock()
-		if st.interested(failed.Name, failed.Aliases) {
-			st.rejectResource(failed.Name, failed.Aliases, err)
-		}
-		c.mu.Unlock()
-		return err
-	}
+	values, rejected := transformResources(selected, st.watch)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	var nack error
+	if len(rejected) > 0 {
+		for _, failed := range rejected {
+			res := failed.resource
+			if st.interested(res.Name, res.Aliases) {
+				st.rejectResource(res.Name, res.Aliases, failed.err)
+			}
+		}
+		nack = rejected[0].err
+		if !st.watch.IndependentResources {
+			return nack
+		}
+		if len(r.RemovedResources) == 0 && !slices.ContainsFunc(values, func(v *Resource) bool { return v != nil }) {
+			return nack
+		}
+	}
 	// Only subscribers need to be notified after all alias changes are applied.
 	touched := make(map[string]struct{})
 	touch := func(alias string) {
@@ -495,6 +508,10 @@ func (c *Client) apply(r *discovery.DeltaDiscoveryResponse) error {
 	// Update only aliases touched by this delta. Shared host-network aliases
 	// retain their owners so deleting one resource can make an alias unique again.
 	for i, res := range r.Resources {
+		// A failed transform retains the last accepted resource and its aliases.
+		if values[i] == nil && selected[i] != nil {
+			continue
+		}
 		for _, alias := range st.resourceAliases[res.Name] {
 			touch(alias)
 		}
@@ -547,7 +564,7 @@ func (c *Client) apply(r *discovery.DeltaDiscoveryResponse) error {
 
 	st.synced = true
 	c.notifyLocked()
-	return nil
+	return nack
 }
 
 func validateResponse(r *discovery.DeltaDiscoveryResponse, watch Watch) error {
