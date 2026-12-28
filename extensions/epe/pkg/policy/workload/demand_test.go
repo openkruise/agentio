@@ -571,7 +571,8 @@ func TestMixedWorkloadAndSandboxDeltas(t *testing.T) {
 				stream: make(chan discovery.AggregatedDiscoveryService_DeltaAggregatedResourcesServer),
 			}
 			client, err := xdsclient.New(dialDemandServer(t, server), xdsclient.Config{
-				Node: &core.Node{Id: "epe"}, Watches: []xdsclient.Watch{watch},
+				Node:    &core.Node{Id: "epe"},
+				Watches: []xdsclient.Watch{watch},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -643,7 +644,8 @@ func TestMixedWorkloadAndSandboxDeltas(t *testing.T) {
 			} else {
 				inline := &sec.SecurityProfile{Name: "inline", PolicyJson: []byte(`{"rules":"invalid"}`)}
 				bad.Resource = packDemandResource(t, &sandboxv1.Sandbox{
-					Uid: "a", Attester: &sandboxv1.Sandbox_Attester{WorkloadUid: "new"},
+					Uid:        "a",
+					Attester:   &sandboxv1.Sandbox_Attester{WorkloadUid: "new"},
 					Extensions: []*anypb.Any{packDemandResource(t, inline)},
 				})
 			}
