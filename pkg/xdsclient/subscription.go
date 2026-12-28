@@ -280,6 +280,8 @@ func (st *typeState) rejectResource(name string, aliases []string, err error) {
 		st.clearRejection(name)
 		for _, interest := range append([]string{name}, aliases...) {
 			if sub := st.names[interest]; sub != nil {
+				// A rejected candidate supersedes an earlier negative lookup.
+				delete(st.removed, interest)
 				if st.rejectedInterests == nil {
 					st.rejectedInterests = make(map[string][]string)
 				}

@@ -95,19 +95,66 @@ func TestTransformPublicationAndFailure(t *testing.T) {
 		}); !errors.Is(err, failure) {
 			t.Fatal(err)
 		}
-		if len(changes) != 1 || changes[0].name != "c" || changes[0].current != nil ||
+		if len(changes) != 3 || changes[0].name != "c" || changes[0].current != nil ||
 			!errors.Is(changes[0].err, failure) {
-			t.Fatal("rejected batch reported a commit or lost the failed resource", changes)
+			t.Fatal("missing rejection, update or removal", changes)
 		}
 		after := client.Snapshot()
 		if !after.Synced[testType] || len(after.Resources[testType]) != 1 ||
-			after.Resources[testType]["a"].Value.(*projection).Text != "two" ||
-			deletes != 0 {
-			t.Fatal("failed transform partially published or released subscription")
+			after.Resources[testType]["b"].Value.(*projection).Text != "new" ||
+			deletes != 1 {
+			t.Fatal("failed transform blocked unrelated changes")
 		}
 		publishString(t, client, "a", "recovered")
 		if _, ready := client.Observe(testType); !ready {
 			t.Fatal("valid update did not recover")
+		}
+	})
+}
+
+func TestMixedNACKRetainsOnlyInvalidValues(t *testing.T) {
+	invalid := errors.New("invalid candidate")
+	watch := Watch{
+		TypeURL:  testType,
+		Wildcard: true,
+		Transform: func(wire *anypb.Any) (any, error) {
+			value := &wrapperspb.StringValue{}
+			if err := wire.UnmarshalTo(value); err != nil {
+				return nil, err
+			}
+			if value.Value == "bad" {
+				return nil, invalid
+			}
+			return value.Value, nil
+		},
+	}
+	withSubscriptionClient(t, watch, func(t *testing.T, client *Client) {
+		publishString(t, client, "a", "old")
+		publishString(t, client, "removed", "old")
+		good, err := anypb.New(wrapperspb.String("updated"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bad, err := anypb.New(wrapperspb.String("bad"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = client.apply(&discovery.DeltaDiscoveryResponse{
+			TypeUrl: testType,
+			Resources: []*discovery.Resource{
+				{Name: "a", Resource: bad},
+				{Name: "b", Resource: good},
+				{Name: "c", Resource: bad},
+			},
+			RemovedResources: []string{"removed"},
+		})
+		if !errors.Is(err, invalid) {
+			t.Fatalf("expected NACK, got %v", err)
+		}
+		got := client.Snapshot().Resources[testType]
+		if len(got) != 2 || got["a"] == nil || got["a"].Value != "old" ||
+			got["b"] == nil || got["b"].Value != "updated" {
+			t.Fatalf("unexpected resources after mixed delta: %v", got)
 		}
 	})
 }
@@ -201,7 +248,7 @@ func TestResourceChangesIncludeRejectedUpdatesAndRemoval(t *testing.T) {
 }
 
 func TestRejectedAliasLifecycle(t *testing.T) {
-	for _, action := range []string{"release", "shared-release", "recover", "replace", "remove"} {
+	for _, action := range []string{"release", "shared-release", "recover", "replace", "remove", "handoff", "handoff-delete", "previous-miss"} {
 		t.Run(action, func(t *testing.T) {
 			rejected := map[string]error{}
 			watch := Watch{
@@ -242,9 +289,18 @@ func TestRejectedAliasLifecycle(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				var removed []string
+				if action == "previous-miss" {
+					removeNames(t, client, "ns/pod")
+				}
+				if action == "handoff" || action == "handoff-delete" {
+					publishString(t, client, "previous", "good", "ns/pod")
+					removed = []string{"previous"}
+				}
 				if err := client.apply(&discovery.DeltaDiscoveryResponse{
-					TypeUrl:   testType,
-					Resources: []*discovery.Resource{{Name: "uid", Aliases: []string{"ns/pod"}, Resource: bad}},
+					TypeUrl:          testType,
+					RemovedResources: removed,
+					Resources:        []*discovery.Resource{{Name: "uid", Aliases: []string{"ns/pod"}, Resource: bad}},
 				}); err == nil {
 					t.Fatal("invalid aliased resource accepted")
 				}
@@ -264,7 +320,15 @@ func TestRejectedAliasLifecycle(t *testing.T) {
 						t.Fatal("alias release cleared a rejection still watched by UID")
 					}
 					other.Release()
-				case "recover":
+				case "handoff-delete":
+					removeNames(t, client, "uid")
+					if _, ok := st.removed["ns/pod"]; !ok {
+						t.Fatal("missing deletion of rejected alias owner")
+					}
+				case "recover", "handoff", "previous-miss":
+					if _, ok := st.removed["ns/pod"]; ok {
+						t.Fatal("rejected owner treated as missing")
+					}
 					publishString(t, client, "uid", "good", "ns/pod")
 				case "replace":
 					publishString(t, client, "replacement", "good", "ns/pod")
