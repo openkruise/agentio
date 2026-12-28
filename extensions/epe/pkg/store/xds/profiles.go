@@ -132,10 +132,9 @@ func (s *ProfileSource) changed(name string, sandbox bool, current *xdsclient.Re
 func (s *ProfileSource) Watches(regs []filter.Registration) []xdsclient.Watch {
 	watches := []xdsclient.Watch{
 		{
-			TypeURL:              model.SecurityProfileType,
-			IndependentResources: true,
-			ReconnectGrace:       5 * time.Second,
-			OnDelete:             func(string) xdsclient.DeleteAction { return xdsclient.ReleaseSubscription },
+			TypeURL:        model.SecurityProfileType,
+			ReconnectGrace: 5 * time.Second,
+			OnDelete:       func(string) xdsclient.DeleteAction { return xdsclient.ReleaseSubscription },
 			Transform: func(value *anypb.Any) (any, error) {
 				profile := &securityv1.SecurityProfile{}
 				if err := value.UnmarshalTo(profile); err != nil {

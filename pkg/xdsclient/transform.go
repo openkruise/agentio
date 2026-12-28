@@ -45,9 +45,6 @@ func transformResources(resources []*discovery.Resource, watch Watch) ([]*Resour
 					resource: resource,
 					err:      fmt.Errorf("transform %s %q: %w", watch.TypeURL, resource.Name, err),
 				})
-				if !watch.IndependentResources {
-					break
-				}
 				continue
 			}
 		}

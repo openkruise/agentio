@@ -78,14 +78,6 @@ func testDemandDiscovery(t *testing.T, capacity int, sandboxMode bool) {
 	test.SetForTest(t, &features.SandboxMode, sandboxMode)
 	const clusterID = "edge"
 	const uid = "edge//Pod/ns/pod"
-	pack := func(value proto.Message) *anypb.Any {
-		t.Helper()
-		result, err := anypb.New(value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return result
-	}
 	resource := func(typ, name string, value proto.Message, facts model.ResourceFacts) model.Resource {
 		t.Helper()
 		contents := model.Prebuilt(value)
@@ -113,13 +105,13 @@ func testDemandDiscovery(t *testing.T, capacity int, sandboxMode bool) {
 				Extensions: []*workload.Extension{
 					{
 						Name: "traffic-policy-reference",
-						Config: pack(&ext.PolicyReference{
+						Config: packDemandResource(t, &ext.PolicyReference{
 							TypeUrl:   model.TrafficPolicyType,
 							Resources: []*ext.PolicyResourceReference{{Name: policy}},
 						})},
 					{
 						Name: "security-profile-reference",
-						Config: pack(
+						Config: packDemandResource(t,
 							&ext.PolicyReference{
 								TypeUrl:   model.SecurityProfileType,
 								Resources: []*ext.PolicyResourceReference{{Name: "global/" + policy}},
@@ -186,25 +178,7 @@ func testDemandDiscovery(t *testing.T, capacity int, sandboxMode bool) {
 		t.Fatal(err)
 	}
 	t.Cleanup(server.Close)
-	listener := bufconn.Listen(1 << 20)
-	grpcServer := grpc.NewServer()
-	discovery.RegisterAggregatedDiscoveryServiceServer(grpcServer, server)
-	go func() {
-		if err := grpcServer.Serve(listener); err != nil {
-			t.Error(err)
-		}
-	}()
-	t.Cleanup(grpcServer.Stop)
-	conn, err := grpc.NewClient("passthrough:///demand-test", grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := conn.Close(); err != nil {
-			t.Error(err)
-		}
-	})
+	conn := dialDemandServer(t, server)
 	cms := krt.NewMutableCollection[*corev1.ConfigMap](nil, nil, krt.WithStop(t.Context().Done()))
 	profileStore := profilestore.NewXDSStore()
 	profileSource := xdsbackend.NewProfileSource(profileStore.ObserveAdmission, t.Context().Done())
@@ -505,7 +479,7 @@ func testDemandDiscovery(t *testing.T, capacity int, sandboxMode bool) {
 	sandbox := resource(model.SandboxType, "kruise:delivery", &sandboxv1.Sandbox{
 		Uid:      "kruise:delivery",
 		Attester: &sandboxv1.Sandbox_Attester{WorkloadUid: uid},
-		Extensions: []*anypb.Any{pack(&sec.SecurityProfile{
+		Extensions: []*anypb.Any{packDemandResource(t, &sec.SecurityProfile{
 			Name:       "pod",
 			Namespace:  "ns",
 			PolicyJson: []byte(`{}`),
@@ -531,5 +505,159 @@ func testDemandDiscovery(t *testing.T, capacity int, sandboxMode bool) {
 	profiles, err = profileStore.ResolveProfiles(ctx, subject.Subject{Workload: resolved})
 	if err != nil || len(profiles) != 1 {
 		t.Fatalf("deleted same-name Sandbox retained its policy: %v %v", profiles, err)
+	}
+}
+
+func packDemandResource(t *testing.T, value proto.Message) *anypb.Any {
+	t.Helper()
+	result, err := anypb.New(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func dialDemandServer(t *testing.T, server discovery.AggregatedDiscoveryServiceServer) *grpc.ClientConn {
+	t.Helper()
+	listener := bufconn.Listen(1 << 20)
+	grpcServer := grpc.NewServer()
+	discovery.RegisterAggregatedDiscoveryServiceServer(grpcServer, server)
+	go func() {
+		if err := grpcServer.Serve(listener); err != nil {
+			t.Error(err)
+		}
+	}()
+	t.Cleanup(grpcServer.Stop)
+	conn, err := grpc.NewClient("passthrough:///demand-test", grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := conn.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return conn
+}
+
+type mixedDeltaServer struct {
+	discovery.UnimplementedAggregatedDiscoveryServiceServer
+	stream chan discovery.AggregatedDiscoveryService_DeltaAggregatedResourcesServer
+}
+
+func (s *mixedDeltaServer) DeltaAggregatedResources(
+	stream discovery.AggregatedDiscoveryService_DeltaAggregatedResourcesServer,
+) error {
+	select {
+	case s.stream <- stream:
+	case <-stream.Context().Done():
+		return stream.Context().Err()
+	}
+	<-stream.Context().Done()
+	return stream.Context().Err()
+}
+
+func TestMixedWorkloadAndSandboxDeltas(t *testing.T) {
+	test.SetForTest(t, &features.SandboxMode, true)
+	source := xdsbackend.NewProfileSource(nil, t.Context().Done())
+	watches := append(xdsbackend.Watches(), source.Watches(nil)...)
+	for _, watch := range watches {
+		if watch.TypeURL == model.SecurityProfileType {
+			continue
+		}
+		t.Run(watch.TypeURL, func(t *testing.T) {
+			server := &mixedDeltaServer{
+				stream: make(chan discovery.AggregatedDiscoveryService_DeltaAggregatedResourcesServer),
+			}
+			client, err := xdsclient.New(dialDemandServer(t, server), xdsclient.Config{
+				Node: &core.Node{Id: "epe"}, Watches: []xdsclient.Watch{watch},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"a", "b", "c"} {
+				lease, err := client.Acquire(watch.TypeURL, name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lease.Release()
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			done := make(chan error, 1)
+			go func() { done <- client.Run(ctx) }()
+			defer func() {
+				cancel()
+				if err := <-done; err != nil {
+					t.Error(err)
+				}
+			}()
+			var stream discovery.AggregatedDiscoveryService_DeltaAggregatedResourcesServer
+			select {
+			case stream = <-server.stream:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if _, err := stream.Recv(); err != nil {
+				t.Fatal(err)
+			}
+			resource := func(name, version string) *discovery.Resource {
+				t.Helper()
+				var body proto.Message = &workload.Workload{Uid: name, Name: version}
+				if watch.TypeURL == model.SandboxType {
+					body = &sandboxv1.Sandbox{Uid: name, Attester: &sandboxv1.Sandbox_Attester{WorkloadUid: version}}
+				}
+				return &discovery.Resource{Name: name, Resource: packDemandResource(t, body)}
+			}
+			send := func(nonce string, resources []*discovery.Resource, removed ...string) {
+				t.Helper()
+				if err := stream.Send(
+					&discovery.DeltaDiscoveryResponse{
+						TypeUrl:          watch.TypeURL,
+						Nonce:            nonce,
+						Resources:        resources,
+						RemovedResources: removed,
+					},
+				); err != nil {
+					t.Fatal(err)
+				}
+				for {
+					ack, err := stream.Recv()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if ack.ResponseNonce == "" {
+						continue
+					}
+					if ack.ResponseNonce != nonce || (ack.ErrorDetail != nil) != (nonce == "mixed") {
+						t.Fatalf("unexpected acknowledgement: %v", ack)
+					}
+					return
+				}
+			}
+			send("initial", []*discovery.Resource{resource("a", "old"), resource("b", "old"), resource("c", "old")})
+			before := client.Snapshot().Resources[watch.TypeURL]
+			bad := resource("a", "new")
+			if watch.TypeURL == model.WorkloadType {
+				bad.Resource.Value = []byte{0xff}
+			} else {
+				inline := &sec.SecurityProfile{Name: "inline", PolicyJson: []byte(`{"rules":"invalid"}`)}
+				bad.Resource = packDemandResource(t, &sandboxv1.Sandbox{
+					Uid: "a", Attester: &sandboxv1.Sandbox_Attester{WorkloadUid: "new"},
+					Extensions: []*anypb.Any{packDemandResource(t, inline)},
+				})
+			}
+			send("mixed", []*discovery.Resource{bad, resource("b", "new")}, "c")
+			got := client.Snapshot().Resources[watch.TypeURL]
+			if got["a"] == nil || got["a"] != before["a"] || got["b"] == nil || got["b"] == before["b"] ||
+				got["c"] != nil {
+				t.Fatalf("mixed NACK must retain a, update b and remove c: before=%v after=%v", before, got)
+			}
+			send("repair", []*discovery.Resource{resource("a", "new")})
+			fixed := client.Snapshot().Resources[watch.TypeURL]
+			if fixed["a"] == nil || fixed["a"] == got["a"] || fixed["b"] != got["b"] || fixed["c"] != nil {
+				t.Fatal("repair affected unrelated resources")
+			}
+		})
 	}
 }
