@@ -28,12 +28,21 @@ pub(super) struct Projection {
 struct Answer {
     parts: BTreeMap<(Output, u32), String>,
     retained_bytes: usize,
+    preview_from: Option<(Output, u32)>,
     // A Responses snapshot can repair one output while others still have gaps.
     clipped_parts: BTreeMap<Output, u32>,
     provisional: bool,
 }
 
 impl Answer {
+    fn visible_parts(self) -> impl Iterator<Item = String> {
+        self.parts
+            .into_iter()
+            .take_while(move |(key, _)| self.preview_from.is_none_or(|cut| *key < cut))
+            .filter(|((output, _), _)| output.answer_candidate)
+            .map(|(_, text)| text)
+    }
+
     fn pending() -> Box<Self> {
         Box::new(Self {
             provisional: true,
@@ -148,14 +157,9 @@ impl Projection {
                 text.publish(&mut result.document);
             }
             if fields.answer && visible {
-                let mut parts = answer
-                    .parts
-                    .into_iter()
-                    .filter(|((output, _), _)| output.answer_candidate)
-                    .peekable();
+                let mut parts = answer.visible_parts().peekable();
                 if parts.peek().is_some() {
-                    result.document["answer"] =
-                        parts.map(|(_, text)| text).collect::<String>().into();
+                    result.document["answer"] = parts.collect::<String>().into();
                 }
             }
         }
@@ -219,9 +223,11 @@ impl Projection {
                     }
                 }
             }
-            Event::TextGap { output, part }
-                if (fields.answer && output.answer_candidate) || fields.retained_text =>
-            {
+            Event::TextGap {
+                output,
+                part,
+                preview,
+            } if (fields.answer && output.answer_candidate) || fields.retained_text => {
                 let cut = (output, part);
                 while self
                     .answer
@@ -230,6 +236,19 @@ impl Projection {
                     .is_some_and(|(&key, _)| key > cut)
                 {
                     self.answer.retained_bytes -= self.answer.parts.pop_last().unwrap().1.len();
+                }
+                if fields.retained_text
+                    && let Some(parts) = preview
+                    && self.answer.clipped_from().is_none_or(|old| cut < old)
+                {
+                    self.answer.preview_from = Some(cut);
+                    for (i, text) in parts.iter().enumerate() {
+                        self.answer.append(
+                            (output, part + i as u32),
+                            text.as_str().unwrap(),
+                            limit,
+                        );
+                    }
                 }
                 self.answer.mark_clipped(cut);
             }
@@ -292,13 +311,7 @@ impl Projection {
             clipped |= answer
                 .clipped_from()
                 .is_some_and(|(output, _)| output.answer_candidate);
-            result.document["answer"] = answer
-                .parts
-                .into_iter()
-                .filter(|((output, _), _)| output.answer_candidate)
-                .map(|(_, text)| text)
-                .collect::<String>()
-                .into();
+            result.document["answer"] = answer.visible_parts().collect::<String>().into();
         }
         if clipped {
             result.document["truncated"] = true.into();

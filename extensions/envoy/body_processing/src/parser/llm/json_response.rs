@@ -72,9 +72,6 @@ pub(super) fn emit_item(
     loss: CaptureLoss,
     emit: &mut impl FnMut(Event<'_>),
 ) -> u32 {
-    let has_text = view.document["retainedText"]
-        .as_array()
-        .is_some_and(|v| !v.is_empty());
     let answer_bytes = view.document["answer"].as_str().map(str::len);
     let message = view
         .document
@@ -117,7 +114,11 @@ pub(super) fn emit_item(
             }
         }
         if loss.answer || !output.answer_candidate && loss.text {
-            emit(Event::TextGap { output, part: last });
+            emit(Event::TextGap {
+                output,
+                part: last,
+                preview: None,
+            });
         }
         let value = if block.is_some() {
             m["content"].get(0)
@@ -132,10 +133,12 @@ pub(super) fn emit_item(
             sealed: true,
         });
     } else {
-        if loss.answer || loss.exhausted && (has_text || loss.preview) {
+        let preview = view.document["retainedText"].as_array();
+        if loss.answer || loss.exhausted && (preview.is_some() || loss.preview) {
             emit(Event::TextGap {
                 output,
                 part: block.unwrap_or(0),
+                preview: preview.map(Vec::as_slice),
             });
         }
         emit(Event::OutputItem {
