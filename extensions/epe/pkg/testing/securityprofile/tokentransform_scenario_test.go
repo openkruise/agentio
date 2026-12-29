@@ -20,7 +20,9 @@
 package securityprofile
 
 import (
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -315,6 +317,61 @@ func providerRegistry(t testing.TB, endpoint string) *extensionprovider.Registry
 		t.Fatal(err)
 	}
 	return registry
+}
+
+func TestScenario_GatewayProviderMetadata(t *testing.T) {
+	provider := credentialtest.NewAPIKeyProvider(t, "provider-token")
+	h := New(t, Options{Providers: providerRegistry(t, provider.Server.URL)})
+	h.Fixture.ApplyYAML(`
+apiVersion: agents.kruise.io/v1alpha1
+kind: SecurityProfile
+metadata:
+  name: gateway-metadata
+  namespace: test-ns
+spec:
+  selector:
+    matchLabels:
+      app: sandbox
+  rules:
+  - name: inject
+    match:
+    - domains: ["*"]
+    actions:
+      tokenTransformation:
+        credentialRef:
+          credentialProvider:
+            name: my-provider
+            parameters:
+              gatewayPod:
+                template: "{{ .Gateway.Namespace }}/{{ .Gateway.Name }}"
+              gatewayIP:
+                cel: gateway.ip
+              sandbox:
+                template: "{{ .Pod.Name }}"
+        apiKey:
+          valueTemplate: 'Bearer {{ .Token }}'
+`)
+	for _, present := range []bool{true, false} {
+		msgs := injectionRequest().SandboxToken("req-1", "access", "client").Build()
+		want := map[string]string{"gatewayPod": "/", "gatewayIP": "", "sandbox": "sandbox-pod"}
+		if present {
+			fields := msgs[0].Attributes[attributes.ExtProcAttrsKey].Fields
+			fields["xds.node.metadata['POD_NAME']"] = structpb.NewStringValue("gw-1")
+			fields["xds.node.metadata['POD_NAMESPACE']"] = structpb.NewStringValue("system")
+			fields["xds.node.metadata['INSTANCE_IP']"] = structpb.NewStringValue("10.0.0.9")
+			want["gatewayPod"], want["gatewayIP"] = "system/gw-1", "10.0.0.9"
+		}
+		h.RunMessages(t, msgs).RequireHeader(t, "Authorization", "Bearer provider-token")
+		var body struct {
+			ExtraMetadata map[string]string `json:"extraMetadata"`
+		}
+		if err := json.Unmarshal(provider.LastRequestBody.Load().([]byte), &body); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(body.ExtraMetadata, want) {
+			t.Fatalf("extraMetadata = %v, want %v", body.ExtraMetadata, want)
+		}
+	}
 }
 
 func TestScenario_MalformedSandboxTokenOnlyAffectsProviderRule(t *testing.T) {

@@ -40,6 +40,7 @@ var (
 func commonEnvOptions() []cel.EnvOption {
 	return []cel.EnvOption{
 		cel.Variable("request", cel.MapType(cel.StringType, cel.DynType)),
+		cel.Variable("gateway", cel.MapType(cel.StringType, cel.StringType)),
 		cel.Variable("pod", cel.MapType(cel.StringType, cel.DynType)),
 		cel.Variable("profile", cel.MapType(cel.StringType, cel.StringType)),
 		cel.Variable("rule", cel.MapType(cel.StringType, cel.StringType)),

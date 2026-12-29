@@ -88,6 +88,7 @@ type ApiKeyTemplateData struct {
 	Token   string
 	Header  HeaderTemplateData
 	Request inputs.Request
+	Gateway httpreq.Gateway
 	Pod     inputs.Workload
 	Profile inputs.Profile
 	Rule    inputs.Rule
@@ -260,6 +261,7 @@ func (apiKeySigner) Sign(_ context.Context, _ *filter.Stream, _ []byte, scope *i
 		}
 		if scope != nil {
 			data.Request = scope.Request()
+			data.Gateway = scope.Gateway()
 			data.Pod = scope.Pod()
 			data.Profile = scope.Profile()
 			data.Rule = scope.Rule()

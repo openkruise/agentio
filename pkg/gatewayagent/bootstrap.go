@@ -50,6 +50,7 @@ func bootstrapConfig(c Config) (*bootstrapv3.Bootstrap, error) {
 	}
 	for key, value := range map[string]string{"POD_NAME": c.PodName,
 		"POD_NAMESPACE":    c.Namespace,
+		"INSTANCE_IP":      c.IP,
 		"POD_UID":          c.PodUID,
 		"NODE_NAME":        c.NodeName,
 		"CLUSTER_ID":       c.ClusterID,

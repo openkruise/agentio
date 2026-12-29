@@ -92,6 +92,9 @@ func TestCommunityBootstrap(t *testing.T) {
 		if b.Node.Id != "agentio-egress~"+ip+"~gateway.demo~demo.svc.cluster.local" {
 			t.Fatal(b.Node.Id)
 		}
+		if b.Node.Metadata.Fields["INSTANCE_IP"].GetStringValue() != ip {
+			t.Fatal("missing gateway Pod IP")
+		}
 		if b.Node.Metadata.Fields["POD_UID"].GetStringValue() != c.PodUID {
 			t.Fatal("missing bound Pod UID")
 		}

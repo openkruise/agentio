@@ -22,6 +22,8 @@ import (
 
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/common/types"
+
+	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 )
 
 // Scope is the unified, read-only evaluation scope shared by the CEL and
@@ -56,6 +58,9 @@ type Scope struct {
 // receivers, so they promote through audit.Scope's embedded value on both
 // pointer and value roots.
 func (s Scope) Request() Request { return s.request }
+
+// Gateway returns the identity of the Envoy instance processing the request.
+func (s Scope) Gateway() httpreq.Gateway { return s.request.gateway }
 
 // Pod preserves the workload accessor used by existing templates.
 func (s Scope) Pod() Workload { return s.workload }
@@ -127,7 +132,7 @@ func NewScope(
 }
 
 // Activation projects the Scope into the CEL variable bag (variables `request`,
-// `pod`, `profile`, `rule`, `inputs`), memoised for the Scope's lifetime. The
+// `gateway`, `pod`, `profile`, `rule`, `inputs`), memoised for the Scope's lifetime. The
 // audit-only `result` and `response` variables are deliberately absent: audit
 // layers them over this base rather than writing into it, so their invisibility
 // here is structural rather than a deletion someone has to remember.
@@ -199,6 +204,13 @@ func (s *Scope) buildBag() map[string]any {
 			"scheme":      s.request.Scheme,
 			"headers":     orEmpty(s.request.headers),
 			"queryParams": queryParams,
+		},
+		"gateway": map[string]string{
+			"name":      s.request.gateway.Name,
+			"namespace": s.request.gateway.Namespace,
+			"ip":        s.request.gateway.IP,
+			"nodeName":  s.request.gateway.NodeName,
+			"clusterID": s.request.gateway.ClusterID,
 		},
 		"pod": map[string]any{
 			"name":      s.workload.Name,
