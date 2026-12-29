@@ -15,8 +15,10 @@ package wiring
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
+	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 	"github.com/openkruise/agentio/extensions/epe/pkg/extensionprovider"
 )
 
@@ -29,13 +31,56 @@ func TestBuildFiltersOrderIsExplicit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildFilters: %v", err)
 	}
-	want := []string{"block", "mcpacl", "headermutation", "httpcallout", "tokentransform", "oauth2", "proxy", "bypass"}
+	want := []string{
+		"block", "httpratelimit", "mcpacl", "headermutation", "httpcallout",
+		"tokentransform", "oauth2", "proxy", "bypass",
+	}
 	if len(regs) != len(want) {
 		t.Fatalf("got %d registrations, want %d", len(regs), len(want))
 	}
 	for i, reg := range regs {
 		if reg.Name != want[i] {
 			t.Errorf("position %d = %q, want %q", i, reg.Name, want[i])
+		}
+	}
+}
+
+func TestHTTPRateLimitBucketCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		capacity int
+		want     filter.ActionKind
+	}{
+		{0, filter.KindStop},     // Default capacity retains both callers.
+		{1, filter.KindContinue}, // Caller b evicts a.
+	} {
+		regs, err := BuildFilters(Deps{
+			Providers:                      &extensionprovider.Registry{},
+			HTTPRateLimitMaxBucketsPerRule: tc.capacity,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		idx := slices.IndexFunc(regs, func(r filter.Registration) bool { return r.Name == "httpratelimit" })
+		reg := regs[idx]
+		cfg, err := reg.Parse(json.RawMessage(`{"requests":1,"per":"1h"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, uid := range []string{"a", "b", "a"} {
+			var s filter.Stream
+			s.Caller.Subject.Workload.UID = uid
+			f := reg.New(filter.ErasedRuleConfig{Cfg: cfg})
+			action, err := f.OnRequestHeaders(t.Context(), &s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := filter.KindContinue
+			if i == 2 {
+				want = tc.want
+			}
+			if action.Kind() != want {
+				t.Fatalf("capacity %d, request %d: got %v, want %v", tc.capacity, i, action.Kind(), want)
+			}
 		}
 	}
 }

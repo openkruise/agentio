@@ -28,6 +28,13 @@ import (
 	"github.com/openkruise/agentio/pkg/krt"
 )
 
+func TestHTTPRateLimitMaxBucketsPerRuleDefault(t *testing.T) {
+	configured := flag.Lookup("http-rate-limit-max-buckets-per-rule")
+	if configured == nil || configured.DefValue != "10000" {
+		t.Fatalf("expected --http-rate-limit-max-buckets-per-rule to default to 10000, got %v", configured)
+	}
+}
+
 func TestAuditWebhookVerifiesTLSByDefault(t *testing.T) {
 	configured := flag.Lookup("audit-webhook-insecure-skip-verify")
 	if configured == nil {

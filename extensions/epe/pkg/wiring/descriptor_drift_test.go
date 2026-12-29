@@ -44,6 +44,7 @@ func TestDescriptorPhasesMatchOverriddenMethods(t *testing.T) {
 		"httpcallout":    "../filters/httpcallout",
 		"bypass":         "../filters/bypass",
 		"block":          "../filters/block",
+		"httpratelimit":  "../filters/httpratelimit",
 		"headermutation": "../filters/headermutation",
 		"mcpacl":         "../filters/mcpacl",
 		"tokentransform": "../filters/tokentransform",
