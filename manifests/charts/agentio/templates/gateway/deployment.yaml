@@ -186,7 +186,7 @@ spec:
           projected:
             sources:
               - serviceAccountToken:
-                  audience: {{ .Values.egressGateway.tokenAudience }}
+                  audience: {{ .Values.egressGateway.tokenAudience | default .Values.agentiod.tokenAudience | quote }}
                   expirationSeconds: 43200
                   path: agentio-token
         - name: agentiod-ca-cert

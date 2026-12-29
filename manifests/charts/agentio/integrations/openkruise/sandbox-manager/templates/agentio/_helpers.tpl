@@ -42,16 +42,14 @@
 {{- if and .Values.agentio.egressGateway.enabled (ne (include "agentio.gateway.serviceAccountName" .) (include "agentio.gateway.fullname" .)) -}}
 {{- fail "egressGateway.serviceAccount.name must match the gateway name; set egressGateway.fullnameOverride to rename the gateway and its identity together" -}}
 {{- end -}}
-{{- if and (false) .Values.agentio.sandbox.enabled -}}
-{{- fail "sandbox.enabled is not supported with profile=ambient; use profile=sidecar" -}}
-{{- end -}}
+
 {{- range $name := list "AGENTIO_SANDBOX_MODE" "AGENTIO_SANDBOX_RUNTIMES" -}}
 {{- if hasKey $.Values.agentio.agentiod.env $name -}}
-{{- fail (printf "agentiod.env.%s is managed by sandbox.enabled; remove the env override" $name) -}}
+{{- fail (printf "agentiod.env.%s is managed by sandbox-manager; remove the env override" $name) -}}
 {{- end -}}
 {{- end -}}
 {{- if hasKey .Values.agentio.epe.env "AGENTIO_SANDBOX_MODE" -}}
-{{- fail "epe.env.AGENTIO_SANDBOX_MODE is managed by sandbox.enabled; remove the env override" -}}
+{{- fail "epe.env.AGENTIO_SANDBOX_MODE is managed by sandbox-manager; remove the env override" -}}
 {{- end -}}
 
 {{- if .Values.agentio.epe.tls.enabled -}}
@@ -166,6 +164,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 
 
 
+
+{{- define "agentio.agentiod.configName" -}}
+{{- default "agentio-config" .Values.agentio.agentiod.config.name -}}
+{{- end -}}
+
+{{- define "agentio.agentiod.primaryConfigName" -}}
+{{- default "agentio-config-primary" .Values.agentio.agentiod.config.primaryName -}}
+{{- end -}}
 
 {{- define "agentio.agentiod.caConfigMapName" -}}
 {{- default .Values.agentio.global.caCertConfigMap .Values.agentio.agentiod.ca.configMapName -}}

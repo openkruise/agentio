@@ -27,7 +27,7 @@ spec:
         runAsUser: 1337
         runAsGroup: 1337
         fsGroup: 1337
-      {{- with .Values.agentio.global.imagePullSecrets }}
+      {{- with (.Values.agentio.global.imagePullSecrets | default (and (eq (include "agentio.namespace" .) .Release.Namespace) .Values.imagePullSecrets)) }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}

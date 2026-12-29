@@ -46,7 +46,7 @@ func TestApplyReleasedBundlePreservesChartImageRegistry(t *testing.T) {
 			bundle,
 			path,
 			strings.NewReplacer("sandbox-system", "agentio-system", "egressGateway:\n    enabled: true", "egressGateway:\n    enabled: false", "mode: managed", "mode: disabled",
-				"sandbox:\n    enabled: true", "sandbox:\n    enabled: false", "profile=ambient.\n    enabled: true", "profile=ambient.\n    enabled: false").
+				"sandbox:\n    enabled: true", "sandbox:\n    enabled: false", "  global:\n", "  sandbox:\n    enabled: false\n  global:\n").
 				Replace(readTestFile(t, bundle, path)),
 		)
 	}
@@ -94,6 +94,48 @@ func TestApplyReleasedBundlePreservesChartImageRegistry(t *testing.T) {
 		}
 	}
 	testIntegrationEgressDefaults(t, manager)
+	for _, tc := range []struct {
+		namespace string
+		override  string
+		want      string
+	}{
+		{"sandbox-system", "", "parent-secret"},
+		{"sandbox-system", "agentio-secret", "agentio-secret"},
+		{"other", "", ""},
+		{"other", "agentio-secret", "agentio-secret"},
+	} {
+		t.Run("pull secrets "+tc.namespace+"/"+tc.override, func(t *testing.T) {
+			global := map[string]any{"namespace": tc.namespace, "tag": "2.0.0"}
+			if tc.override != "" {
+				global["imagePullSecrets"] = []any{map[string]string{"name": tc.override}}
+			}
+			values := map[string]any{
+				"imagePullSecrets": []any{map[string]string{"name": "parent-secret"}},
+				"image":            map[string]string{"registry": "parent.example"},
+				"agentio": map[string]any{
+					"enabled":  true,
+					"global":   global,
+					"agentiod": map[string]any{"policyPool": map[string]bool{"enabled": true}},
+				},
+			}
+			var all string
+			for _, content := range renderChart(t, manager, values) {
+				all += content
+			}
+			for _, component := range []string{"agentiod", "agentio-porter", "agentio-gateway", "agentio-epe"} {
+				if !strings.Contains(all, "parent.example/openkruise/"+component+":2.0.0") {
+					t.Errorf("%s does not inherit the global tag and registry", component)
+				}
+			}
+			if tc.want == "" {
+				if strings.Contains(all, "imagePullSecrets:") {
+					t.Error("inherited a parent pull secret from another namespace")
+				}
+			} else if strings.Count(all, "imagePullSecrets:") != 4 || strings.Count(all, "name: "+tc.want) != 4 {
+				t.Errorf("expected %s on Agentiod, the policy pool, gateway, and EPE", tc.want)
+			}
+		})
+	}
 	beforeManager, beforeController := readTestTree(t, manager), readTestTree(t, controller)
 	if err := runApply(args); err != nil {
 		t.Fatal(err)

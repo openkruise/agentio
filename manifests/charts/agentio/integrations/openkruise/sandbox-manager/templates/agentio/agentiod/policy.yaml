@@ -14,7 +14,7 @@
 {{- $_ := set $policy.autoscaling "enabled" false }}
 
 {{- $_ := set $values.egressGateway "mode" "disabled" }}
-{{- $context := merge (dict "Values" (dict "agentio" $values)) (omit . "Values") }}
+{{- $context := merge (dict "Values" (set (omit (get . "Values") "agentio") "agentio" $values)) (omit . "Values") }}
 {{ include "agentio.agentiod.deployment" $context }}
 ---
 {{ include "agentio.agentiod.service" $context }}

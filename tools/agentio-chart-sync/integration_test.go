@@ -145,24 +145,27 @@ func TestManagerSandboxMode(t *testing.T) {
 				"enabled": true,
 				"sandbox": map[string]any{"enabled": enabled},
 			}})
-			mode := fmt.Sprintf("name: AGENTIO_SANDBOX_MODE\n              value: %q", fmt.Sprint(enabled))
+			mode := "name: AGENTIO_SANDBOX_MODE\n              value: \"true\""
 			deployments := 0
 			for name, content := range rendered {
+				if strings.HasSuffix(name, "/agentiod/rbac.yaml") && !strings.Contains(content, `resources: ["sandboxes"]`) {
+					t.Fatal("Agentiod cannot watch Sandboxes")
+				}
 				if strings.HasSuffix(name, "/agentiod/deployment.yaml") {
 					deployments++
 					if !strings.Contains(content, mode) || strings.Contains(content, "name: AGENTIO_SANDBOX_RUNTIMES") {
 						t.Fatalf("Agentiod Sandbox settings are inconsistent:\n%s", content)
 					}
 				}
-				if strings.HasSuffix(name, "/epe/deployment.yaml") {
+				if strings.HasSuffix(name, "/epe/deployment.yaml") || strings.HasSuffix(name, "/gateway/deployment.yaml") {
 					deployments++
 					if !strings.Contains(content, mode) {
-						t.Fatalf("managed EPE Sandbox setting is inconsistent:\n%s", content)
+						t.Fatalf("%s Sandbox setting is inconsistent", name)
 					}
 				}
 			}
-			if deployments != 2 {
-				t.Fatalf("rendered Agentiod/EPE deployments = %d, want 2", deployments)
+			if deployments != 3 {
+				t.Fatalf("rendered Agentiod/EPE/gateway deployments = %d, want 3", deployments)
 			}
 		})
 	}

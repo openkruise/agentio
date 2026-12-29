@@ -110,21 +110,21 @@ spec:
             - name: AGENTIO_TRUSTED_NODE_ACCOUNTS
               value: {{ .Values.agentiod.trustedNodeServiceAccount | default (include "ztunnel.serviceAccountName" .) | quote }}
             - name: AGENTIO_CONFIGMAP_NAME
-              value: {{ .Values.agentiod.config.name | quote }}
+              value: {{ include "agentiod.configName" . | quote }}
             - name: AGENTIO_PRIMARY_CONFIGMAP_NAME
-              value: {{ .Values.agentiod.config.primaryName | quote }}
+              value: {{ include "agentiod.primaryConfigName" . | quote }}
             - name: AGENTIO_ENABLE_DEBUG_ON_HTTP
               value: {{ .Values.agentiod.enableDebugOnHTTP | quote }}
             - name: AGENTIO_CA_SECRET_NAME
-              value: {{ .Values.agentiod.ca.secretName | quote }}
+              value: {{ .Values.agentiod.ca.secretName | default "agentio-ca-secret" | quote }}
             - name: AGENTIO_CA_CONFIGMAP_NAME
               value: {{ include "agentiod.caConfigMapName" . | quote }}
             - name: AGENTIO_CA_LEASE_NAME
-              value: {{ .Values.agentiod.ca.leaseName | quote }}
+              value: {{ .Values.agentiod.ca.leaseName | default "agentiod-ca-leader" | quote }}
             - name: AGENTIO_TRUST_BUNDLE_CONFIGMAP_NAME
               value: {{ .Values.agentiod.ca.trustBundleConfigMapName | quote }}
             - name: AGENTIO_TRUST_BUNDLE_LEASE_NAME
-              value: {{ .Values.agentiod.ca.trustBundleLeaseName | quote }}
+              value: {{ .Values.agentiod.ca.trustBundleLeaseName | default "agentiod-trust-bundle-leader" | quote }}
             - name: AGENTIO_MITM_CA_SECRET_NAME
               value: {{ .Values.agentiod.mitm.secretName | quote }}
             - name: AGENTIO_MITM_CA_SECRET_NAMESPACE
@@ -160,7 +160,7 @@ spec:
             - name: AGENTIO_ENABLE_GATEWAY_DEPLOYER
               value: {{ (and (ne (.Values.agentiod.controlPlanePool | default "proxy") "policy") .Values.agentiod.gatewayDeployer.enabled) | quote }}
             - name: AGENTIO_GATEWAY_LEASE_NAME
-              value: {{ .Values.agentiod.gatewayDeployer.leaseName | quote }}
+              value: {{ .Values.agentiod.gatewayDeployer.leaseName | default "agentiod-gateway-deployer-leader" | quote }}
             {{- range $name, $value := .Values.agentiod.env }}
             - name: {{ $name }}
               value: {{ $value | quote }}

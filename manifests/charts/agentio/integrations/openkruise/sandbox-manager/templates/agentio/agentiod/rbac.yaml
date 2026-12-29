@@ -23,11 +23,11 @@ rules:
   - apiGroups: ["agents.kruise.io"]
     resources: ["trafficpolicies", "globaltrafficpolicies", "securityprofiles", "globalsecurityprofiles"]
     verbs: ["get", "list", "watch"]
-  {{- if .Values.agentio.sandbox.enabled }}
+
   - apiGroups: ["agents.kruise.io"]
     resources: ["sandboxes"]
     verbs: ["get", "list", "watch"]
-  {{- end }}
+
   - apiGroups: ["agents.kruise.io"]
     resources: ["securityprofiles/status", "globalsecurityprofiles/status", "trafficpolicies/status", "globaltrafficpolicies/status"]
     verbs: ["patch"]

@@ -28,8 +28,6 @@ admin:
   passwordSecret: ""
 
 agentiod:
-  nameOverride: agentiod
-  fullnameOverride: ""
   replicaCount: 1
   # Optional agentiod instances dedicated to gateway, Porter and managed EPE.
   # Creates a separate <agentiod-name>-policy Deployment and Service.
@@ -39,7 +37,7 @@ agentiod:
   # the injector, client trust distributor or gateway deployment controller.
   policyPool:
     # Switches gateway/Porter/EPE default ADS and CA endpoints to the policy Service.
-    # The original agentiod Deployment/Service and ztunnel addresses stay unchanged.
+    # The original agentiod Deployment, Service and proxy addresses stay unchanged.
     # No automatic fallback to agentiod; migrate clients back before disabling.
     enabled: false
     # Independent of agentiod.replicaCount and the original Deployment's HPA.
@@ -109,11 +107,7 @@ agentiod:
   meshInternalTrafficPolicy: PEER_AWARE
   enableSNITrafficPolicy: false
   ca:
-    secretName: agentio-ca-secret
-    configMapName: ""
-    leaseName: agentiod-ca-leader
     trustBundleConfigMapName: agentio-ca-root-cert
-    trustBundleLeaseName: agentiod-trust-bundle-leader
   mitm:
     secretName: agentio-mitm-ca
     secretNamespace: ""
@@ -123,11 +117,8 @@ agentiod:
     # Client-reachable HTTP origin for signed CRLs advertised in new certificates.
     crlOrigin: ""
   config:
-    name: agentio-config
-    primaryName: agentio-config-primary
     # Shared AgentioConfig fields, including EPE's extensionProviders and defaultProviders.
     values: {}
-    sourcesName: agentio-config-sources
     sources: ""
   clientTrustBundle:
     # Store CA sources in the Agentio system namespace with the default RBAC.
@@ -187,12 +178,11 @@ agentiod:
   gatewayAPI:
     enabled: false
   gatewayDeployer:
-    leaseName: agentiod-gateway-deployer-leader
     # Gateway objects and per-Gateway deployment patches are user-managed.
     enabled: false
   networkPolicy:
     enabled: false
-  # Sandbox mode is managed by sandbox.enabled, not env overrides.
+  # The chart manages Sandbox mode. Do not override it through env.
   env: {}
 
 cni:
@@ -331,14 +321,11 @@ egressGateway:
     image: cr.agentgateway.dev/agentgateway:v1.7.0
     ca:
       enabled: false
-  nameOverride: agentio-egress
-  fullnameOverride: ""
   image:
     repository: ""
     name: agentio-gateway
     tag: ""
     digest: ""
-  tokenAudience: agentio-ca
   replicaCount: 2
   serviceAccount:
     create: true
@@ -391,8 +378,6 @@ epe:
   # system watches the EPE namespace; cluster watches all namespaces and grants global Secret list/watch.
   secretWatchScope: system
   mode: disabled
-  nameOverride: agentio-epe
-  fullnameOverride: ""
   image:
     repository: ""
     name: agentio-epe

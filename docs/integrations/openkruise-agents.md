@@ -30,13 +30,13 @@ For this installation, configure bootstrap addresses, the token audience, and th
 workload CA bundle consistently in both releases. The default workload bundle is
 `agentio-ca-root-cert`, and the token audience is `agentio-ca`.
 
-Enable `agentio.sandbox.enabled: true` in both releases. In the manager's existing values file, enable Agentio, a static gateway and managed EPE:
+The manager enables Sandbox discovery whenever Agentio runs. Leave
+`agentio.sandbox.enabled: true` in the controller release. In the manager's
+existing values file, enable Agentio, a static gateway and managed EPE:
 
 ```yaml
 agentio:
   enabled: true
-  sandbox:
-    enabled: true
   global:
     namespace: sandbox-system
   egressGateway:

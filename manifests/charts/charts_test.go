@@ -166,6 +166,8 @@ func TestAgentioOwnsOnlyAgentioPolicyCRDs(t *testing.T) {
 func TestAgentioControlPlaneContract(t *testing.T) {
 	manifest := renderAgentio(t)
 	requireContains(t, manifest,
+		"agentiod-ca-leader", "agentiod-trust-bundle-leader", "agentiod-gateway-deployer-leader",
+		"agentio-ca-secret", "agentio-config-primary",
 		"--discovery-address=:15012",
 		"--monitoring-address=:15014",
 		"--namespace=agentio-system",
@@ -216,6 +218,16 @@ func TestRelatedDeploymentValuesFollowOverrides(t *testing.T) {
 	manifest := renderAgentio(t, "--set", "ztunnel.serviceAccount.name=custom-ztunnel",
 		"--set", "agentiod.trustedNodeServiceAccount=external-ztunnel")
 	requireContains(t, manifest, "name: AGENTIO_TRUSTED_NODE_ACCOUNTS\n              value: \"external-ztunnel\"")
+}
+
+func TestGatewayAudienceAndAdvancedOverrides(t *testing.T) {
+	args := []string{"--set", "egressGateway.enabled=true,agentiod.tokenAudience=custom-audience",
+		"--set", "agentiod.ca.leaseName=custom-ca-lease,agentiod.ca.trustBundleLeaseName=custom-trust-lease",
+		"--set", "agentiod.ca.secretName=custom-ca-secret,agentiod.gatewayDeployer.leaseName=custom-gateway-lease",
+		"--set", "agentiod.config.sourcesName=custom-config-sources,agentiod.config.sources=example"}
+	requireContains(t, renderAgentio(t, args...), `audience: "custom-audience"`, "custom-ca-lease", "custom-trust-lease",
+		"custom-ca-secret", "custom-gateway-lease", "name: custom-config-sources")
+	requireContains(t, renderAgentio(t, append(args, "--set", "egressGateway.tokenAudience=legacy")...), `audience: "legacy"`)
 }
 
 func TestAgentiodLoggingConfiguration(t *testing.T) {

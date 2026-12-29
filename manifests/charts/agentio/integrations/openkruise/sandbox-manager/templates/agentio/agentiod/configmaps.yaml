@@ -145,7 +145,7 @@ agentio.audit.response_status: "%CAPTURE_STATUS(response)%"
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ .Values.agentio.agentiod.config.name }}
+  name: {{ include "agentio.agentiod.configName" . }}
   namespace: {{ (include "agentio.namespace" .) }}
   labels:
     {{- include "agentio.agentiod.labels" . | nindent 4 }}
@@ -156,7 +156,7 @@ data:
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ .Values.agentio.agentiod.config.sourcesName }}
+  name: {{ .Values.agentio.agentiod.config.sourcesName | default "agentio-config-sources" }}
   namespace: {{ (include "agentio.namespace" .) }}
   labels:
     manifests.agents.kruise.io/kube-source: "true"
