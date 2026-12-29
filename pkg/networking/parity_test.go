@@ -121,8 +121,8 @@ func TestSupportedGatewayRuntimeInvariants(t *testing.T) {
 		}
 	}
 	for listenerName, want := range map[string][]string{
-		MainInternal: {"envoy.filters.http.ext_proc", "agentio.egress_target", "agentio.egress_authorization", proxyUpstreamStateFilterName, "envoy.filters.http.router"},
-		MainForward:  {"envoy.filters.http.rbac", "envoy.filters.http.ext_proc", "agentio.fqdn_upstream", "agentio.egress_target", connectProxyTLSIdentityFilter, "agentio.egress_authorization", proxyUpstreamStateFilterName, "envoy.filters.http.router"},
+		MainInternal: {"agentio.retry_buffer", "envoy.filters.http.ext_proc", "agentio.egress_target", "agentio.egress_authorization", proxyUpstreamStateFilterName, "envoy.filters.http.router"},
+		MainForward:  {"envoy.filters.http.rbac", "agentio.retry_buffer", "envoy.filters.http.ext_proc", "agentio.fqdn_upstream", "agentio.egress_target", connectProxyTLSIdentityFilter, "agentio.egress_authorization", proxyUpstreamStateFilterName, "envoy.filters.http.router"},
 	} {
 		manager := findHCM(t, listeners[listenerName])
 		if got := httpFilterNames(manager); !equalStrings(got, want) {

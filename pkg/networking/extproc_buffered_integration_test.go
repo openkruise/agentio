@@ -26,8 +26,10 @@ import (
 	"testing"
 	"time"
 
+	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	extprocservice "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine"
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
@@ -35,6 +37,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/mcpacl"
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
+	"github.com/openkruise/agentio/pkg/model"
 )
 
 // This tests Envoy's BUFFERED ext_proc ordering with the real EPE and the Envoy policy filter.
@@ -92,11 +95,14 @@ func TestEnvoyBufferedEPEForwarding(t *testing.T) {
 				}
 				epe := extproc.NewServer(extproc.ServerDeps{
 					Registrations: regs,
-					Resolve: func(context.Context, subject.Subject, *httpreq.HTTPRequest) (engine.Resolution, error) {
+					Resolve: func(_ context.Context, _ subject.Subject, req *httpreq.HTTPRequest) (engine.Resolution, error) {
+						if req.Path == "/upload" {
+							return engine.Resolution{}, nil
+						}
 						return engine.Resolution{Units: []filter.Unit{{Cfgs: []any{cfg}}}}, nil
 					},
 				})
-				server := grpc.NewServer()
+				server := grpc.NewServer(grpc.MaxRecvMsgSize(model.MaxHTTPCalloutBodyBytes + (64 << 10)))
 				defer server.Stop()
 				extprocservice.RegisterExternalProcessorServer(server, epe)
 				go func() {
@@ -117,23 +123,24 @@ func TestEnvoyBufferedEPEForwarding(t *testing.T) {
 					},
 				)
 			}
+			host := &routev3.VirtualHost{
+				Name: "gate", Domains: []string{"*"}, Routes: []*routev3.Route{forwardRoute("origin", nil)},
+			}
+			setInspectionBufferLimits(host)
+			hostJSON, err := protojson.Marshal(host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			retryJSON, err := protojson.Marshal((&resourceBuilder{}).retryBufferFilter())
+			if err != nil {
+				t.Fatal(err)
+			}
 			manager := map[string]any{
 				"@type":       "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
 				"stat_prefix": "buffered-epe",
 				"route_config": map[string]any{
-					"name": "gate",
-					"virtual_hosts": []any{
-						map[string]any{
-							"name":    "gate",
-							"domains": []string{"*"},
-							"routes": []any{
-								map[string]any{
-									"match": map[string]any{"prefix": "/"},
-									"route": map[string]any{"cluster": "origin"},
-								},
-							},
-						},
-					},
+					"name":          "gate",
+					"virtual_hosts": []any{json.RawMessage(hostJSON)},
 				},
 				"http_filters": []any{
 					map[string]any{
@@ -201,7 +208,7 @@ func TestEnvoyBufferedEPEForwarding(t *testing.T) {
 					},
 				},
 			}
-			manager["http_filters"] = []any{filters[0], filters[1], gate, filters[2]}
+			manager["http_filters"] = []any{filters[0], json.RawMessage(retryJSON), filters[1], gate, filters[2]}
 			cluster := func(name string, port int) map[string]any {
 				return map[string]any{
 					"name":            name,
@@ -270,7 +277,7 @@ func TestEnvoyBufferedEPEForwarding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			address, _ := runCompatibilityEnvoy(t, binary, string(data))
+			address, admin := runCompatibilityEnvoy(t, binary, string(data))
 			req, err := http.NewRequest(
 				"POST",
 				"http://"+address+"/tools",
@@ -302,6 +309,65 @@ func TestEnvoyBufferedEPEForwarding(t *testing.T) {
 			if !forwarded && originConnections.Load() != 0 {
 				t.Fatalf("origin connection established before verdict: %d", originConnections.Load())
 			}
+			if tc.name == "allow" {
+				checkEnvoyUploadLimits(t, address, admin)
+				if got := originCalls.Load(); got != 4 {
+					t.Fatalf("origin received %d requests, want only the four allowed uploads", got)
+				}
+			}
 		})
 	}
+}
+
+func checkEnvoyUploadLimits(t *testing.T, address, admin string) {
+	t.Helper()
+	client := &http.Client{Timeout: 10 * time.Second}
+	defer client.CloseIdleConnections()
+	post := func(path, body string, want int) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(
+			t.Context(),
+			http.MethodPost,
+			"http://"+address+path,
+			strings.NewReader(body),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Mcp-Protocol-Version", "2025-06-18")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := resp.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != want {
+			t.Fatalf("%s with %d bytes returned %d, want %d", path, len(body), resp.StatusCode, want)
+		}
+	}
+	// Both uninspected requests must reach the origin. Only the larger one
+	// should exhaust the router's retry budget.
+	upload := strings.Repeat("a", 1<<20)
+	post("/upload", upload, http.StatusOK)
+	post("/upload", upload+"a", http.StatusOK)
+	stats, err := client.Get("http://" + admin + "/stats?filter=retry_or_shadow_abandoned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(stats.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stats.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "cluster.origin.retry_or_shadow_abandoned: 1\n") {
+		t.Fatalf("expected exactly one abandoned retry buffer: %s", data)
+	}
+	const call = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec"}}`
+	inspected := strings.Repeat(" ", (8<<20)-len(call)) + call
+	post("/tools", inspected, http.StatusOK)
+	post("/tools", inspected+" ", http.StatusRequestEntityTooLarge)
 }

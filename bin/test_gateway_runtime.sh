@@ -48,8 +48,9 @@ docker run --rm --platform linux/amd64 --user 1337:1337 \
   --mount "type=bind,src=$artifacts/networking.test,dst=/tests/networking.test,readonly" \
   "${module_mount[@]}" \
   -e AGENTIO_TEST_ENVOY_BINARY=/usr/local/bin/envoy \
+  -e AGENTIO_TEST_CONNECTION_POLICY_LIBRARY=/usr/local/lib/libenvoy_agentio_connection_policy.so \
   "$image" -test.v -test.timeout=90s \
-  -test.run='^(TestEnvoyDirectTCPDeny|TestEnvoyEndpointServiceEntry|TestEnvoyPostTLSForwarding|TestEnvoyStaticSNIOverlap|TestEnvoyTCPPassthroughServerFirst|TestEnvoyEgressAuthorizationUpdate|TestEnvoyEgressAuthorizationCONNECT)$'
+  -test.run='^(TestEnvoyBufferedEPEForwarding|TestEnvoyDirectTCPDeny|TestEnvoyEndpointServiceEntry|TestEnvoyPostTLSForwarding|TestEnvoyStaticSNIOverlap|TestEnvoyTCPPassthroughServerFirst|TestEnvoyEgressAuthorizationUpdate|TestEnvoyEgressAuthorizationCONNECT)$'
 
 # Exercise production MITM signing and Delta SDS against real Envoy, including
 # an ADS outage that spans X.509 expiry. The large load run remains opt-in.

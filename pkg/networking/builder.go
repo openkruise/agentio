@@ -96,6 +96,18 @@ type effectiveConfig struct {
 	telemetry             *telemetry.Output
 }
 
+func (c effectiveConfig) canInspectRequestBody() bool {
+	if c.extProc == nil {
+		return false
+	}
+	if c.extProc.GetRequest().GetHeaderMode() != configv1.HeaderSendMode_SKIP {
+		return true
+	}
+	return slices.ContainsFunc(c.additionalExtProcs, func(p *configv1.ExtProcProvider) bool {
+		return p.GetRequest().GetHeaderMode() != configv1.HeaderSendMode_SKIP
+	})
+}
+
 // GatewayCompilation retains static resources and accepted Service bindings for independent EDS updates.
 type GatewayCompilation struct {
 	StaticResources  []model.Resource
@@ -226,6 +238,18 @@ func BuildGateway(inputs Inputs) (*GatewayCompilation, error) {
 		}
 		if err := validatePatchedMessages(clusters, listeners, routes, extensionConfigurations); err != nil {
 			return nil, err
+		}
+	}
+
+	// Derive the HTTP/1 retry route after EnvoyFilter patches so both passes
+	// have the same route order, actions and per-filter configuration.
+	if effective.canInspectRequestBody() {
+		for _, route := range routes {
+			if route.Name == HTTPForwardProxy || route.Name == TLSConnectOriginate {
+				for _, host := range route.VirtualHosts {
+					setInspectionBufferLimits(host)
+				}
+			}
 		}
 	}
 

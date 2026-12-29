@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	extProcV3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
@@ -163,6 +164,10 @@ func (s *Server) HandleRequestHeaders(
 		return nil, err
 	}
 
+	// Reserve the last 10% for authorization across all fail-open header callouts.
+	if deadline, ok := ctx.Deadline(); ok && s.authorizeRequest != nil && s.pluginBudget > 0 {
+		st.FailOpenDeadline = deadline.Add(-time.Until(deadline) / 10)
+	}
 	reqHeadersRes, evalErr := s.eng.EvalRequestHeaders(ctx, st, state.stream.Policies.FilterRules)
 	if evalErr != nil {
 		if authErr, ok := errors.AsType[*engine.RequestAuthorizationError](evalErr); ok {

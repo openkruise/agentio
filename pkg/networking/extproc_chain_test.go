@@ -21,7 +21,9 @@ import (
 
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
+	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
+	state "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/set_filter_state/v3"
 	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	"google.golang.org/protobuf/proto"
 
@@ -31,6 +33,20 @@ import (
 	"github.com/openkruise/agentio/pkg/features"
 	"github.com/openkruise/agentio/pkg/model"
 )
+
+func TestRequestBodyInspectionRequiresRequestHeaders(t *testing.T) {
+	skip := &configv1.ExtProcProvider{
+		Request: &configv1.ProcessingModeOptions{HeaderMode: configv1.HeaderSendMode_SKIP},
+	}
+	cfg := effectiveConfig{extProc: skip, additionalExtProcs: []*configv1.ExtProcProvider{skip}}
+	if cfg.canInspectRequestBody() {
+		t.Fatal("response-only processors must not raise request buffer limits")
+	}
+	cfg.additionalExtProcs[0] = &configv1.ExtProcProvider{}
+	if !cfg.canInspectRequestBody() {
+		t.Fatal("an additional processor can request a buffered body")
+	}
+}
 
 func TestAdditionalExtProcChain(t *testing.T) {
 	test.SetForTest(t, &features.EnableSNITrafficPolicy, false)
@@ -60,6 +76,20 @@ func TestAdditionalExtProcChain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		routes := messagesOf(t, resources, model.RouteType, func() *routev3.RouteConfiguration {
+			return &routev3.RouteConfiguration{}
+		})
+		for _, route := range routes {
+			want := uint64(0)
+			if !disabled && (route.Name == HTTPForwardProxy || route.Name == TLSConnectOriginate) {
+				want = 8 << 20
+			}
+			for _, host := range route.VirtualHosts {
+				if got := host.GetRequestBodyBufferLimit().GetValue(); got != want {
+					t.Errorf("%s/%s request body limit = %d, want %d", route.Name, host.Name, got, want)
+				}
+			}
+		}
 		clusters := messagesOf(
 			t,
 			resources,
@@ -85,8 +115,9 @@ func TestAdditionalExtProcChain(t *testing.T) {
 					}
 					names := httpFilterNames(hcm)
 					index := slices.Index(names, AdditionalExtProcName(first))
+					marker := slices.Index(names, "agentio.retry_buffer")
 					if disabled || hcm.GetStatPrefix() == "connect_terminate" {
-						if index != -1 {
+						if index != -1 || marker != -1 {
 							t.Fatalf("unexpected additional processor in %s: %v", listener.Name, names)
 						}
 						continue
@@ -96,9 +127,22 @@ func TestAdditionalExtProcChain(t *testing.T) {
 						continue
 					}
 					found++
-					if index == 0 || names[index-1] != "envoy.filters.http.ext_proc" || index+1 >= len(names) ||
+					if index < 2 || marker != index-2 || names[index-1] != "envoy.filters.http.ext_proc" ||
+						index+1 >= len(names) ||
 						names[index+1] != AdditionalExtProcName(second) {
 						t.Fatalf("wrong filter order: %v", names)
+					}
+					cfg := &state.Config{}
+					if err := hcm.HttpFilters[marker].GetTypedConfig().UnmarshalTo(cfg); err != nil {
+						t.Fatal(err)
+					}
+					if !cfg.ClearRouteCache || len(cfg.OnRequestHeaders) != 1 {
+						t.Fatalf("expected a single protocol marker and route refresh before ext_proc: %v", cfg)
+					}
+					value := cfg.OnRequestHeaders[0]
+					if value.GetObjectKey() != retryProtocolKey || value.FactoryKey != "envoy.string" ||
+						value.GetFormatString().GetTextFormatSource().GetInlineString() != "%PROTOCOL%" {
+						t.Fatalf("expected the downstream protocol from Envoy: %v", value)
 					}
 					for _, f := range hcm.HttpFilters[index-1 : index+len(inputs.AdditionalExtProcs)] {
 						cfg := &extprocv3.ExternalProcessor{}

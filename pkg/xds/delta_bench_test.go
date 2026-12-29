@@ -605,29 +605,29 @@ func fanoutBenchmarkResources(t testing.TB) ([]model.Resource, [2]model.Resource
 			NodeName:    fmt.Sprintf("node-%03d", index%100),
 			Principal:   model.MustServiceAccountPrincipal("demo", "default"),
 		}}
-		resource, err := model.NewResource(
-			model.ResourceKey{TypeURL: model.AddressType, Name: name},
-			"",
-			testResourceContents(&anypb.Any{TypeUrl: model.AddressType, Value: []byte("old")}),
-			nil,
-			facts,
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resources = append(resources, resource)
-		if index == fanoutTargetIndex {
-			variants[0] = resource
-			variants[1], err = model.NewResource(
-				resource.Key,
+		newResource := func(payload string) model.Resource {
+			resource, err := model.NewResource(
+				model.ResourceKey{TypeURL: model.AddressType, Name: name},
 				"",
-				testResourceContents(&anypb.Any{TypeUrl: model.AddressType, Value: []byte("new")}),
+				model.WorkloadContents(&workloadv1.Workload{
+					Uid:       name,
+					Name:      payload,
+					Namespace: "demo",
+					Node:      facts.Workload.NodeName,
+				}, nil),
 				nil,
 				facts,
 			)
 			if err != nil {
 				t.Fatal(err)
 			}
+			return resource
+		}
+		resource := newResource("old")
+		resources = append(resources, resource)
+		if index == fanoutTargetIndex {
+			variants[0] = resource
+			variants[1] = newResource("new")
 		}
 	}
 	return resources, variants

@@ -76,6 +76,16 @@ spec:
       block:
         statusCode: 451
         body: blocked-over-grpc
+  - name: inspect
+    match:
+      - domains: ["*"]
+        paths: [{type: Exact, value: /grpc/body}]
+    actions:
+      httpCallout:
+        provider: {name: unavailable}
+        request:
+          body: {enabled: true, maxBytes: 8388608}
+        failStrategy: Allow
 `)
 
 	lis := listenLocal(t)
@@ -155,6 +165,22 @@ spec:
 	// about anyway: the open path must come back unmodified.
 	if got := run("/grpc/open"); got.Kind != enginetest.VerdictPassthrough {
 		t.Fatalf("verdict = %s, want passthrough over gRPC (raw=%v)", got.Kind, got.Raw)
+	}
+
+	// A maximum-sized body must fit in one ext_proc message including its protobuf envelope.
+	stream, err := client.Process(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := enginetest.NewRequest("POST", "server.example.com", "/grpc/body").
+		Workload("test-ns", "sandbox-pod", map[string]string{"app": "sandbox"}).
+		Body(make([]byte, 8<<20)).Build()
+	if err := sendAll(stream, msgs); err != nil {
+		t.Fatal(err)
+	}
+	responses, err := recvAll(stream)
+	if err != nil || len(responses) != 2 || responses[1].GetRequestBody() == nil {
+		t.Fatalf("8 MiB body: responses=%d err=%v", len(responses), err)
 	}
 }
 

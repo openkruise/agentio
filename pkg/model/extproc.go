@@ -24,6 +24,9 @@ import (
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 )
 
+// MaxHTTPCalloutBodyBytes is the largest unencoded body a callout policy can request.
+const MaxHTTPCalloutBodyBytes = 8 << 20
+
 // ExtProcEnabled reports whether the provider selects a Service or a DNS endpoint.
 func ExtProcEnabled(provider *configv1.ExtProcProvider) bool {
 	return provider.GetServiceRef() != nil || provider.GetService() != ""

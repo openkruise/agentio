@@ -220,6 +220,57 @@ func TestGatewayRoutesUseSupportedAgentioRetries(t *testing.T) {
 	}
 }
 
+func TestExtProcPreservesHTTP1RetryBufferLimit(t *testing.T) {
+	patch, err := model.NewGatewayPatch(model.GatewayPatchMetadata{
+		Namespace: "agentio-system", Name: "headers", Source: "agentio-system/config-source",
+	}, 0, []string{"agentio-system/egress"}, []model.EnvoyPatch{{
+		Operation: model.PatchMerge,
+		Target: model.HTTPRoutePatch{
+			Match: &model.RouteConfigurationMatch{
+				VirtualHost: &model.VirtualHostMatch{Route: &model.RouteMatch{Name: "default"}},
+			},
+			Value: &routev3.Route{RequestHeadersToRemove: []string{"x-internal"}},
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resources, err := Build(Inputs{
+		TrustDomain:    "cluster.local",
+		Gateway:        testGateway(nil),
+		GlobalExtProc:  &configv1.ExtProcProvider{Service: "epe.demo.svc"},
+		GatewayPatches: []model.GatewayPatch{patch},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := messagesOf(t, resources, model.RouteType, func() *routev3.RouteConfiguration {
+		return &routev3.RouteConfiguration{}
+	})
+	for _, name := range []string{HTTPForwardProxy, TLSConnectOriginate} {
+		host := routes[name].VirtualHosts[0]
+		forward := ordinaryRoutes(host)
+		if len(forward) != 3 || forward[0].Name != "sandbox-connect" {
+			t.Fatalf("%s: expected CONNECT, HTTP/1 retry and original forwarding routes: %v", name, forward)
+		}
+		retry, original := forward[1], forward[2]
+		if host.GetRequestBodyBufferLimit().GetValue() != 8<<20 || original.RequestBodyBufferLimit != nil ||
+			retry.GetRequestBodyBufferLimit().GetValue() != 1<<20 {
+			t.Fatalf("%s: expected 8 MiB for inspection and 1 MiB for HTTP/1 retries", name)
+		}
+		match := retry.Match.FilterState
+		if len(match) != 1 || match[0].Key != retryProtocolKey || match[0].GetStringMatch().GetPrefix() != "HTTP/1." {
+			t.Fatalf("%s: retry route must only apply on HTTP/1 rematch: %v", name, match)
+		}
+		retry.Match.FilterState = nil
+		retry.RequestBodyBufferLimit = nil
+		if !proto.Equal(retry, original) || !slices.Equal(retry.RequestHeadersToRemove, []string{"x-internal"}) ||
+			retry.GetRoute().GetRetryPolicy().GetRetryOn() != "reset-before-request" {
+			t.Fatalf("%s: lost route patch or retry policy: %v vs %v", name, retry, original)
+		}
+	}
+}
+
 func TestForwardRouteConvertsSupportedAgentioRetryFields(t *testing.T) {
 	tests := []struct {
 		name              string

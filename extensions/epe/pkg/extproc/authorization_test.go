@@ -18,12 +18,14 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/openkruise/agentio/extensions/epe/pkg/extproc/attributes"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/egressauthz"
+	"github.com/openkruise/agentio/extensions/epe/pkg/filters/httpcallout"
 	"github.com/openkruise/agentio/extensions/epe/pkg/subject"
 	"github.com/openkruise/agentio/pkg/dns"
 
@@ -221,6 +223,59 @@ func TestAuthorizationPreservesBypassResponseScope(t *testing.T) {
 	}
 	if calls != 1 || bypasser.respCalls != 1 || later.respCalls != 0 {
 		t.Fatalf("authorization=%d bypass response=%d later response=%d", calls, bypasser.respCalls, later.respCalls)
+	}
+}
+
+type slowCallout struct{}
+
+func (slowCallout) Call(ctx context.Context, _, _ string, _ httpcallout.Invocation) (httpcallout.Decision, error) {
+	<-ctx.Done()
+	return httpcallout.Decision{}, ctx.Err()
+}
+
+func TestFailOpenCalloutLeavesTimeForAuthorization(t *testing.T) {
+	for _, deny := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			regs, err := filter.Build(httpcallout.NewDefinition(httpcallout.Deps{Client: slowCallout{}}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := httpcallout.Config{Provider: "slow", FailOpen: true, Request: &httpcallout.PhaseConfig{}}
+			unit := engine.Unit{Cfgs: []any{cfg}}
+			start := time.Now()
+			called := false
+			server := NewServer(ServerDeps{
+				PluginBudget:  time.Second,
+				Registrations: regs,
+				Resolve: func(context.Context, subject.Subject, *httpreq.HTTPRequest) (engine.Resolution, error) {
+					return engine.Resolution{Units: []engine.Unit{unit, unit}}, nil
+				},
+				AuthorizeRequest: func(ctx context.Context, _ *filter.Stream) (*filter.UpstreamTarget, *filter.Reply, error) {
+					called = true
+					if deadline, ok := ctx.Deadline(); !ok || !deadline.Equal(start.Add(time.Second)) {
+						t.Fatalf("authorization lost the original deadline: %v", deadline)
+					}
+					time.Sleep(10 * time.Millisecond)
+					if deny {
+						return nil, &filter.Reply{Status: 403}, nil
+					}
+					return nil, nil, nil
+				},
+			})
+			responses, err := server.HandleRequestHeaders(t.Context(), makeRequestHeaders("example.com", "/", "GET"),
+				makeAttrsWithLabels("ns", "pod", ""), newStreamState())
+			if err != nil {
+				t.Fatal(err)
+			}
+			elapsed := time.Since(start)
+			if !called || elapsed != 910*time.Millisecond {
+				t.Fatalf("authorization called=%v, elapsed=%v, want true and 910ms", called, elapsed)
+			}
+			reply := responses[0].GetImmediateResponse()
+			if deny && reply.GetStatus().GetCode() != 403 || !deny && reply != nil {
+				t.Fatalf("deny=%v: unexpected response %v", deny, responses)
+			}
+		})
 	}
 }
 

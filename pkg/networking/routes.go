@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -38,7 +39,38 @@ import (
 
 	configv1 "github.com/openkruise/agentio/api/config/v1"
 	"github.com/openkruise/agentio/pkg/features"
+	"github.com/openkruise/agentio/pkg/model"
 )
+
+const retryProtocolKey = "agentio.retry.protocol"
+
+// Envoy uses request_body_buffer_limit for both filter buffering and retries.
+// HCM raises the stream limit on the initial match and never lowers it on
+// rematch. The router uses the final route limit, so HTTP/1 can inspect a full
+// body without retaining 8 MiB for retries. HTTP/2 keeps its larger budget.
+func setInspectionBufferLimits(host *routev3.VirtualHost) {
+	// Respect explicit EnvoyFilter limits, including the legacy field.
+	if host.RequestBodyBufferLimit != nil || host.PerRequestBufferLimitBytes != nil { //nolint:staticcheck
+		return
+	}
+	host.RequestBodyBufferLimit = wrapperspb.UInt64(model.MaxHTTPCalloutBodyBytes)
+	for i, route := range host.Routes {
+		if route.Name != "default" || route.GetRoute().GetRetryPolicy() == nil ||
+			route.RequestBodyBufferLimit != nil || route.PerRequestBufferLimitBytes != nil { //nolint:staticcheck
+			continue
+		}
+		retry := proto.Clone(route).(*routev3.Route)
+		retry.Match.FilterState = append(retry.Match.FilterState, &matcherv3.FilterStateMatcher{
+			Key: retryProtocolKey,
+			Matcher: &matcherv3.FilterStateMatcher_StringMatch{StringMatch: &matcherv3.StringMatcher{
+				MatchPattern: &matcherv3.StringMatcher_Prefix{Prefix: "HTTP/1."},
+			}},
+		})
+		retry.RequestBodyBufferLimit = wrapperspb.UInt64(1 << 20)
+		host.Routes = slices.Insert(host.Routes, i, retry)
+		return
+	}
+}
 
 var previousHostsRetryPredicate = func() *routev3.RetryPolicy_RetryHostPredicate {
 	config, err := protoutil.MarshalAny(&previoushostsv3.PreviousHostsPredicate{})
