@@ -30,6 +30,16 @@ func TestDecisionBuilderWireContract(t *testing.T) {
 			want:    `{"action":"continue"}`,
 		},
 		{
+			name:    "request bypass",
+			builder: Bypass(PhaseRequest),
+			want:    `{"action":"bypass"}`,
+		},
+		{
+			name:    "response bypass with mutations",
+			builder: Bypass(PhaseResponse).StatusCode(201).Body(""),
+			want:    `{"action":"bypass","response":{"statusCode":201,"bodyBase64":""}}`,
+		},
+		{
 			name: "request mutations",
 			builder: Continue(PhaseRequest).
 				SetHeader("x-verdict", "allowed").
@@ -77,6 +87,9 @@ func TestDecisionBuilderRejectsInvalidDecisions(t *testing.T) {
 		{"unknown phase", Continue("unknown")},
 		{"request status", Continue(PhaseRequest).StatusCode(201)},
 		{"continue reason", Continue(PhaseResponse).Reason("denied")},
+		{"bypass reason", Bypass(PhaseRequest).Reason("denied")},
+		{"request bypass status", Bypass(PhaseRequest).StatusCode(201)},
+		{"bypass protected header", Bypass(PhaseResponse).SetHeader("host", "example.com")},
 		{"invalid status", Respond(PhaseRequest, 99)},
 		{"local removal", Respond(PhaseResponse, 403).RemoveHeader("x-old")},
 		{"invalid header", Continue(PhaseRequest).SetHeader("x-test", "bad\r\nvalue")},

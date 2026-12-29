@@ -31,6 +31,23 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/testing/enginetest"
 )
 
+func scannerProviders(t *testing.T, url string) *extensionprovider.Registry {
+	t.Helper()
+	providers := &extensionprovider.Registry{}
+	t.Cleanup(providers.Close)
+	if err := providers.Apply(&configv1.AgentioConfig{
+		ExtensionProviders: []*configv1.ExtensionProvider{{
+			Name: "scanner",
+			Provider: &configv1.ExtensionProvider_HttpCallout{
+				HttpCallout: &configv1.HTTPCalloutProvider{Url: url},
+			},
+		}},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	return providers
+}
+
 func TestScenario_HTTPCalloutPublicAPI(t *testing.T) {
 	for _, tc := range []struct {
 		kind      string
@@ -81,24 +98,7 @@ func TestScenario_HTTPCalloutPublicAPI(t *testing.T) {
 				}
 			}))
 			defer endpoint.Close()
-			providers := &extensionprovider.Registry{}
-			defer providers.Close()
-			if err := providers.Apply(
-				&configv1.AgentioConfig{
-					ExtensionProviders: []*configv1.ExtensionProvider{
-						{
-							Name: "scanner",
-							Provider: &configv1.ExtensionProvider_HttpCallout{
-								HttpCallout: &configv1.HTTPCalloutProvider{Url: endpoint.URL},
-							},
-						},
-					},
-				},
-				nil,
-			); err != nil {
-				t.Fatal(err)
-			}
-			h := New(t, Options{Providers: providers})
+			h := New(t, Options{Providers: scannerProviders(t, endpoint.URL)})
 			namespace := ""
 			if tc.kind == "SecurityProfile" {
 				namespace = "  namespace: test-ns\n"
@@ -164,6 +164,123 @@ metadata:
 				t.Errorf("X-Request-ID = %q, want %q from the original request", id, tc.requestID)
 			}
 		})
+	}
+}
+
+func TestScenario_HTTPCalloutRequestBypass(t *testing.T) {
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var inv httpcallout.Invocation
+		if err := json.NewDecoder(r.Body).Decode(&inv); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		decision := httpcallout.Bypass(inv.Phase()).SetHeader("x-decision", "skip")
+		if inv.Response != nil {
+			decision = httpcallout.Continue(inv.Phase()).SetHeader("x-own-response", "ran")
+		} else if inv.Request.Path == "/blocked" && inv.Request.Body != nil {
+			t.Error("body callout ran after a header-phase block")
+		}
+		d, err := decision.Build()
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(500)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(d); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer endpoint.Close()
+	providers := scannerProviders(t, endpoint.URL)
+	for _, tc := range []struct {
+		name     string
+		path     string
+		withBody bool
+		payload  string
+		blocked  bool
+	}{
+		{name: "headers skip later block", path: "/blocked"},
+		{name: "block precedes body callout", path: "/blocked", withBody: true, blocked: true},
+		{name: "buffered body", path: "/", withBody: true, payload: "payload"},
+		{name: "inline empty body", path: "/", withBody: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := New(t, Options{Providers: providers})
+			// The missing provider would fail closed if either later callback ran.
+			h.Fixture.ApplyYAML(blockedAppProfileYAML(fmt.Sprintf(`  - name: choose
+    match: [{domains: ["*"]}]
+    actions:
+      headerManipulation:
+        set: [{name: x-before, value: kept}]
+      httpCallout:
+        provider: {name: scanner}
+        request: {body: {enabled: %t}}
+        response: {}
+  - name: block
+    match: [{domains: ["*"], paths: [{type: Exact, value: /blocked}]}]
+    actions:
+      block: {statusCode: 451}
+  - name: later
+    match: [{domains: ["*"]}]
+    actions:
+      headerManipulation:
+        set: [{name: x-later, value: ran}]
+      httpCallout:
+        provider: {name: missing}
+        request: {body: {enabled: true}}
+        response: {}
+`, tc.withBody)))
+			req := blockedPeerRequest("POST", "api.example.com", tc.path)
+			if tc.blocked {
+				h.Run(t, req).RequireBlocked(t, 451)
+				return
+			}
+			if tc.payload != "" {
+				req.Body([]byte(tc.payload))
+			}
+			v := h.Run(t, req.ResponseHeaders(200))
+			v.RequireOutcome(t, "mutated")
+			v.RequireAction(t, "httpcallout:bypass:")
+			v.RequireHeader(t, "x-before", "kept")
+			v.RequireHeader(t, "x-decision", "skip")
+			v.RequireResponseHeader(t, "x-own-response", "ran")
+			if tc.withBody {
+				v.RequireHeader(t, "x-later", "ran")
+			} else if len(v.RequestHeaderValues("x-later")) != 0 {
+				t.Fatal("later header ran after a request-headers bypass")
+			}
+		})
+	}
+}
+
+func TestScenario_HTTPCalloutResponseBypass(t *testing.T) {
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if _, err := fmt.Fprint(w, `{"action":"bypass","response":{"statusCode":201,"bodyBase64":"b2s="}}`); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer endpoint.Close()
+	h := New(t, Options{Providers: scannerProviders(t, endpoint.URL)})
+	h.Fixture.ApplyYAML(blockedAppProfileYAML(`  - name: choose
+    match: [{domains: ["*"]}]
+    actions:
+      httpCallout:
+        provider: {name: scanner}
+        response: {body: {enabled: true}}
+  - name: later
+    match: [{domains: ["*"]}]
+    actions:
+      httpCallout:
+        provider: {name: missing}
+        response: {}
+`))
+	v := h.Run(t, blockedPeerRequest("GET", "api.example.com", "/").
+		ResponseHeaders(200).ResponseBody([]byte("original")))
+	v.RequireOutcome(t, "mutated")
+	v.RequireAction(t, "httpcallout:bypass:")
+	if v.ResponseStatus == nil || *v.ResponseStatus != 201 || string(v.ResponseBody) != "ok" {
+		t.Fatalf("response status = %v, body = %q", v.ResponseStatus, v.ResponseBody)
 	}
 }
 

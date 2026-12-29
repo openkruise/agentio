@@ -20,6 +20,15 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/engine/filter"
 )
 
+func TestDecisionActionBypassWithoutMutations(t *testing.T) {
+	for _, phase := range []Phase{PhaseRequest, PhaseResponse} {
+		act, err := decisionAction(phase, Decision{Action: ActionBypass})
+		if err != nil || !act.Equal(filter.Bypass()) {
+			t.Fatalf("%s: got %+v, %v, want bare Bypass", phase, act, err)
+		}
+	}
+}
+
 func TestDecisionActionContinueWithoutMutations(t *testing.T) {
 	for _, phase := range []Phase{PhaseRequest, PhaseResponse} {
 		t.Run(string(phase), func(t *testing.T) {

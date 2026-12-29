@@ -28,7 +28,11 @@ func decisionAction(phase Phase, d Decision) (filter.Action, error) {
 	if d.Action == ActionRespond {
 		return respondAction(d), nil
 	}
-	return continueAction(phase, d), nil
+	mutations := phaseMutations(phase, d)
+	if d.Action == ActionBypass {
+		return filter.Bypass(mutations...), nil
+	}
+	return filter.Continue(mutations...), nil
 }
 
 // respondAction builds the terminal reply. filter.Stop takes no mutations by
@@ -49,9 +53,8 @@ func respondAction(d Decision) filter.Action {
 	return filter.Stop(reply)
 }
 
-// continueAction folds the phase-appropriate mutation, or none at all when the
-// callout changed nothing.
-func continueAction(phase Phase, d Decision) filter.Action {
+// phaseMutations extracts the changes shared by continue and bypass.
+func phaseMutations(phase Phase, d Decision) []filter.Mutation {
 	var (
 		headers []HeaderMutation
 		body    *Body
@@ -66,7 +69,7 @@ func continueAction(phase Phase, d Decision) filter.Action {
 	}
 
 	if len(headers) == 0 && body == nil && status == nil {
-		return filter.Continue()
+		return nil
 	}
 
 	mutation := filter.Mutation{HeaderOps: headerOps(headers), StatusCode: status}
@@ -75,7 +78,7 @@ func continueAction(phase Phase, d Decision) filter.Action {
 	if body != nil {
 		mutation.Body = []byte(*body)
 	}
-	return filter.Continue(mutation)
+	return []filter.Mutation{mutation}
 }
 
 // headerOps converts validated header mutations into engine ops in order.

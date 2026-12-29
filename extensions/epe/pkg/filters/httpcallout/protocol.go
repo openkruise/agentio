@@ -118,13 +118,15 @@ func (i Invocation) Validate() error {
 	return nil
 }
 
-// Action controls whether normal processing continues or the request is
-// answered locally.
+// Action controls how EPE proceeds after the callout.
 type Action string
 
 const (
 	// ActionContinue applies phase-appropriate mutations and continues.
 	ActionContinue Action = "continue"
+	// ActionBypass applies the same mutations as continue and skips later
+	// callbacks in this phase. Request bypass also bounds response dispatch.
+	ActionBypass Action = "bypass"
 	// ActionRespond terminates the exchange with a local response instead of
 	// the message in flight: in the request phase the upstream is never
 	// called, in the response phase the buffered upstream response is
@@ -188,8 +190,8 @@ func (d Decision) Validate(phase Phase) error {
 	if phase != PhaseRequest && phase != PhaseResponse {
 		return fmt.Errorf("unknown callout phase %q", phase)
 	}
-	if d.Action != ActionContinue && d.Action != ActionRespond {
-		return fmt.Errorf("callout action must be continue or respond, got %q", d.Action)
+	if d.Action != ActionContinue && d.Action != ActionBypass && d.Action != ActionRespond {
+		return fmt.Errorf("callout action must be continue, bypass or respond, got %q", d.Action)
 	}
 
 	if d.Action == ActionRespond {
@@ -209,16 +211,16 @@ func (d Decision) Validate(phase Phase) error {
 	}
 
 	if d.Reason != "" {
-		return fmt.Errorf("continue action must not contain a reason")
+		return fmt.Errorf("%s action must not contain a reason", d.Action)
 	}
 	if phase == PhaseRequest {
 		if d.Response != nil {
-			return fmt.Errorf("request-phase continue action contains a response mutation")
+			return fmt.Errorf("request-phase %s action contains a response mutation", d.Action)
 		}
 		return validateRequestMutation(d.Request)
 	}
 	if d.Request != nil {
-		return fmt.Errorf("response-phase continue action contains a request mutation")
+		return fmt.Errorf("response-phase %s action contains a request mutation", d.Action)
 	}
 	return validateResponseMutation(d.Response)
 }
