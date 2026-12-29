@@ -82,7 +82,7 @@ func newSystemSecurityProfile(
 				Global: true,
 				Spec:   agents.SecurityProfileSpec{TCPRules: systemTCPRules(protected, allowed)},
 			}
-			compiled, err := policy.CompileSecurityProfile(profile)
+			compiled, err := policy.CompileSecurityProfile(ctx, profile, inputs)
 			if err != nil {
 				failures.record("SecurityProfile", profile.ResourceName(), err)
 				ctx.DiscardResult()

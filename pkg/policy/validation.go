@@ -15,9 +15,13 @@
 package policy
 
 import (
+	"fmt"
+	"strings"
+
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	metavalidation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
+	kubevalidation "k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -75,4 +79,20 @@ func ValidateTrafficPolicy(spec agentsv1alpha1.TrafficPolicySpec) field.ErrorLis
 		}
 	}
 	return errs
+}
+
+func validateTCPDestinations(match agentsv1alpha1.TCPMatch) error {
+	for i, fqdn := range match.FQDNs {
+		host := strings.TrimSuffix(strings.ToLower(fqdn), ".")
+		if problems := kubevalidation.IsDNS1123Subdomain(host); len(problems) != 0 {
+			return fmt.Errorf("fqdns[%d]: invalid FQDN %q: %s", i, fqdn, strings.Join(problems, ", "))
+		}
+	}
+	for i, workload := range match.Workloads {
+		selector := metav1.LabelSelector{MatchLabels: workload.Selector}
+		if _, err := metav1.LabelSelectorAsSelector(&selector); err != nil {
+			return fmt.Errorf("workloads[%d]: invalid workload selector: %w", i, err)
+		}
+	}
+	return nil
 }

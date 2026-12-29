@@ -16,11 +16,15 @@ package compiler
 
 import (
 	"encoding/json"
+	"net/netip"
 	"reflect"
+	"slices"
 	"testing"
+	"testing/synctest"
 
 	agentsv1alpha1 "github.com/openkruise/agents-api/agents/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	securityv1 "github.com/openkruise/agentio/api/security/v1"
@@ -30,6 +34,104 @@ import (
 	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/model"
 )
+
+func TestSecurityProfileTCPDestinationUpdates(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stop := krt.WithStop(t.Context().Done())
+		services := krt.NewMutableCollection[*corev1.Service](nil, nil, stop)
+		endpoints := krt.NewMutableCollection[*discoveryv1.EndpointSlice](nil, nil, stop)
+		pods := krt.NewMutableCollection[*corev1.Pod](nil, nil, stop)
+		f := newIncrementalFixture(t, func(in *Inputs) {
+			in.RootNamespace = "system"
+			in.KubernetesServices = services.AsCollection()
+			in.EndpointSlices = endpoints.AsCollection()
+			in.Pods = pods.AsCollection()
+		})
+		f.workloads.UpdateObject(testWorkload("demo", "client", "192.0.2.1"))
+		source := model.SecurityProfile{UID: "uid", Name: "database", Namespace: "demo"}
+		if err := json.Unmarshal([]byte(`{"tcpRules":[
+			{"name":"allow","action":"Allow","match":[
+				{"services":[{"name":"db"}],"workloads":[{"namespace":"data","selector":{"app":"db"}}],"ports":[5432]},
+				{"fqdns":["db.example.com"],"ports":[443]}]},
+			{"name":"deny-rest","action":"Deny","match":[{}]}
+		]}`), &source.Spec); err != nil {
+			t.Fatal(err)
+		}
+		f.securityProfiles.UpdateObject(source)
+		waitSynced(t, f.compiler)
+		synctest.Wait()
+		key := model.ResourceKey{TypeURL: model.SecurityProfileType, Name: source.ResourceName()}
+		recorder := newRecorder(f.compiler.Resources())
+		check := func(want ...string) {
+			t.Helper()
+			synctest.Wait()
+			res, found := currentSnapshot(t, f.compiler).Get(key)
+			if !found {
+				t.Fatal("shared profile missing")
+			}
+			wire := &securityv1.SecurityProfile{}
+			if err := res.Value.UnmarshalTo(wire); err != nil {
+				t.Fatal(err)
+			}
+			profile, err := securityprofile.FromXDS(wire, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, target := range []string{
+				"10.0.0.1:5432", "10.0.0.2:5432", "10.0.0.3:5432", "[2001:db8::1]:443",
+				"10.0.0.1:443", "[2001:db8::1]:5432", "192.0.2.99:5432",
+			} {
+				allowed, index := profile.TCPMatcher.MatchTCP(netip.MustParseAddrPort(target))
+				if index < 0 || allowed != slices.Contains(want, target) {
+					t.Fatalf(
+						"target %s: allowed=%v index=%d, want allowed %v, policy %v",
+						target,
+						allowed,
+						index,
+						want,
+						wire.TcpPolicy,
+					)
+				}
+			}
+		}
+		check()
+		services.UpdateObject(&corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "demo", Name: "db"},
+			Spec:       corev1.ServiceSpec{ClusterIP: "10.0.0.1"},
+		})
+		check("10.0.0.1:5432")
+		endpoints.UpdateObject(&discoveryv1.EndpointSlice{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "demo",
+				Name:      "slice",
+				Labels:    map[string]string{discoveryv1.LabelServiceName: "db"},
+			},
+			AddressType: discoveryv1.AddressTypeIPv4,
+			Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.2"}}},
+		})
+		check("10.0.0.1:5432", "10.0.0.2:5432")
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "data", Name: "pod", Labels: map[string]string{"app": "db"}},
+			Status:     corev1.PodStatus{PodIP: "10.0.0.3"},
+		}
+		pods.UpdateObject(pod)
+		check("10.0.0.1:5432", "10.0.0.2:5432", "10.0.0.3:5432")
+		f.setResolved("db.example.com", netip.MustParseAddr("2001:db8::1"))
+		check("10.0.0.1:5432", "10.0.0.2:5432", "10.0.0.3:5432", "[2001:db8::1]:443")
+		recorder.reset()
+		pod = pod.DeepCopy()
+		pod.Labels["app"] = "other"
+		pods.UpdateObject(pod)
+		check("10.0.0.1:5432", "10.0.0.2:5432", "[2001:db8::1]:443")
+		if got := recorder.names(); !slices.Equal(got, []string{key.TypeURL + "|" + key.Name}) {
+			t.Fatalf("expected only the shared profile update, got %v", got)
+		}
+		services.DeleteObject("demo/db")
+		check("[2001:db8::1]:443")
+		f.setResolved("db.example.com")
+		check()
+	})
+}
 
 func TestSecurityProfileJSONPreservesSpecAndSourceIdentity(t *testing.T) {
 	cms := krt.NewMutableCollection[*corev1.ConfigMap](nil, nil, krt.WithStop(t.Context().Done()))

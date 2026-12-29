@@ -132,7 +132,7 @@ func TestCompileSNIRulesRejectsInvalidTLSRules(t *testing.T) {
 
 func TestCompileSecurityProfileNormalizesHTTPSDomains(t *testing.T) {
 	priority := int32(10)
-	compiled, err := CompileSecurityProfile(model.SecurityProfile{
+	compiled, err := CompileSecurityProfile(nil, model.SecurityProfile{
 		Name:      "profile",
 		Namespace: "demo",
 		Spec: agentsv1alpha1.SecurityProfileSpec{
@@ -149,7 +149,7 @@ func TestCompileSecurityProfileNormalizesHTTPSDomains(t *testing.T) {
 				},
 			}},
 		},
-	})
+	}, TrafficPolicyInputs{})
 	if err != nil {
 		t.Fatalf("compile SNI profiles: %v", err)
 	}
@@ -170,14 +170,14 @@ func TestCompileSecurityProfileNormalizesHTTPSDomains(t *testing.T) {
 }
 
 func TestCompileSecurityProfileRejectsPartialWildcard(t *testing.T) {
-	_, err := CompileSecurityProfile(model.SecurityProfile{
+	_, err := CompileSecurityProfile(nil, model.SecurityProfile{
 		Name:      "bad",
 		Namespace: "demo",
 		Spec: agentsv1alpha1.SecurityProfileSpec{Rules: []agentsv1alpha1.SecurityRule{{
 			Name:  "bad",
 			Match: []agentsv1alpha1.RuleMatch{{Domains: []string{"*foo.example.com"}}},
 		}}},
-	})
+	}, TrafficPolicyInputs{})
 	if err == nil {
 		t.Fatal("partial wildcard was accepted")
 	}

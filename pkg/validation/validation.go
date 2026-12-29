@@ -37,7 +37,7 @@ func ValidateSecurityProfile(profile model.SecurityProfile) field.ErrorList {
 	} else if _, err := policy.SecurityProfileAttachment(profile); err != nil {
 		errs = appendInvalid(errs, spec.Child("selector"), err)
 	}
-	_, err := policy.CompileTCPRules(profile.Spec.TCPRules)
+	err := policy.ValidateTCPRules(profile.Spec.TCPRules)
 	errs = appendInvalid(errs, spec.Child("tcpRules"), err)
 	for i, input := range profile.Spec.Inputs {
 		path := spec.Child("inputs").Index(i)

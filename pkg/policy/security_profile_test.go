@@ -131,7 +131,7 @@ func TestCompileSecurityProfileWithoutSNI(t *testing.T) {
 			Rules: []agentsv1alpha1.SecurityRule{{Match: []agentsv1alpha1.RuleMatch{{Schemes: []string{"http"}}}}},
 		},
 	}
-	compiled, err := CompileSecurityProfile(profile)
+	compiled, err := CompileSecurityProfile(nil, profile, TrafficPolicyInputs{})
 	if err != nil {
 		t.Fatal(err)
 	}

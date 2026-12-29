@@ -92,10 +92,23 @@ func checkCachedReference[T any](
 	return nil
 }
 
-// SecurityProfile checks provider, input and credential references.
+// SecurityProfile checks provider, input, credential and TCP Service references.
 func (v *ReferenceChecker) SecurityProfile(ctx krt.HandlerContext, p model.SecurityProfile) []ReferenceIssue {
 	var issues []ReferenceIssue
 	spec := field.NewPath("spec")
+	namespace := p.Namespace
+	if p.Global {
+		namespace = v.sources.RootNamespace
+	}
+	services := make(map[string]bool)
+	for i, rule := range p.Spec.TCPRules {
+		for j, match := range rule.Match {
+			for k, service := range match.Services {
+				path := spec.Child("tcpRules").Index(i).Child("match").Index(j).Child("services").Index(k)
+				issues = append(issues, v.serviceRef(ctx, namespace, service, path, services)...)
+			}
+		}
+	}
 	for i, input := range p.Spec.Inputs {
 		if input.ConfigMap == nil {
 			continue
@@ -213,7 +226,7 @@ func (v *ReferenceChecker) providerRef(
 // TrafficPolicy checks references to named Services.
 func (v *ReferenceChecker) TrafficPolicy(ctx krt.HandlerContext, p model.TrafficPolicy) []ReferenceIssue {
 	var issues []ReferenceIssue
-	var services map[string]bool
+	services := make(map[string]bool)
 	namespace := p.Namespace
 	if p.Global {
 		namespace = v.sources.RootNamespace
@@ -232,36 +245,46 @@ func (v *ReferenceChecker) TrafficPolicy(ctx krt.HandlerContext, p model.Traffic
 			}
 			for j, peer := range peers {
 				// CIDR wins over the other peer fields, matching the compiler.
-				if peer.CIDR != "" || peer.Service == nil || peer.Service.Name == "" || peer.Service.Name == "*" {
+				if peer.CIDR != "" || peer.Service == nil {
 					continue
 				}
-				if services == nil {
-					if !krt.FetchOrList(ctx, v.servicesSynced)[0] {
-						return nil
-					}
-					services = make(map[string]bool)
-				}
-				key := cmp.Or(peer.Service.Namespace, namespace) + "/" + peer.Service.Name
-				exists, checked := services[key]
-				if !checked {
-					if ctx == nil {
-						exists = v.sources.Services.GetKey(key) != nil
-					} else {
-						exists = krt.ResourceExists(ctx, v.sources.Services, key)
-					}
-					services[key] = exists
-				}
-				if exists {
-					continue
-				}
-				path := field.NewPath("spec", direction.name, "rules").Index(i).Child(member).Index(j).String()
-				issues = append(issues, ReferenceIssue{
-					Field:   path + ".service.name",
-					Reason:  "ServiceNotFound",
-					Message: fmt.Sprintf("%s: Service %s not found", path, key),
-				})
+				path := field.NewPath("spec", direction.name, "rules").Index(i).Child(member).Index(j).Child("service")
+				issues = append(issues, v.serviceRef(ctx, namespace, *peer.Service, path, services)...)
 			}
 		}
 	}
 	return issues
+}
+
+func (v *ReferenceChecker) serviceRef(
+	ctx krt.HandlerContext,
+	namespace string,
+	service agents.TrafficPolicyServiceRef,
+	path *field.Path,
+	services map[string]bool,
+) []ReferenceIssue {
+	if service.Name == "" || service.Name == "*" {
+		return nil
+	}
+	if len(services) == 0 && !krt.FetchOrList(ctx, v.servicesSynced)[0] {
+		return nil
+	}
+	key := cmp.Or(service.Namespace, namespace) + "/" + service.Name
+	exists, checked := services[key]
+	if !checked {
+		if ctx == nil {
+			exists = v.sources.Services.GetKey(key) != nil
+		} else {
+			exists = krt.ResourceExists(ctx, v.sources.Services, key)
+		}
+		services[key] = exists
+	}
+	if exists {
+		return nil
+	}
+	return []ReferenceIssue{{
+		Field:   path.Child("name").String(),
+		Reason:  "ServiceNotFound",
+		Message: fmt.Sprintf("%s: Service %s not found", path, key),
+	}}
 }

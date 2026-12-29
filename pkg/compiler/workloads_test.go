@@ -693,7 +693,7 @@ func TestSNIRulesOnlyUpdateDoesNotRecomputeWorkloadBindings(t *testing.T) {
 	compiled := krt.NewCollection(profiles.AsCollection(),
 		func(_ krt.HandlerContext, profile model.SecurityProfile) *policy.CompiledSecurityProfile {
 			profileCompiles.Add(1)
-			result, err := policy.CompileSecurityProfile(profile)
+			result, err := policy.CompileSecurityProfile(nil, profile, policy.TrafficPolicyInputs{})
 			if err != nil {
 				t.Errorf("compile SNI profile: %v", err)
 			}

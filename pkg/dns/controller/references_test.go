@@ -36,7 +36,12 @@ func TestReferencesRetainSharedHostnameUntilLastOwnerIsDeleted(t *testing.T) {
 	options := []krt.CollectionOption{krt.WithStop(ctx.Done())}
 	policies := krt.NewMutableCollection[model.TrafficPolicy](nil, nil, options...)
 	configurations := krt.NewMutableCollection[model.AgentioConfiguration](nil, nil, options...)
-	references := NewReferences(policies.AsCollection(), configurations.AsCollection(), options...)
+	profiles := krt.NewMutableCollection[model.SecurityProfile](nil, nil, options...)
+	references := NewReferences(
+		policies.AsCollection(),
+		profiles.AsCollection(),
+		configurations.AsCollection(),
+		options...)
 	resolver, err := New(
 		ctx,
 		Options{RefreshInterval: time.Hour},
@@ -60,16 +65,26 @@ func TestReferencesRetainSharedHostnameUntilLastOwnerIsDeleted(t *testing.T) {
 			}},
 		}},
 	})
+	// The profile and TrafficPolicy deliberately share a namespace, name and hostname.
+	profiles.ConditionalUpdateObject(model.SecurityProfile{
+		Name:      "api",
+		Namespace: "demo",
+		Spec: agentsv1alpha1.SecurityProfileSpec{TCPRules: []agentsv1alpha1.TCPRule{{
+			Match: []agentsv1alpha1.TCPMatch{{FQDNs: []string{"API.EXAMPLE.COM.", "api.example.com"}}},
+		}}},
+	})
 	configurations.ConditionalUpdateObject(model.AgentioConfiguration{Value: &configv1.AgentioConfig{
 		EgressPolicies: []*extensionsv1.EgressPolicy{{MatchHosts: []string{"api.example.com"}}},
 	}})
 
 	eventuallyDNS(t, func() bool {
-		return len(references.List()) == 2 && resolver.Results().GetKey("api.example.com") != nil
-	}, "both owners retained one normalized DNS result")
+		return len(references.List()) == 3 && resolver.Results().GetKey("api.example.com") != nil
+	}, "three owners retained one normalized DNS result")
 
 	policies.DeleteObject("namespaced/demo/api")
-	eventuallyDNS(t, func() bool { return len(references.List()) == 1 }, "traffic policy reference deleted")
+	eventuallyDNS(t, func() bool { return len(references.List()) == 2 }, "traffic policy reference deleted")
+	profiles.DeleteObject("namespaced/demo/api")
+	eventuallyDNS(t, func() bool { return len(references.List()) == 1 }, "security profile reference deleted")
 	if resolver.Results().GetKey("api.example.com") == nil {
 		t.Fatal("shared DNS result was deleted while AgentioConfig still referenced it")
 	}

@@ -22,6 +22,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	securityv1 "github.com/openkruise/agentio/api/security/v1"
+	"github.com/openkruise/agentio/pkg/krt"
 	"github.com/openkruise/agentio/pkg/model"
 )
 
@@ -55,7 +56,11 @@ func (p CompiledSecurityProfile) PolicyAttachment() *PolicyAttachment { return p
 
 // CompileSecurityProfile validates binding metadata and projects SNI/TCP once per
 // source. Callers retain both outputs together when an update fails.
-func CompileSecurityProfile(profile model.SecurityProfile) (*CompiledSecurityProfile, error) {
+func CompileSecurityProfile(
+	ctx krt.HandlerContext,
+	profile model.SecurityProfile,
+	inputs TrafficPolicyInputs,
+) (*CompiledSecurityProfile, error) {
 	attachment, err := SecurityProfileAttachment(profile)
 	if err != nil {
 		return nil, err
@@ -64,7 +69,11 @@ func CompileSecurityProfile(profile model.SecurityProfile) (*CompiledSecurityPro
 	if err != nil {
 		return nil, fmt.Errorf("security profile %s: %w", profile.ResourceName(), err)
 	}
-	tcp, err := CompileTCPRules(profile.Spec.TCPRules)
+	namespace := profile.Namespace
+	if profile.Global {
+		namespace = inputs.RootNamespace
+	}
+	tcp, err := compileSharedTCPRules(ctx, profile.Spec.TCPRules, namespace, inputs)
 	if err != nil {
 		return nil, fmt.Errorf("security profile %s: %w", profile.ResourceName(), err)
 	}
