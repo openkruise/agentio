@@ -670,8 +670,9 @@ message DnsCacheSettings {
 message EgressAuthorization {
   // Additional denied CIDRs on every port. Use /32 for IPv4 or /128 for IPv6.
   // IPv4-mapped IPv6 prefixes are not accepted; use IPv4 prefixes instead.
-  // Loopback, unspecified and link-local addresses are always denied.
-  // Built-in cloud metadata and workload identity endpoints are also always denied.
+  // Always deny loopback, link-local, 0.0.0.0/8 and ::/128.
+  // Mandatory restrictions include cloud metadata and workload identity endpoints
+  // and the well-known NAT64 forms of all built-in IPv4 ranges.
   repeated string denied_cidrs = 1 [json_name = "deniedCIDRs"];
 }
 

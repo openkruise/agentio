@@ -32,8 +32,9 @@ func TestEgressAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 	mandatory := []string{
-		"127.0.0.0/8", "::1/128", "0.0.0.0/32", "::/128", "169.254.0.0/16", "fe80::/10",
+		"127.0.0.0/8", "::1/128", "0.0.0.0/8", "::/128", "169.254.0.0/16", "fe80::/10",
 		"100.100.100.200/32", "fd20:ce::254/128", "fd20:ce::252/128", "fd00:ec2::254/128", "fd00:ec2::23/128",
+		"64:ff9b::/104", "64:ff9b::7f00:0/104", "64:ff9b::a9fe:0/112", "64:ff9b::6464:64c8/128",
 	}
 	want := append(mandatory, "192.0.2.0/24", "2001:db8::/64")
 	if got := config.EffectiveDeniedCIDRs(); !slices.Equal(got, want) {
