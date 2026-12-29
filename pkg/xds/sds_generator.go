@@ -109,11 +109,18 @@ func (g *SDSGenerator) Generate(ctx context.Context, request GenerationRequest) 
 	result := GeneratedDelta{expiresAt: make(map[string]time.Time), versions: make(map[string]string)}
 	removed := sets.New[string]()
 	explicit := sets.New(request.SubscribedNames...)
-	revision := g.provider.SignerRevision()
-	authErr := g.provider.Authorize(request.Scope)
+	var revision string
+	var authErr error
+	checked := false
 	for name, version := range request.Subscription.sent {
 		if _, static := selected[name]; static || explicit.Contains(name) {
 			continue
+		}
+		// Get authorizes explicit demand. Only retained dynamic secrets need a passive check.
+		if !checked {
+			revision = g.provider.SignerRevision()
+			authErr = g.provider.Authorize(request.Scope)
+			checked = true
 		}
 		// Only successful sent versions are candidates for passive invalidation.
 		// An absent local cache entry says nothing about Envoy's copy. Legacy

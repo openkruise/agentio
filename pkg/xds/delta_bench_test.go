@@ -593,6 +593,24 @@ func benchmarkIncrementalClientFanout(
 	}
 }
 
+func TestFanoutBenchmarkResources(t *testing.T) {
+	_, variants := fanoutBenchmarkResources(t)
+	if variants[0].Key != variants[1].Key || variants[0].Hash == variants[1].Hash {
+		t.Fatal("expected two distinct versions of the same workload")
+	}
+	for i, name := range []string{"old", "new"} {
+		resource := variants[i]
+		var address workloadv1.Address
+		if err := testResourceValue(resource).UnmarshalTo(&address); err != nil {
+			t.Fatal(err)
+		}
+		w := address.GetWorkload()
+		if w.GetUid() != resource.Key.Name || w.GetName() != name || w.GetNode() != resource.Facts.Workload.NodeName {
+			t.Fatalf("unexpected %s workload: %v", name, w)
+		}
+	}
+}
+
 func fanoutBenchmarkResources(t testing.TB) ([]model.Resource, [2]model.Resource) {
 	t.Helper()
 	resources := make([]model.Resource, 0, fanoutResourceCount)
@@ -605,10 +623,18 @@ func fanoutBenchmarkResources(t testing.TB) ([]model.Resource, [2]model.Resource
 			NodeName:    fmt.Sprintf("node-%03d", index%100),
 			Principal:   model.MustServiceAccountPrincipal("demo", "default"),
 		}}
+		contents := func(version string) model.ResourceGenerator {
+			return model.WorkloadContents(&workloadv1.Workload{
+				Uid:       name,
+				Name:      version,
+				Namespace: "demo",
+				Node:      facts.Workload.NodeName,
+			}, nil)
+		}
 		resource, err := model.NewResource(
 			model.ResourceKey{TypeURL: model.AddressType, Name: name},
 			"",
-			testResourceContents(&anypb.Any{TypeUrl: model.AddressType, Value: []byte("old")}),
+			contents("old"),
 			nil,
 			facts,
 		)
@@ -621,7 +647,7 @@ func fanoutBenchmarkResources(t testing.TB) ([]model.Resource, [2]model.Resource
 			variants[1], err = model.NewResource(
 				resource.Key,
 				"",
-				testResourceContents(&anypb.Any{TypeUrl: model.AddressType, Value: []byte("new")}),
+				contents("new"),
 				nil,
 				facts,
 			)

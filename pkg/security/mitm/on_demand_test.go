@@ -707,10 +707,11 @@ func TestOnDemandIssuerAuthorizesGatewayAndCachesCertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 	signer := newInstalledMITMSigner(t, ca, secret.UID, time.Hour)
+	authorizer := &fakeGatewayAuthorizer{}
 	issuer, err := NewOnDemandIssuer(
 		context.Background(),
 		DomainSignerSource{Signer: signer, State: signer.State()},
-		&fakeGatewayAuthorizer{},
+		authorizer,
 		OnDemandOptions{
 			LeafLifetime: time.Hour,
 			RenewBefore:  10 * time.Minute,
@@ -749,6 +750,10 @@ func TestOnDemandIssuerAuthorizesGatewayAndCachesCertificate(t *testing.T) {
 
 	if _, err := issuer.Get(context.Background(), scope, "*.example.com"); err == nil {
 		t.Fatal("wildcard on-demand certificate request was accepted")
+	}
+	authorizer.err = errors.New("gateway revoked")
+	if _, err := issuer.Get(t.Context(), scope, "api.example.com"); !errors.Is(err, authorizer.err) {
+		t.Fatalf("Get after revocation with a warm cache: got %v, want %v", err, authorizer.err)
 	}
 }
 
