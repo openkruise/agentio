@@ -204,6 +204,14 @@ Proxy-init groups the interface patterns in anonymous nftables sets. The two FIB
 
 In this mode Agentio runs NAT PREROUTING at priority `-101`, before standard destination NAT at `-100`. External connections remain subject to inbound capture while local connections can reach published ports. The configured OUTPUT priority is unchanged.
 
+## Experimental sidecar cgroup root
+
+`AGENTIO_EXCLUDE_OUTBOUND_CGROUPS=path:/` exempts the entire cgroup v2 namespace
+subtree. Only use it in a private proxy container. The installer rejects visible
+children but cannot detect future members. Native nftables requires relative
+level 0 support. With iptables, retry a failed install with `--reconcile` to
+remove the temporary OUTPUT drop rule after successful recovery.
+
 ## Firewall ordering and verification
 
 The pinned ztunnel firewall can install an OUTPUT filter at priority `-150`. An attached policy that rejects UDP DNS there can run before NAT at `-101`. Allow application UDP port 53 in that earlier policy. Changing NAT priority alone is insufficient: NAT lookup priorities do not necessarily move the surrounding NAT hook ahead of an independently registered filter on every supported kernel. The Linux 5.15 packet test confirms that an earlier rejecting filter still wins. OUTPUT may also carry the original interface before rerouting, so an `oif lo` exception is insufficient. Proxy-init matches the translated loopback address plus DNAT state. Check the actual ztunnel policy; proxy-init cannot override another chain's reject. The preserved ICMPv6 types also require permission in other firewalls. Guest DHCP renewal is not exempted by `AGENTIO_REJECT_NON_TCP`.

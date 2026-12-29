@@ -294,6 +294,19 @@ func TestCgroupProxyOwners(t *testing.T) {
 }
 
 func TestCgroupFlagsAndEnvironment(t *testing.T) {
+	t.Setenv("AGENTIO_INCLUDE_OUTBOUND_CGROUPS", "")
+	t.Setenv("AGENTIO_EXCLUDE_OUTBOUND_CGROUPS", "path:/")
+	root, err := loadConfig(nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := root.OutboundCgroups()
+	if err != nil || !reflect.DeepEqual(got, config.CgroupFilter{Exclude: []config.CgroupSelector{{Path: "/"}}}) {
+		t.Fatalf("root exclusion = %+v, err = %v", got, err)
+	}
+	if _, err := loadConfig([]string{"--include-outbound-cgroups", "path:app"}, io.Discard); err == nil {
+		t.Fatal("accepted a root exemption with an explicit include list")
+	}
 	t.Setenv("AGENTIO_INCLUDE_OUTBOUND_CGROUPS", "classid:123")
 	t.Setenv("AGENTIO_EXCLUDE_OUTBOUND_CGROUPS", "path:pod/system")
 	cfg, err := loadConfig([]string{"--include-outbound-cgroups", "path:pod/app,pod/worker"}, io.Discard)

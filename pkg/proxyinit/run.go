@@ -38,6 +38,11 @@ func Run(ctx context.Context, cfg *config.Config) error {
 		return err
 	}
 	if !cfg.SkipRuleApply {
+		if cfg.OutboundCgroupsExclude == "path:/" && !cfg.CleanupOnly {
+			if err := config.ValidateCgroupRoot(); err != nil {
+				return err
+			}
+		}
 		if cfg.NativeNftables {
 			if err := nftables.ProgramNftables(cfg); err != nil {
 				return err

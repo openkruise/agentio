@@ -251,6 +251,7 @@ type sandboxControllerSourceValues struct {
 				Image               string `json:"image"`
 				ImageName           string `json:"imageName"`
 				EnableFirewallRules bool   `json:"enableFirewallRules"`
+				PrivateCgroup       bool   `json:"privateCgroup"`
 				FirewallBackend     string `json:"firewallBackend"`
 			} `json:"ztunnel"`
 			ProxyInit struct {
@@ -419,6 +420,7 @@ func generatedSandboxControllerValuesBlock(content []byte) ([]byte, error) {
 				"clusterDomain":           values.Global.ClusterDomain,
 				"tokenAudience":           values.Agentiod.TokenAudience,
 				"enableFirewallRules":     values.Agentiod.Injector.Ztunnel.EnableFirewallRules,
+				"privateCgroup":           values.Agentiod.Injector.Ztunnel.PrivateCgroup,
 				"firewallBackend":         values.Agentiod.Injector.Ztunnel.FirewallBackend,
 				"caAddress":               "",
 				"caCertConfigMap":         values.Agentiod.CA.TrustBundleConfigMapName,

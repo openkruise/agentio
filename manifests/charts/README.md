@@ -99,6 +99,18 @@ kubectl rollout restart deployment -n demo
 
 In this chart, `sidecar` means the existing Agentio per-Pod ztunnel injection path. It is not a traditional Envoy sidecar.
 
+### Private cgroup v2 sidecars
+
+Set `agentiod.injector.nativeSidecars=true`, `agentiod.injector.ztunnel.privateCgroup=true`
+and `agentiod.injector.ztunnel.enableFirewallRules=false`. For OpenKruise use
+`agentio.trafficProxy.privateCgroup=true` and `agentio.trafficProxy.enableFirewallRules=false`.
+Recreate Pods with the combined image. The sidecar runs proxy-init and drops
+privileges before starting ztunnel. Set `agentiod.injector.proxyInit.rejectNonTCP=true`
+to reject non-DNS UDP without the firewall.
+
+Use REDIRECT without CNI capture. The runtime must keep the [proxy cgroup](../../pkg/proxyinit/README.md#experimental-sidecar-cgroup-root)
+private for the Pod lifetime. Never share it or NET_ADMIN with application containers.
+
 ## Separate policy control plane
 
 Keep the existing `agentiod` Deployment and Service for ztunnel, and optionally add an `agentiod-policy` Deployment and Service for gateway, Porter and EPE:

@@ -785,6 +785,24 @@ func (cfg *IptablesConfigurator) executeCommands(iptVer, ipt6Ver *dep.IptablesVe
 			"reconcile is recommended but no-reconcile flag is set. Unexpected behavior may occur due to preexisting iptables rules",
 		)
 	}
+	// A restarted sidecar shares its network namespace with a running app.
+	// Keep this independent OUTPUT rule across failed restores and retries,
+	// even if the previous cleanup left no Agentio chains to reconcile.
+	var protected []*dep.IptablesVersion
+	guard := []string{"OUTPUT", "-m", "comment", "--comment", "agentio-sidecar-install", "-j", "DROP"}
+	if cfg.cfg.OutboundCgroupsExclude == "path:/" && !cfg.cfg.CleanupOnly {
+		protected = append(protected, iptVer)
+		if cfg.cfg.EnableIPv6 {
+			protected = append(protected, ipt6Ver)
+		}
+		for _, ver := range protected {
+			if _, err := cfg.ext.Run(log.With(), true, constants.IPTables, ver, nil, append([]string{"-C"}, guard...)...); err != nil {
+				if err := cfg.executeIptablesCommands(ver, [][]string{append([]string{"-I"}, guard...)}); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	// Cleanup Step
 	if (residueExists && deltaExists && cfg.cfg.Reconcile) || cfg.cfg.CleanupOnly {
 		// Apply safety guardrails
@@ -831,6 +849,11 @@ func (cfg *IptablesConfigurator) executeCommands(iptVer, ipt6Ver *dep.IptablesVe
 		}
 	}
 
+	for _, ver := range protected {
+		if err := cfg.executeIptablesCommands(ver, [][]string{append([]string{"-D"}, guard...)}); err != nil {
+			return err
+		}
+	}
 	if !deltaExists && cfg.cfg.ForceApply {
 		log.Warn(
 			"The forced apply of iptables changes succeeded despite the presence of conflicting rules or chains. " +

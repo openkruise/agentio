@@ -175,6 +175,8 @@ agentiod:
     ztunnel:
       image: ""
       imageName: ztunnel
+      # Requires a private cgroup v2 namespace per container and native sidecars.
+      privateCgroup: false
       enableFirewallRules: true
       firewallBackend: auto
     proxyInit:

@@ -327,6 +327,26 @@ func TestRejectNonTCP(t *testing.T) {
 	}
 }
 
+func TestCgroupNamespaceRoot(t *testing.T) {
+	cfg := constructTestConfig()
+	cfg.OutboundIPRangesInclude = "*"
+	cfg.OutboundCgroupsExclude = "path:/"
+	mock := builder.NewMockNftables("", "")
+	nft, err := NewNftablesConfigurator(cfg, func(_ knftables.Family, _ string) (builder.NftablesAPI, error) {
+		return mock, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := nft.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(tx.String(), `socket cgroupv2 level 0 "/" counter return`) {
+		t.Fatalf("missing namespace root exemption: %s", tx)
+	}
+}
+
 func TestOutboundCgroupDispatch(t *testing.T) {
 	cfg := constructTestConfig()
 	cfg.EnableIPv6 = true
