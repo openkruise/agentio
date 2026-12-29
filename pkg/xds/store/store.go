@@ -15,6 +15,7 @@
 package store
 
 import (
+	"maps"
 	"sync"
 
 	"istio.io/istio/pkg/util/sets"
@@ -311,6 +312,23 @@ func (s *Store) NotifyKeys(keys []model.ResourceKey) {
 }
 
 func (s *Store) notifyLocked(update Update) {
+	var notified map[uint64]*subscriber
+	if candidates := update.Candidates(model.SandboxType); len(candidates) != 0 && !update.FullFor(model.SandboxType) {
+		// Only owners and named or broad watchers need the Sandbox part of a mixed publication.
+		notified = s.sandboxSubscribersLocked(candidates)
+		s.notifySubscribersLocked(update, notified, nil)
+		if len(update.affectedTypes) == 1 && !update.full {
+			return
+		}
+		update.candidates = maps.Clone(update.candidates)
+		delete(update.candidates, model.SandboxType)
+		update.affectedTypes = update.affectedTypes.Copy()
+		update.affectedTypes.Delete(model.SandboxType)
+	}
+	s.notifySubscribersLocked(update, s.affectedSubscribersLocked(update), notified)
+}
+
+func (s *Store) notifySubscribersLocked(update Update, subscribers, skip map[uint64]*subscriber) {
 	s.nextMailboxID++
 	publicationID := s.nextMailboxID
 	// Readers at the same backlog boundary share the same immutable notice.
@@ -321,7 +339,10 @@ func (s *Store) notifyLocked(update Update) {
 		id     uint64
 	}
 	var mergedByPending map[uint64]notice
-	for _, subscriber := range s.affectedSubscribersLocked(update) {
+	for id, subscriber := range subscribers {
+		if skip[id] != nil {
+			continue
+		}
 		// Capacity-one, type-aware mailbox; the first coalescing boundary.
 		// PushScheduler merges later duplicates.
 		select {

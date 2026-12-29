@@ -257,3 +257,80 @@ func TestPublishedSourceDeletionKeepsOwnerAndNamedDemand(t *testing.T) {
 	}, "named index released")
 	check(false)
 }
+
+func TestMixedSandboxNotifications(t *testing.T) {
+	store := New(newSnapshot(t))
+	subs := map[string]Subscription{}
+	for name, scope := range map[string]model.ClientScope{
+		"a":       {Class: model.ClientDedicatedZTunnel, WorkloadUID: "a"},
+		"b":       {Class: model.ClientDedicatedZTunnel, WorkloadUID: "b"},
+		"pending": {Class: model.ClientDedicatedZTunnel, WorkloadUID: "pending"},
+		"other":   {Class: model.ClientDedicatedZTunnel, WorkloadUID: "other"},
+		"gateway": {Class: model.ClientAgentioEgress},
+		"shared":  {Class: model.ClientSharedZTunnel},
+	} {
+		sub := store.Subscribe(t.Context(), scope)
+		sub.Watch(model.AddressType)
+		sub.Watch(model.SandboxType)
+		subs[name] = sub
+	}
+	subs["pending"].Watch(model.SandboxType, "sandbox")
+	subs["other"].Watch(model.SandboxType, "unrelated")
+
+	check := func(step string, owners ...string) {
+		t.Helper()
+		want := sets.New("pending", "gateway", "shared")
+		want.InsertAll(owners...)
+		for name, sub := range subs {
+			select {
+			case update := <-sub.Updates():
+				if !update.Affects(model.AddressType) {
+					t.Errorf("%s: %s lost Address update", step, name)
+				}
+				if name != "gateway" && name != "shared" {
+					update = update.ForWorkload(name, store.Snapshot())
+				}
+				if got, expected := update.Affects(model.SandboxType), want.Contains(name); got != expected {
+					t.Errorf("%s: %s Sandbox refresh = %t, want %t", step, name, got, expected)
+				}
+			default:
+				t.Errorf("%s: %s missed update", step, name)
+			}
+		}
+	}
+
+	a := sandboxNoticeResource(t, "sandbox", "a", "one")
+	b := sandboxNoticeResource(t, "sandbox", "b", "two")
+	address := newSnapshot(t, "a").List(model.AddressType)[0]
+	keys := []model.ResourceKey{address.Key, a.Key}
+	store.NotifyKeys(keys)
+	check("pending name")
+	if _, err := store.Apply([]model.ResourceChange{
+		{Key: address.Key, New: &address},
+		{Key: a.Key, New: &a},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check("create", "a")
+
+	// Start all mailboxes at the same boundary, then split and merge them again.
+	store.NotifyType(model.AddressType)
+	bound := withReferences(t, address, model.ResourceKey{TypeURL: model.SecurityProfileType, Name: "profile"})
+	if _, err := store.Apply([]model.ResourceChange{{Key: address.Key, New: &bound}}); err != nil {
+		t.Fatal(err)
+	}
+	store.NotifyType(model.AddressType)
+	check("policy binding", "a")
+
+	if _, err := store.Apply([]model.ResourceChange{
+		{Key: address.Key, New: &address},
+		{Key: a.Key, New: &b},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check("move", "a", "b")
+
+	store.NotifyKeys(keys)
+	store.NotifyType(model.SandboxType)
+	check("explicit refresh", "a", "b", "other")
+}
