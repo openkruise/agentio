@@ -51,7 +51,7 @@ func TestGatewayDNSCacheSettings(t *testing.T) {
 			var authorization *configv1.EgressAuthorization
 			if tc.custom {
 				authorization = &configv1.EgressAuthorization{
-					DeniedCidrs: []string{"100.100.100.200/32", "2001:db8::/64"},
+					DeniedCidrs: []string{"192.0.2.1/32", "2001:db8::/64"},
 				}
 			}
 			resources, err := Build(Inputs{

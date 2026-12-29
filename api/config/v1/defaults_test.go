@@ -26,12 +26,17 @@ func TestEgressAuthorization(t *testing.T) {
 		}
 	}
 	config := &EgressAuthorization{DeniedCidrs: []string{
-		"2001:db8::1/64", "192.0.2.9/24", "192.0.2.0/24", "127.0.0.1/8",
+		"2001:db8::1/64", "192.0.2.9/24", "192.0.2.0/24", "127.0.0.1/8", "100.100.100.200/32",
 	}}
 	if err := config.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	want := append(MandatoryEgressDeniedCIDRs(), "192.0.2.0/24", "2001:db8::/64")
+	mandatory := []string{
+		"127.0.0.0/8", "::1/128", "0.0.0.0/8", "::/128", "169.254.0.0/16", "fe80::/10",
+		"100.100.100.200/32", "fd20:ce::254/128", "fd20:ce::252/128", "fd00:ec2::254/128", "fd00:ec2::23/128",
+		"64:ff9b::/104", "64:ff9b::7f00:0/104", "64:ff9b::a9fe:0/112", "64:ff9b::6464:64c8/128",
+	}
+	want := append(mandatory, "192.0.2.0/24", "2001:db8::/64")
 	if got := config.EffectiveDeniedCIDRs(); !slices.Equal(got, want) {
 		t.Fatalf("effective CIDRs = %v, want %v", got, want)
 	}
@@ -42,7 +47,7 @@ func TestEgressAuthorization(t *testing.T) {
 		if err := config.Validate(); err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(config.EffectiveDeniedCIDRs(), MandatoryEgressDeniedCIDRs()) {
+		if !slices.Equal(config.EffectiveDeniedCIDRs(), mandatory) {
 			t.Fatal("empty configuration removed mandatory restrictions")
 		}
 	}

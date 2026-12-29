@@ -54,7 +54,12 @@ func (x *EgressAuthorization) EffectiveDeniedCIDRs() []string {
 func MandatoryEgressDeniedCIDRs() []string {
 	return []string{
 		"127.0.0.0/8", "::1/128", // Loopback.
-		"0.0.0.0/32", "::/128", // Unspecified.
+		"0.0.0.0/8", "::/128", // IPv4 "this network" and IPv6 unspecified.
 		"169.254.0.0/16", "fe80::/10", // Link-local.
+		"100.100.100.200/32",                   // Alibaba Cloud ECS metadata.
+		"fd20:ce::254/128", "fd20:ce::252/128", // GCE and GKE metadata.
+		"fd00:ec2::254/128", "fd00:ec2::23/128", // EC2 metadata and EKS Pod Identity.
+		// Well-known NAT64 forms of the IPv4 ranges above (RFC 6052).
+		"64:ff9b::/104", "64:ff9b::7f00:0/104", "64:ff9b::a9fe:0/112", "64:ff9b::6464:64c8/128",
 	}
 }
