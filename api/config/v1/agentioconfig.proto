@@ -182,6 +182,10 @@ message EgressGateway {
   // Reject application CONNECT requests with HTTP 403 on cleartext HTTP and
   // terminated HTTPS. Defaults to false. Does not affect HBONE or opaque TCP.
   bool disable_client_connect = 17;
+
+  // Allow hostname:port on the native gateway's outer HBONE CONNECT.
+  // Porter resolves absolute names to IPv4. Defaults to IP literals only.
+  bool enable_hostname_connect = 18;
 }
 
 // Configures the gateway's upstream CA union, independently of client trust.
