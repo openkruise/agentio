@@ -424,6 +424,7 @@ func TestNativeTrafficPolicyOnlyResolvesDirectionalPeers(t *testing.T) {
 					inputs,
 					ingress,
 					&workloadPeerCache{},
+					make(servicePeerCache),
 				)
 				if err != nil {
 					t.Fatal(err)

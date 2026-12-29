@@ -5,6 +5,7 @@ Use these reports to compare your workload with a measured deployment. Check the
 | Report | Question | Test scope |
 | --- | --- | --- |
 | [Sandbox scale and policy delivery](control-plane-scale.md) | How quickly do policy updates reach clients during creation, global changes, and connection expiry? | 150,000–200,000 ADS streams on ACK and a separate 300,000-stream optimization experiment |
+| [Reusing Service peers in TrafficPolicy rules](service-peer-reuse.md) | Can two rules see different endpoints for the same Service, and how much does reuse save? | 1,800 policies, 200 endpoints, 12 Delta ADS streams and a compilation microbenchmark |
 | [Switching SecurityProfiles with Pod labels](securityprofile-label-switching-100k.md) | How soon do both EPE replicas enforce the new policy after a label change? | 100,000 simulated Sandboxes, 100,000 ADS streams, 5,000 background requests/s |
 | [Gateway throughput and policy processing](gateway-performance.md) | How do connection reuse, rule count, and external processing affect latency and CPU? | HTTP load, cold HTTPS, 1–512 rules per Sandbox, and extension comparisons |
 | [Rollouts and sustained load](rollouts-and-stability.md) | When do requests and ADS streams recover during restarts and upgrades? | 50,000–200,000 ADS streams and a 12-hour mixed workload |
