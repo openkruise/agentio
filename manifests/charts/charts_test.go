@@ -28,6 +28,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"sigs.k8s.io/yaml"
 
 	"github.com/openkruise/agentio/pkg/gatewayagent"
@@ -463,6 +464,56 @@ func TestStaticEgressGateway(t *testing.T) {
 	)
 	if strings.Contains(manifest, "networking.agents.kruise.io/sandbox-egress") {
 		t.Fatal("static gateway still emits the obsolete sandbox-egress label")
+	}
+}
+
+func TestGatewayNetworkPolicy(t *testing.T) {
+	const example = "examples/gateway-egress-values.yaml"
+	for _, args := range [][]string{
+		{"--set", "egressGateway.enabled=true"},
+		{"-f", example, "--set", "egressGateway.enabled=false,agentiod.gatewayDeployer.enabled=true"},
+	} {
+		if got := objectNamesByKind(t, renderAgentio(t, args...), "NetworkPolicy"); len(got) != 0 {
+			t.Fatalf("unexpected policies for %v: %v", args, got)
+		}
+	}
+	requireRenderError(t, "egressGateway.networkPolicy.egress.additionalRules", "--set",
+		"egressGateway.enabled=true,egressGateway.networkPolicy.egress.enabled=true")
+
+	render := func(args ...string) networkingv1.NetworkPolicySpec {
+		t.Helper()
+		manifest := renderAgentio(t, append(args, "--show-only", "templates/gateway/networkpolicy.yaml")...)
+		var policy networkingv1.NetworkPolicy
+		if err := yaml.UnmarshalStrict([]byte(manifest), &policy); err != nil {
+			t.Fatal(err)
+		}
+		return policy.Spec
+	}
+	ingress := render("--set", "egressGateway.enabled=true,egressGateway.networkPolicy.enabled=true")
+	if !reflect.DeepEqual(ingress.PolicyTypes, []networkingv1.PolicyType{"Ingress"}) || len(ingress.Ingress) != 1 || len(ingress.Egress) != 0 {
+		t.Fatalf("unexpected ingress-only policy: %+v", ingress)
+	}
+
+	egress := render("-f", example, "--set", "egressGateway.fullnameOverride=edge")
+	if egress.PodSelector.MatchLabels["gateway.networking.k8s.io/gateway-name"] != "edge" ||
+		!reflect.DeepEqual(egress.PolicyTypes, []networkingv1.PolicyType{"Egress"}) || len(egress.Ingress) != 0 || len(egress.Egress) != 3 {
+		t.Fatalf("unexpected egress-only policy: %+v", egress)
+	}
+	control, dns, web := egress.Egress[0], egress.Egress[1], egress.Egress[2]
+	if control.To[0].PodSelector.MatchLabels["app.kubernetes.io/name"] != "agentiod" || control.Ports[0].Port.IntVal != 15012 ||
+		dns.To[0].NamespaceSelector == nil || dns.To[0].PodSelector == nil || len(dns.Ports) != 2 ||
+		web.To[0].IPBlock.CIDR != "0.0.0.0/0" || len(web.To[0].IPBlock.Except) == 0 {
+		t.Fatalf("missing dependency or example rules: %+v", egress.Egress)
+	}
+
+	both := render("-f", example, "--set", "egressGateway.networkPolicy.enabled=true,agentiod.policyPool.enabled=true",
+		"--set", "agentiod.fullnameOverride=control,epe.mode=managed,epe.nameOverride=processor,epe.service.grpcPort=9102")
+	if !reflect.DeepEqual(both.PolicyTypes, []networkingv1.PolicyType{"Ingress", "Egress"}) ||
+		!reflect.DeepEqual(both.Ingress, ingress.Ingress) || len(both.Egress) != 4 ||
+		both.Egress[0].To[0].PodSelector.MatchLabels["app.kubernetes.io/name"] != "control-policy" ||
+		both.Egress[1].To[0].PodSelector.MatchLabels["app.kubernetes.io/name"] != "processor" ||
+		both.Egress[1].Ports[0].Port.IntVal != 9102 {
+		t.Fatalf("unexpected combined policy: %+v", both)
 	}
 }
 

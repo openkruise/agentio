@@ -257,6 +257,7 @@ controller. Disabling it does not delete user Gateways or their workloads.
 
 ## See also
 
+- [Restrict egress from an Envoy gateway](restrict-gateway-egress.md)
 - [Getting started](../getting-started.md)
 - [Configure a TrafficPolicy](configure-traffic-policy.md)
 - [Agentio configuration reference](../reference/agentio-configuration.md)
