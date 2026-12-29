@@ -147,6 +147,9 @@ func adaptIntegrationNamespace(target string, agentio *yamlv3.Node, controller b
 	}
 	setIntegrationSandboxEnabled(agentio)
 	if controller {
+		if firewall := yamlMappingValue(yamlMappingValue(agentio, "trafficProxy"), "enableFirewallRules"); firewall != nil {
+			firewall.Value = "false"
+		}
 		return nil
 	}
 	setIntegrationGatewayModes(agentio)

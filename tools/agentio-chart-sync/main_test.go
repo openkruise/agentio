@@ -624,7 +624,9 @@ func TestPreparedSandboxControllerBundleCreatesConsumableTrafficProxyConfig(t *t
 		t.Fatalf("export retained the legacy sandbox injection template name: %v", err)
 	}
 
-	configMap := renderSandboxInjectionConfig(t, target)
+	configMap := sandboxInjectionConfig(t, renderChart(t, target, map[string]any{
+		"agentio": map[string]any{"trafficProxy": map[string]any{"enableFirewallRules": true}},
+	}))
 	if configMap.Name != "sandbox-injection-config" || configMap.Namespace != "sandbox-system" {
 		t.Fatalf("rendered ConfigMap = %s/%s, want sandbox-system/sandbox-injection-config", configMap.Namespace, configMap.Name)
 	}
@@ -930,7 +932,11 @@ func renderAgentioNamespace(t *testing.T, target string, userValues map[string]a
 
 func renderSandboxInjectionConfig(t *testing.T, target string) corev1.ConfigMap {
 	t.Helper()
-	rendered := renderChart(t, target, nil)
+	return sandboxInjectionConfig(t, renderChart(t, target, nil))
+}
+
+func sandboxInjectionConfig(t *testing.T, rendered map[string]string) corev1.ConfigMap {
+	t.Helper()
 	for name, content := range rendered {
 		if !strings.Contains(content, "name: sandbox-injection-config") {
 			continue

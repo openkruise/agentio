@@ -45,7 +45,8 @@ func TestApplyReleasedBundlePreservesChartImageRegistry(t *testing.T) {
 			t,
 			bundle,
 			path,
-			strings.NewReplacer("sandbox-system", "agentio-system", "egressGateway:\n    enabled: true", "egressGateway:\n    enabled: false", "mode: managed", "mode: disabled",
+			strings.NewReplacer("enableFirewallRules: false", "enableFirewallRules: true",
+				"sandbox-system", "agentio-system", "egressGateway:\n    enabled: true", "egressGateway:\n    enabled: false", "mode: managed", "mode: disabled",
 				"sandbox:\n    enabled: true", "sandbox:\n    enabled: false", "profile=ambient.\n    enabled: true", "profile=ambient.\n    enabled: false").
 				Replace(readTestFile(t, bundle, path)),
 		)
@@ -85,6 +86,9 @@ func TestApplyReleasedBundlePreservesChartImageRegistry(t *testing.T) {
 		}
 	}
 	config := renderSandboxInjectionConfig(t, controller)
+	if !strings.Contains(readTestFile(t, controller, "values.yaml"), "enableFirewallRules: false") {
+		t.Fatal("controller retained the old firewall default")
+	}
 	if !strings.Contains(config.Data["traffic-proxy"], "agentiod.sandbox-system.svc.cluster.local:15012") {
 		t.Fatal("controller does not target the default control-plane namespace")
 	}
