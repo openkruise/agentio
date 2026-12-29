@@ -48,7 +48,8 @@ type RuleConfig[C any] struct {
 // Unit is one bound policy rule, with its immutable evaluation scope and configs.
 type Unit struct {
 	// CheckRequest is an ordered request-only authorization checkpoint between rule groups.
-	// The engine supplies the effective routing headers and upstream target.
+	// The engine supplies effective routing fields and the upstream target.
+	// Request.Headers remains the original matching input.
 	CheckRequest func(context.Context, *Stream) (Action, error)
 
 	ID    UnitID

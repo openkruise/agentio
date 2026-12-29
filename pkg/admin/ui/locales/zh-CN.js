@@ -135,7 +135,7 @@ export default {
   explainNoProfiles: '本次发布中没有可供 EPE 评估的 SecurityProfile。下方可以查看路由和网络策略。',
   explainBlocked: '按所填请求，规则 {rule} 预计返回 HTTP {status}。',
   explainBypass: '规则 {rule} 会跳过余下的策略处理。',
-  explainRuntime: '运行时动作或目标地址检查会影响后续步骤是否执行。',
+  explainRuntime: '实际结果由运行时动作或目标地址检查决定。标为“已跳过”的步骤不会执行。',
   explainDestination: 'HTTP 规则执行至目标地址授权环节。',
   traceIncomplete: '请先检查发布状态，再判断 HTTP 请求结果。',
   traceInputsChanged: '请求输入已修改，重新试算即可更新结果。',

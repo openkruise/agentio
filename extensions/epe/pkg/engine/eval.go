@@ -538,8 +538,7 @@ func (e *Engine) walkRequest(ctx context.Context, st *filter.Stream, units []Uni
 				return walk, err
 			}
 			if walk.halted() {
-				walk.authorizationPin = act.Kind() == filter.KindBypass &&
-					(reduced.route == nil || reduced.route.Upstream == nil)
+				walk.authorizationPin = act.Kind() == filter.KindBypass && !reduced.route.HasTarget()
 				return walk, nil
 			}
 		}
@@ -590,8 +589,9 @@ func (w *requestWalk) streamView() (*filter.Stream, error) {
 	w.viewed = len(w.pending)
 	if w.view == nil || route != w.route {
 		w.view = w.st
-		if route != nil && route.Upstream != nil {
+		if route.HasTarget() {
 			view := *w.st
+			view.Route = route.Selection
 			view.Upstream = route.Upstream
 			w.view = &view
 		}
@@ -669,7 +669,8 @@ func (e *Engine) EvalRequestBody(
 	walk := requestWalk{actionWalk: newActionWalk(st), scope: prior.ResponseScope}
 	walk.pending = append([]filter.Mutation(nil), prior.pending...)
 	view := *st
-	if prior.Route != nil && prior.Route.Upstream != nil {
+	if prior.Route.HasTarget() {
+		view.Route = prior.Route.Selection
 		view.Upstream = prior.Route.Upstream
 	}
 	var err error
@@ -928,7 +929,7 @@ func validateAction(reg filter.Registration, phase filter.Phase, act filter.Acti
 			return fmt.Errorf("filter %q returned invalid route mutation: %w", reg.Name, err)
 		}
 		// Target selection belongs to request headers, before forwarding.
-		if m.Route != nil && (m.Route.Upstream != nil || m.Route.Proxy != nil) && phase != filter.PhaseRequestHeaders {
+		if m.Route != nil && (m.Route.HasTarget() || m.Route.Proxy != nil) && phase != filter.PhaseRequestHeaders {
 			return fmt.Errorf("filter %q returned an upstream target outside request headers", reg.Name)
 		}
 		if phase == filter.PhaseRequestBody && m.Route != nil && m.Route.ClearCache {

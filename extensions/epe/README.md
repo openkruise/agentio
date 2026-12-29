@@ -8,7 +8,7 @@ The `tokenTransformation` action can fetch short-lived credentials from an exter
 
 EPE resolves HTTP targets, evaluates ordered SecurityProfile HTTP/TCP rules, and selects a numeric upstream. EPE reads extension providers from AgentioConfig. The native gateway enforces `AgentioConfig.egressAuthorization` after EPE. EPE always connects to WDS for Workload SecurityProfile bindings; TrafficPolicy enforcement remains independent on the sandbox side. Its reusable Delta ADS client lives in [`pkg/xdsclient`](../../pkg/xdsclient). See [destination selection and gateway restrictions](../../docs/reference/epe-configuration.md#destination-selection-and-gateway-restrictions).
 
-`egressauthz.Aggregate` resolves targets for ordered SecurityProfile TCP rule checkpoints and final selection. Hostname lookup is IPv4-only; literal IPv4/IPv6 and explicit targets skip DNS. The request-bound authorizer filters candidates, and an empty subset or error stops forwarding. Selection is random within the surviving address family. Matching original and explicit targets remain fixed, so denial never falls back to another endpoint. Global CIDR checks run afterward in the gateway.
+`egressauthz.Aggregate` resolves targets for ordered SecurityProfile TCP checkpoints and final authorization. Hostname lookup is IPv4-only. IPv4 and IPv6 literals and pinned addresses skip DNS. The request-bound authorizer filters candidates, and an empty subset or error stops forwarding. Selection is random within the surviving address family. Denial of a fixed target ends the request. Global CIDR checks run afterward in the gateway.
 
 Native xDS watches start empty. Every identified request resolves its Workload through WDS and reads its ordered SecurityProfile references and metadata. `--security-profile-source=kubernetes` (default) loads profile bodies and Sandbox rules through the existing informers. With `--security-profile-source=xds`, EPE demands referenced profiles through Delta ADS; Sandbox inline profiles arrive atomically with their host binding in a Sandbox resource. The `agentio.security.SecurityProfile` envelope carries source `name`, `namespace`, `uid`, and `policy_json`; the subscription name is carried by the outer xDS resource. EPE takes the inline profile’s Sandbox identity from the enclosing `Sandbox.uid`. Sandbox lookup uses an explicit request Sandbox UID, or the Workload namespace/name when absent; it does not select an arbitrary Sandbox hosted by the Workload. The HTTP JSON contains only `rules`, `audit`, and unchanged `inputs`; typed SNI and TCP policies accompany the HTTP JSON in the same SecurityProfile. EPE consumes the HTTP and TCP views and follows control-plane binding order without local selector matching. `/debug/profiles` is omitted in xDS mode. EPE validates and compiles candidates before acknowledging them. Accepted candidates feed the same KRT dependency collection as informer profiles. Separate stores consume its output: informer mode retains local selection and deletion grace; xDS mode retains demand leases and waits for admitted revisions without a selector index. ConfigMap inputs are resolved on collection updates and shared read-only by requests. Cache eviction removes the source and its derived profile. Missing references fail closed; an explicit empty list selects no administrator profiles. Porter supplies the canonical Workload UID, name and namespace without labels.
 
@@ -69,6 +69,110 @@ Token remaining lifetime alone is not permission to cache.
 
 The filter accepts its own `Config` payload and has no dependency on the SecurityProfile API. The adapter projects `tokenTransformation.type: OAuth2` into this payload; the production chain uses the default credential service connection. [Configure OAuth credential isolation](../../docs/tasks/broker-oauth-credentials.md) shows the public operation branches and a lark-cli policy. The existing Identity device-service client supports device authorization, device-code polling, and refresh-token/resource reads; other grants receive `unsupported_grant_type` without calling a device RPC. The protocol layer can recognize other grants, but their execution requires a credential-service implementation that supports them.
 
+## Rule termination and forwarding
+
+The internal `route` and `rewrite` filters return `Continue` on success.
+This lets the same rule select a destination, inject credentials and rewrite
+the request in that order. Today, `proxy` and `bypass` end the rule walk
+while preserving pending mutations and request body checks.
+
+The [proposed SecurityProfile mapping](../../docs/reference/security-profile.md#proposed-route-and-rewrite-behavior)
+would make either action terminal at the **rule boundary** by projecting a
+trailing `bypass`. Returning `Bypass` directly from `route` would skip credential
+handling and `rewrite` in the same rule. The proposal would reject `route`
+and `rewrite` in Sandbox annotations, as Agentio already does for `proxy`.
+
+## Internal route filter
+
+Supply `route` and `rewrite` independently or together in `filter.Project`.
+Neither has a SecurityProfile mapping yet. `route` runs before credential
+handling and selects the connection destination. It leaves the HTTP authority,
+TLS identity, path and scheme unchanged.
+
+For a single MCP gateway, the `route` payload can specify one endpoint.
+
+```json
+{"destinations":[{"host":"mcp.internal","port":8443}]}
+```
+
+For a model gateway, use both filters to distribute requests across two
+backends that share one TLS identity. The keys below are filter names.
+
+```json
+{
+  "route": {
+    "destinations": [
+      {"host":"a.internal","port":8443,"weight":80},
+      {"host":"b.internal","port":9443,"weight":20}
+    ]
+  },
+  "rewrite": {
+    "authority":"llm.example.com",
+    "path":{"prefix":{"match":"/","replacement":"/openai/"}}
+  }
+}
+```
+
+Each destination requires an exact DNS name or IP literal in `host` and a
+`port` from 1 to 65535. Relative integer weights default to 1. A zero weight
+disables a destination. At least one weight must be positive. EPE picks a
+destination once per matched action at request headers. Later filters can
+read [`Stream.Route.Destination` and `Stream.Route.Weight`](../../docs/design/epe-request-context-internals.md#target-forwarding).
+For a DNS name, destination authorization considers
+the selected host's IPv4 addresses and pins an allowed IP and port before
+body inspection. A denial or resolution failure never switches backends.
+
+A direct route takes precedence over the gateway's original endpoint and
+any authority rewrite for the connection address. Multiple matching routes
+must agree on the destination. A direct route conflicts with a forward
+`proxy` selection. CONNECT requests receive 403.
+
+## Internal request rewrite filter
+
+The `rewrite` filter runs after credential handling and before proxy selection.
+
+For an MCP service with a fixed gateway route, replace the entire path.
+
+```json
+{"authority":"mcp.example.com","path":{"value":"/services/github/mcp"}}
+```
+
+For a model gateway, keep the API version and endpoint in the path.
+This maps `/v1/responses` to `/openai/v1/responses`.
+
+```json
+{"authority":"llm.example.com:8443","path":{"prefix":{"match":"/","replacement":"/openai/"}}}
+```
+
+To reorder path segments, use a regular expression. This maps
+`/tenants/acme/mcp/github` to `/services/github/tenants/acme/mcp`.
+
+```json
+{
+  "authority": "mcp.example.com",
+  "path": {
+    "regex": {
+      "pattern": "/tenants/(?P<tenant>[^/]+)/mcp/(?P<service>[^/]+)",
+      "replacement": "/services/${service}/tenants/${tenant}/mcp"
+    }
+  }
+}
+```
+
+EPE compiles the pattern and checks capture references when loading the
+configuration. The pattern must match the entire original path, even without
+anchors. The replacement uses Go regexp syntax (`$1`, `$name`, `${name}`
+and `$$` for a literal dollar). Use `${1}` before a literal suffix.
+
+Set `authority`, `path`, or both. The native gateway uses the DNS name in
+`authority` for upstream TLS identity. A host or port change discards the
+endpoint selected for the original destination and preserves an explicit
+`route` destination. Set exactly one of
+`path.value`, `path.prefix` or `path.regex` when rewriting the path.
+Each operation preserves the raw query. A case-sensitive prefix mismatch,
+a regex mismatch, an invalid expanded path or a CONNECT request returns
+403 without applying either change.
+
 ## Code layout
 
 ```text
@@ -89,7 +193,7 @@ extensions/epe/
 │   │   └── attributes/      # Envoy attribute and filter-state extraction.
 │   ├── filters/             # Concrete filters implementing the contract:
 │   │   │                    # block, bypass, headermutation, mcpacl,
-│   │   │                    # tokentransform, oauth2.
+│   │   │                    # route, tokentransform, oauth2, rewrite, proxy.
 │   │   └── tokentransform/
 │   │       └── signers/     # Per-provider request re-signing; aliyun implements the
 │   │                        # published ACS V3/ROA/RPC and OSS V4 signing specs.

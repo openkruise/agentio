@@ -41,22 +41,23 @@ func preferenceHarness(
 	buffered bool,
 ) *enginetest.Harness {
 	t.Helper()
-	definitions := []filter.Definition{
-		filter.Define(route.Descriptor(), func(json.RawMessage) (route.Config, error) { return route.Config{}, nil }),
+	regs, err := filter.Build(route.Definition(), enginetest.BodyGate())
+	if err != nil {
+		t.Fatal(err)
 	}
 	address := netip.MustParseAddrPort(target)
-	units := []engine.Unit{{Cfgs: []any{route.Config{Upstream: &filter.UpstreamTarget{Address: &address}}, nil}}}
-	definitions = append(definitions, enginetest.BodyGate())
+	raw := fmt.Sprintf(`{"destinations":[{"host":%q,"port":%d}]}`, address.Addr().String(), address.Port())
+	cfgs, errs := filter.Project(regs, map[string]json.RawMessage{route.FilterName: json.RawMessage(raw)})
+	if errs[0] != nil {
+		t.Fatal(errs[0])
+	}
+	units := []engine.Unit{{Cfgs: cfgs}}
 	next := engine.Unit{Cfgs: []any{nil, nil}}
 	if buffered {
 		// A false config enables the gate without denying the body.
 		next.Cfgs[1] = false
 	}
 	units = append(units, next)
-	regs, err := filter.Build(definitions...)
-	if err != nil {
-		t.Fatal(err)
-	}
 	return enginetest.New(t, enginetest.Options{
 		Registrations:    regs,
 		AuthorizeRequest: egressauthz.NewAggregate(client).Authorize,

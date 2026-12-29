@@ -94,7 +94,7 @@ func pendingBodyState(t *testing.T, regs []filter.Registration, auditLogger *cap
 		t.Fatal("test setup: engine did not register a body need")
 	}
 	state.requestBodyContinuation = er
-	state.upstreamMutation = !er.AuthorizationPin && er.Route != nil && er.Route.Upstream != nil
+	state.upstreamMutation = !er.AuthorizationPin && er.Route.HasTarget()
 	return s, state
 }
 

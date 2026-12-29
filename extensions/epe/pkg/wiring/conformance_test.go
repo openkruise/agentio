@@ -37,6 +37,8 @@ import (
 // statement of "this is the smallest thing my Parse accepts"; a missing
 // entry fails the suite by name.
 var minimalPayloads = map[string]string{
+	"route":          `{"destinations":[{"host":"backend.example","port":443}]}`,
+	"rewrite":        `{"authority":"gateway.example.com"}`,
 	"proxy":          `{"url":"http://proxy.example:80"}`,
 	"httpcallout":    `{"provider":"scanner","request":{}}`,
 	"bypass":         `{}`,

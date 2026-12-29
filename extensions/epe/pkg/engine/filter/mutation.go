@@ -83,10 +83,11 @@ func RemoveHeader(name string) Mutation {
 // SetPath rewrites :path. The caller explicitly chooses whether Envoy should
 // re-evaluate the route; changing the path alone does not clear its cache.
 func SetPath(path string, clearCache bool) Mutation {
-	return Mutation{
-		HeaderOps: []HeaderOp{{Kind: HeaderSet, Name: ":path", Value: path}},
-		Route:     &RouteMutation{ClearCache: clearCache},
+	m := SetHeader(":path", path)
+	if clearCache {
+		m.Route = &RouteMutation{ClearCache: true}
 	}
+	return m
 }
 
 // Reply is a blocking local response, translated to an ext_proc

@@ -32,6 +32,7 @@ import (
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/block"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/bypass"
 	"github.com/openkruise/agentio/extensions/epe/pkg/filters/headermutation"
+	"github.com/openkruise/agentio/extensions/epe/pkg/filters/proxy"
 	"github.com/openkruise/agentio/extensions/epe/pkg/httpreq"
 	"github.com/openkruise/agentio/extensions/epe/pkg/policy/securityprofile"
 	"github.com/openkruise/agentio/extensions/epe/pkg/wiring"
@@ -176,6 +177,8 @@ func (p *inspection) simulate(req httpreq.HTTPRequest, sandboxUID string) httpTr
 	if trace.Outcome != "destinationAuthorization" {
 		return trace
 	}
+	// A runtime action can leave the result unknown but still end the chain.
+	terminal := false
 	for i, profile := range p.profiles {
 		if scope := p.report.Policies[i].SandboxUID; profile == nil || (scope != "" && scope != sandboxUID) {
 			continue
@@ -187,23 +190,26 @@ func (p *inspection) simulate(req httpreq.HTTPRequest, sandboxUID string) httpTr
 				step.Match = &match
 			}
 			switch {
-			case trace.Outcome == "blocked" || trace.Outcome == "bypass":
+			case terminal:
 				step.Outcome = "skipped"
-			case match < 0:
-			case trace.Outcome == "runtime":
-				step.Outcome = "conditional"
-			default:
-				trace.projectRule(&step, profile.Projections[j], p.filters, rule)
+			case match >= 0:
+				var status int
+				terminal, status = step.projectRule(profile.Projections[j], p.filters, rule)
+				if trace.Outcome == "runtime" {
+					step.Outcome = "conditional"
+				} else if step.Outcome != "matched" {
+					trace.Outcome, trace.Status = step.Outcome, status
+				}
 			}
 			trace.Steps = append(trace.Steps, step)
 		}
 		if profile.TCPRuleCount() > 0 {
 			// EPE interleaves destination checkpoints with profile actions.
 			step := traceStep{Policy: i, Rule: "tcpRules", Outcome: "runtime"}
-			switch trace.Outcome {
-			case "blocked", "bypass":
+			switch {
+			case terminal:
 				step.Outcome = "skipped"
-			case "runtime":
+			case trace.Outcome == "runtime":
 				step.Outcome = "conditional"
 			default:
 				trace.Outcome = "runtime"
@@ -214,42 +220,44 @@ func (p *inspection) simulate(req httpreq.HTTPRequest, sandboxUID string) httpTr
 	return trace
 }
 
-func (t *httpTrace) projectRule(
-	step *traceStep,
+func (step *traceStep) projectRule(
 	projection securityprofile.RuleProjection,
 	regs []filter.Registration,
 	rule securityprofile.Rule,
-) {
+) (terminal bool, status int) {
 	step.Outcome = "matched"
 	for j, cfg := range projection.Cfgs {
 		if cfg == nil {
 			continue
 		}
 		name := regs[j].Name
-		step.Actions = append(step.Actions, name)
+		// An internal bypass ends the chain. Only show an explicitly configured bypass.
+		if name != bypass.FilterName || rule.Actions.Bypass {
+			step.Actions = append(step.Actions, name)
+		}
 		switch name {
 		case bypass.FilterName:
-			step.Outcome = "bypass"
+			if step.Outcome == "matched" {
+				step.Outcome = "bypass"
+			}
+			return true, 0
 		case block.FilterName:
 			step.Outcome = "blocked"
-			t.Status = cfg.(block.Config).ReplyStatus()
+			return true, cfg.(block.Config).ReplyStatus()
+		case proxy.FilterName:
+			step.Outcome = "runtime"
+			return true, 0
 		case headermutation.FilterName:
-			dynamic := false
 			for _, h := range rule.Actions.HeaderManipulation.Set {
 				if strings.Contains(h.Value, "{{") || strings.Contains(h.Value, "<no value>") ||
 					!httpguts.ValidHeaderFieldValue(h.Value) {
-					dynamic = true
+					step.Outcome = "runtime"
 					break
 				}
 			}
-			if !dynamic {
-				continue
-			}
-			step.Outcome = "runtime"
 		default:
 			step.Outcome = "runtime"
 		}
-		t.Outcome = step.Outcome
-		return
 	}
+	return false, 0
 }

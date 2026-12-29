@@ -260,8 +260,17 @@ func TestRequestStreamViewReuse(t *testing.T) {
 			if routed {
 				walk.pending = []filter.Mutation{routeMutation("192.0.2.1:443", false)}
 			}
-			if _, err := walk.streamView(); err != nil {
+			before, err := walk.streamView()
+			if err != nil {
 				t.Fatal(err)
+			}
+			walk.pending = append(walk.pending, filter.SetPath("/after", false))
+			after, err := walk.streamView()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if before != after {
+				t.Fatal("path-only rewrite rebuilt the request view")
 			}
 			allocations := testing.AllocsPerRun(100, func() {
 				view, err := walk.streamView()
@@ -352,5 +361,22 @@ func TestRequestStreamViewPreservesGatewayTarget(t *testing.T) {
 	}
 	if st.Upstream.Address.String() != "192.0.2.1:8443" {
 		t.Fatal("mutated gateway target")
+	}
+}
+
+func TestRouteSelectionAndCheckpointPin(t *testing.T) {
+	d := filter.RouteDestination{Host: "gateway.internal", Port: 8443}
+	selection := &filter.RouteSelection{Destination: d, Weight: 20}
+	first := filter.Mutation{Route: &filter.RouteMutation{Selection: selection}}
+	again := filter.Mutation{Route: &filter.RouteMutation{Selection: &filter.RouteSelection{Destination: d, Weight: 1}}}
+	pin := routeMutation("192.0.2.10:8443", false)
+	r, err := foldRoute([]filter.Mutation{first, again, pin})
+	if err != nil || r.Selection == selection || *r.Selection != *selection ||
+		*r.Upstream.Address != *pin.Route.Upstream.Address {
+		t.Fatalf("route lost destination or checkpoint pin: %v, %v", r, err)
+	}
+	proxy := filter.Mutation{Route: &filter.RouteMutation{Proxy: &filter.ProxySelection{}}}
+	if _, err := foldRoute([]filter.Mutation{first, proxy}); err == nil {
+		t.Fatal("a direct route and a forward proxy cannot both choose the connection")
 	}
 }
