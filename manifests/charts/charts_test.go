@@ -138,6 +138,47 @@ func requireNotContains(t *testing.T, manifest string, values ...string) {
 	}
 }
 
+func TestConfigSourcesOnlyWhenConfigured(t *testing.T) {
+	const template = "templates/agentiod/configmaps.yaml"
+	requireNotContains(t, renderAgentio(t, "--show-only", template), "manifests.agents.kruise.io/kube-source")
+	configured := renderAgentio(t, "--show-only", template, "--set-string", "agentiod.config.sources=kind: Telemetry")
+	requireContains(t, configured, "manifests.agents.kruise.io/kube-source", "kind: Telemetry")
+}
+
+func TestDeploymentEnvOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		template  string
+		component string
+		key       string
+		value     string
+	}{
+		{"agentiod", "agentiod", "AGENTIO_LOG_LEVEL", "debug"},
+		{"gateway", "egressGateway", "CLUSTER_ID", "custom"},
+		{"epe", "epe", "POD_NAME", "override"},
+	} {
+		t.Run(tc.component, func(t *testing.T) {
+			prefix := tc.component + ".env."
+			manifest := renderAgentio(t, "--show-only", "templates/"+tc.template+"/deployment.yaml",
+				"--set", "egressGateway.enabled=true,epe.mode=managed",
+				"--set-string", prefix+tc.key+"="+tc.value+","+prefix+"EXTRA=$("+tc.key+")")
+			var deployment appsv1.Deployment
+			if err := yaml.Unmarshal([]byte(manifest), &deployment); err != nil {
+				t.Fatal(err)
+			}
+			var got []corev1.EnvVar
+			for _, env := range deployment.Spec.Template.Spec.Containers[0].Env {
+				if env.Name == tc.key || env.Name == "EXTRA" {
+					got = append(got, env)
+				}
+			}
+			want := []corev1.EnvVar{{Name: tc.key, Value: tc.value}, {Name: "EXTRA", Value: "$(" + tc.key + ")"}}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("environment overrides = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestGatewayAPIDiscovery(t *testing.T) {
 	const watch = `resources: ["gateways", "gatewayclasses"]`
 	const enabled = "name: AGENTIO_ENABLE_GATEWAY_API\n              value: \"true\""

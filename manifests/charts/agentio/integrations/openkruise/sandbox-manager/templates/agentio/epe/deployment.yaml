@@ -81,46 +81,24 @@ spec:
             - -metrics-port={{ .Values.agentio.epe.service.metricsPort }}
             - -audit-webhook-insecure-skip-verify={{ .Values.agentio.epe.auditWebhook.insecureSkipVerify }}
           env:
-            - name: AGENTIO_CONFIGMAP_NAME
-              value: {{ .Values.agentio.agentiod.config.name | quote }}
-            - name: AGENTIO_PRIMARY_CONFIGMAP_NAME
-              value: {{ .Values.agentio.agentiod.config.primaryName | quote }}
-            - name: AGENTIO_ENABLE_SNI_TRAFFIC_POLICY
-              value: {{ .Values.agentio.agentiod.enableSNITrafficPolicy | quote }}
-            - name: AGENTIO_SANDBOX_MODE
-              value: {{ .Values.agentio.sandbox.enabled | quote }}
-            - name: POD_NAMESPACE
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.namespace
-            - name: POD_NAME
-              valueFrom: {fieldRef: {fieldPath: metadata.name}}
-            - name: POD_UID
-              valueFrom: {fieldRef: {fieldPath: metadata.uid}}
-            - name: POD_IP
-              valueFrom: {fieldRef: {fieldPath: status.podIP}}
-            - name: IDENTITY_PROVIDER_URL
-              value: {{ .Values.agentio.epe.credentialProvider.url | quote }}
-            - name: TOKEN_CACHE_TTL
-              value: {{ .Values.agentio.epe.tokenCacheTTL | quote }}
-            - name: TOKEN_CACHE_MAX_SIZE
-              value: {{ .Values.agentio.epe.tokenCacheMaxSize | quote }}
-            - name: CREDENTIAL_PROVIDER_MTLS_SOURCE
-              value: {{ $source | quote }}
-            {{- if eq $source "secret" }}
-            - name: CREDENTIAL_PROVIDER_SECRET_NAMESPACE
-              value: {{ .Values.agentio.epe.credentialProvider.mtls.secret.namespace | quote }}
-            - name: CREDENTIAL_PROVIDER_SECRET_NAME
-              value: {{ .Values.agentio.epe.credentialProvider.mtls.secret.name | quote }}
-            {{- end }}
-            {{- if .Values.agentio.epe.credentialProvider.mtls.insecureSkipVerify }}
-            - name: CREDENTIAL_PROVIDER_INSECURE_SKIP_VERIFY
-              value: "true"
-            {{- end }}
-            {{- range $name, $value := .Values.agentio.epe.env }}
-            - name: {{ $name }}
-              value: {{ $value | quote }}
-            {{- end }}
+            {{- $defaults := list
+              (list "AGENTIO_CONFIGMAP_NAME" .Values.agentio.agentiod.config.name)
+              (list "AGENTIO_PRIMARY_CONFIGMAP_NAME" .Values.agentio.agentiod.config.primaryName)
+              (list "AGENTIO_ENABLE_SNI_TRAFFIC_POLICY" .Values.agentio.agentiod.enableSNITrafficPolicy)
+              (list "AGENTIO_SANDBOX_MODE" .Values.agentio.sandbox.enabled)
+              (list "POD_NAMESPACE" (dict "fieldPath" "metadata.namespace"))
+              (list "POD_NAME" (dict "fieldPath" "metadata.name"))
+              (list "POD_UID" (dict "fieldPath" "metadata.uid"))
+              (list "POD_IP" (dict "fieldPath" "status.podIP"))
+              (list "IDENTITY_PROVIDER_URL" .Values.agentio.epe.credentialProvider.url)
+              (list "TOKEN_CACHE_TTL" .Values.agentio.epe.tokenCacheTTL)
+              (list "TOKEN_CACHE_MAX_SIZE" .Values.agentio.epe.tokenCacheMaxSize)
+              (list "CREDENTIAL_PROVIDER_MTLS_SOURCE" $source)
+              (list "CREDENTIAL_PROVIDER_SECRET_NAMESPACE" (ternary .Values.agentio.epe.credentialProvider.mtls.secret.namespace nil (eq $source "secret")))
+              (list "CREDENTIAL_PROVIDER_SECRET_NAME" (ternary .Values.agentio.epe.credentialProvider.mtls.secret.name nil (eq $source "secret")))
+              (list "CREDENTIAL_PROVIDER_INSECURE_SKIP_VERIFY" (ternary "true" nil (.Values.agentio.epe.credentialProvider.mtls.insecureSkipVerify)))
+            }}
+            {{- include "agentio.env" (dict "defaults" $defaults "overrides" .Values.agentio.epe.env) | trim | nindent 12 }}
           ports:
             - {name: extproc, containerPort: {{ .Values.agentio.epe.service.grpcPort }}}
             - {name: health, containerPort: {{ .Values.agentio.epe.service.healthPort }}}

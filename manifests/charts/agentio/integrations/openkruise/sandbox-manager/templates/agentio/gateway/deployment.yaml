@@ -52,46 +52,25 @@ spec:
           env:
             {{- /* Fall back to the CPU request: an unset limits.cpu resourceFieldRef resolves to node allocatable. */}}
             {{- $cpuBudget := coalesce (dig "limits" "cpu" "" .Values.agentio.egressGateway.resources) (dig "requests" "cpu" "" .Values.agentio.egressGateway.resources) }}
-            {{- if and $cpuBudget (not (hasKey .Values.agentio.egressGateway.env "AGENTIO_CPU_LIMIT")) }}
-            - name: AGENTIO_CPU_LIMIT
-              value: {{ $cpuBudget | quote }}
-            {{- end }}
-            - name: CA_ADDR
-              value: {{ include "agentio.gateway.xdsAddress" . | quote }}
-            - name: POD_NAME
-              valueFrom: {fieldRef: {fieldPath: metadata.name}}
-            - name: POD_NAMESPACE
-              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
-            - name: INSTANCE_IP
-              valueFrom: {fieldRef: {fieldPath: status.podIP}}
-            - name: SERVICE_ACCOUNT
-              valueFrom: {fieldRef: {fieldPath: spec.serviceAccountName}}
-            - name: NODE_NAME
-              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
-            - name: CLUSTER_ID
-              value: {{ .Values.agentio.global.clusterId | quote }}
-            - name: AGENTIO_META_WORKLOAD_NAME
-              value: {{ include "agentio.gateway.fullname" . }}
-            - name: AGENTIO_META_MESH_ID
-              value: {{ .Values.agentio.global.trustDomain | quote }}
-            - name: TRUST_DOMAIN
-              value: {{ .Values.agentio.global.trustDomain | quote }}
-            - name: AGENTIO_XDS_ADDRESS
-              value: {{ include "agentio.gateway.xdsAddress" . | quote }}
-            - name: AGENTIO_GATEWAY_CONFIG
-              value: {{ .Values.agentio.egressGateway.agentConfig | toJson | quote }}
-            - name: POD_UID
-              valueFrom: {fieldRef: {fieldPath: metadata.uid}}
-            - name: AGENTIO_TERMINATION_GRACE_PERIOD_SECONDS
-              value: {{ .Values.agentio.egressGateway.terminationGracePeriodSeconds | quote }}
-            {{- if ne .Values.agentio.epe.mode "disabled" }}
-            - name: AGENTIO_EPE_ADDRESS
-              value: {{ include "agentio.gateway.epeAddress" . | quote }}
-            {{- end }}
-            {{- range $name, $value := .Values.agentio.egressGateway.env }}
-            - name: {{ $name }}
-              value: {{ $value | quote }}
-            {{- end }}
+            {{- $defaults := list
+              (list "AGENTIO_CPU_LIMIT" $cpuBudget)
+              (list "CA_ADDR" (include "agentio.gateway.xdsAddress" .))
+              (list "POD_NAME" (dict "fieldPath" "metadata.name"))
+              (list "POD_NAMESPACE" (dict "fieldPath" "metadata.namespace"))
+              (list "INSTANCE_IP" (dict "fieldPath" "status.podIP"))
+              (list "SERVICE_ACCOUNT" (dict "fieldPath" "spec.serviceAccountName"))
+              (list "NODE_NAME" (dict "fieldPath" "spec.nodeName"))
+              (list "CLUSTER_ID" .Values.agentio.global.clusterId)
+              (list "AGENTIO_META_WORKLOAD_NAME" (include "agentio.gateway.fullname" .))
+              (list "AGENTIO_META_MESH_ID" .Values.agentio.global.trustDomain)
+              (list "TRUST_DOMAIN" .Values.agentio.global.trustDomain)
+              (list "AGENTIO_XDS_ADDRESS" (include "agentio.gateway.xdsAddress" .))
+              (list "AGENTIO_GATEWAY_CONFIG" (.Values.agentio.egressGateway.agentConfig | toJson))
+              (list "POD_UID" (dict "fieldPath" "metadata.uid"))
+              (list "AGENTIO_TERMINATION_GRACE_PERIOD_SECONDS" .Values.agentio.egressGateway.terminationGracePeriodSeconds)
+              (list "AGENTIO_EPE_ADDRESS" (ternary (include "agentio.gateway.epeAddress" .) nil (ne .Values.agentio.epe.mode "disabled")))
+            }}
+            {{- include "agentio.env" (dict "defaults" $defaults "overrides" .Values.agentio.egressGateway.env) | trim | nindent 12 }}
           ports:
             - name: metrics
               containerPort: 15020

@@ -13,7 +13,6 @@
 {{- $_ := set $policy.serviceAccount "name" (include "agentio.agentiod.serviceAccountName" .) }}
 {{- $_ := set $policy.autoscaling "enabled" false }}
 
-{{- $_ := set $values.egressGateway "mode" "disabled" }}
 {{- $context := merge (dict "Values" (dict "agentio" $values)) (omit . "Values") }}
 {{ include "agentio.agentiod.deployment" $context }}
 ---
