@@ -21,8 +21,11 @@ The native `agentio-egress` gateway checks actual upstream destinations using `A
 | Loopback | `127.0.0.0/8`, `::1/128` |
 | Unspecified | `0.0.0.0/32`, `::/128` |
 | Link-local | `169.254.0.0/16`, `fe80::/10` |
+| Alibaba Cloud ECS metadata | `100.100.100.200/32` |
+| Google Compute Engine and GKE metadata | `fd20:ce::254/128`, `fd20:ce::252/128` |
+| AWS EC2 metadata and EKS Pod Identity | `fd00:ec2::254/128`, `fd00:ec2::23/128` |
 
-Equivalent IPv4-mapped IPv6 addresses are also filtered. Private service networks and Alibaba Cloud metadata at `100.100.100.200` remain allowed by this default.
+Equivalent IPv4-mapped IPv6 addresses are also filtered. Other private service addresses remain allowed by default.
 
 TCP CONNECT admission leaves destination authorization to the forwarding path, after target selection. One Rust library supplies TCP and HTTP entry points sharing CIDR evaluation and a process-wide DNS resolver. The TCP entry point also evaluates the selected SecurityProfile TCP rules. The HTTP entry point runs after EPE/target selection and before router; HTTP profile evaluation and interleaved TCP rules stay in EPE. Both authorize the selected numerical endpoint before forwarding, including IP literals, DNS results, ServiceEntry endpoints and EPE overrides. An explicit denied IP fails without falling back to another address; hostname resolution can select another allowed answer.
 

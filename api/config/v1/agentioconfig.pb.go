@@ -2993,7 +2993,7 @@ type EgressAuthorization struct {
 	// Additional denied CIDRs on every port. Use /32 for IPv4 or /128 for IPv6.
 	// IPv4-mapped IPv6 prefixes are not accepted; use IPv4 prefixes instead.
 	// Loopback, unspecified and link-local addresses are always denied.
-	// Alibaba Cloud metadata (100.100.100.200/32) requires an explicit entry.
+	// Built-in cloud metadata and workload identity endpoints are also always denied.
 	DeniedCidrs   []string `protobuf:"bytes,1,rep,name=denied_cidrs,json=deniedCIDRs,proto3" json:"denied_cidrs,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

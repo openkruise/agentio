@@ -56,5 +56,8 @@ func MandatoryEgressDeniedCIDRs() []string {
 		"127.0.0.0/8", "::1/128", // Loopback.
 		"0.0.0.0/32", "::/128", // Unspecified.
 		"169.254.0.0/16", "fe80::/10", // Link-local.
+		"100.100.100.200/32",                   // Alibaba Cloud ECS metadata.
+		"fd20:ce::254/128", "fd20:ce::252/128", // GCE and GKE metadata.
+		"fd00:ec2::254/128", "fd00:ec2::23/128", // EC2 metadata and EKS Pod Identity.
 	}
 }
